@@ -1,0 +1,13 @@
+{
+  "title": "Asset Converter — Designer Suite",
+  "keyword": "conv",
+  "version": "1.0.0",
+  "mode": "webview",
+  "icon": "layers",
+  "description": "Compress & convert PNG, JPEG, WebP, SVG, and PDF files: clear Compress (keep original format) vs Convert (WebP/PNG/JPG/ICO/@3x) modes with Before/After split preview",
+  "entry": "ui.html",
+  "backend": "backend.py",
+  "ai_hint": [
+    "Compress or convert PNG/JPEG/WebP/SVG/PDF assets. Commands via `query`: info | inspect:<paths_json> | read_clipboard | open_dir:<path> | preview:<json> | convert:<json_payload>"
+  ]
+}
