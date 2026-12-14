@@ -1,4 +1,6 @@
 {
+  "id": "04-kanban-board",
+  "version": "1.0.0",
   "title": "Mini Kanban Board",
   "keyword": "kanban",
   "mode": "webview",

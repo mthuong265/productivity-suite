@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "productivity-suite-app"
-version = "2.10.2"
+version = "2.10.3"
 dependencies = [
  "core-clipboard",
  "core-context",

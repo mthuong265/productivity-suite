@@ -1,20 +1,3 @@
 {
-  "extensions": [
-    {
-      "id": "04-kanban-board",
-      "name": "Mini Kanban Board",
-      "version": "1.0.0",
-      "zip_url": "https://github.com/mthuong265/productivity-suite/releases/download/ext-04-kanban-board-v1.0.0/04-kanban-board.zip",
-      "sha256": "REPLACE_WITH_ZIP_SHA256",
-      "changelog": "Drag-and-drop 3-column Kanban Mini-App with AI Focus bridge."
-    },
-    {
-      "id": "pocket-pet",
-      "name": "Pocket Pet — Mochi",
-      "version": "2.1.0",
-      "zip_url": "https://github.com/mthuong265/productivity-suite/releases/download/ext-pocket-pet-v2.1.0/pocket-pet.zip",
-      "sha256": "REPLACE_WITH_ZIP_SHA256",
-      "changelog": "Thêm màn hình pixel màu Punirunes, 5 nút bấm và đồng bộ Task Board."
-    }
-  ]
+  "extensions": []
 }
