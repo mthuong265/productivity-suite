@@ -1,7 +1,7 @@
 {
   "title": "Asset Converter — Designer Suite",
   "keyword": "conv",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "mode": "webview",
   "icon": "layers",
   "description": "Compress & convert PNG, JPEG, WebP, SVG, PDF, and Word (DOCX/DOC to PDF) with Before/After split preview",

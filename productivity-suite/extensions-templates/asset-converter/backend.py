@@ -25,7 +25,18 @@ except Exception:
 
 HAS_GS = shutil.which("gs") is not None
 HAS_QPDF = shutil.which("qpdf") is not None
-SOFFICE_BIN = shutil.which("soffice") or shutil.which("libreoffice")
+SOFFICE_BIN = (
+    shutil.which("soffice")
+    or shutil.which("libreoffice")
+    or ("/snap/bin/libreoffice" if Path("/snap/bin/libreoffice").exists() else None)
+)
+PANDOC_BIN = shutil.which("pandoc")
+CHROME_BIN = (
+    shutil.which("google-chrome")
+    or shutil.which("chromium")
+    or shutil.which("chromium-browser")
+    or shutil.which("microsoft-edge")
+)
 DEFAULT_OUT_DIR = Path.home() / "Pictures" / "AssetConverter"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif", ".gif"}
 DOC_EXTS = {".docx", ".doc", ".odt", ".rtf"}
@@ -174,39 +185,245 @@ def handle_preview(raw_json: str) -> dict:
 
 
 
+def _extract_docx_blocks(docx_path: Path) -> list[tuple[str, str]]:
+    """Zero-dependency .docx XML parser returning [(kind, text), ...]."""
+    import xml.etree.ElementTree as ET
+    import zipfile
+
+    blocks = []
+    ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
+    with zipfile.ZipFile(docx_path, "r") as zf:
+        if "word/document.xml" not in zf.namelist():
+            return blocks
+        root = ET.fromstring(zf.read("word/document.xml"))
+    body = root.find("w:body", ns)
+    if body is None:
+        return blocks
+
+    def para_text(p):
+        parts = []
+        for elem in p.iter():
+            tag = elem.tag.split("}")[-1]
+            if tag == "t" and elem.text:
+                parts.append(elem.text)
+            elif tag == "tab":
+                parts.append("    ")
+            elif tag in ("br", "cr"):
+                parts.append("\n")
+        return "".join(parts).strip()
+
+    for child in body:
+        tag = child.tag.split("}")[-1]
+        if tag == "p":
+            txt = para_text(child)
+            if not txt:
+                blocks.append(("blank", ""))
+                continue
+            pstyle = ""
+            pPr = child.find("w:pPr", ns)
+            if pPr is not None:
+                ps = pPr.find("w:pStyle", ns)
+                if ps is not None:
+                    pstyle = ps.attrib.get(f"{{{ns['w']}}}val", "")
+                numPr = pPr.find("w:numPr", ns)
+                if numPr is not None and not txt.startswith("•"):
+                    txt = "• " + txt
+            if pstyle.lower().startswith("heading1") or pstyle.lower() == "title":
+                blocks.append(("h1", txt))
+            elif pstyle.lower().startswith("heading"):
+                blocks.append(("h2", txt))
+            else:
+                blocks.append(("p", txt))
+        elif tag == "tbl":
+            for tr in child.findall("w:tr", ns):
+                cells = []
+                for tc in tr.findall("w:tc", ns):
+                    c_parts = [para_text(p) for p in tc.findall("w:p", ns)]
+                    cells.append(" ".join(x for x in c_parts if x))
+                line = "  |  ".join(cells).strip()
+                if line:
+                    blocks.append(("p", line))
+            blocks.append(("blank", ""))
+    return blocks
+
+
+def _docx_to_html(blocks: list[tuple[str, str]], title: str) -> str:
+    import html as _html
+    body_parts = []
+    for kind, txt in blocks:
+        esc = _html.escape(txt).replace("\n", "<br/>")
+        if kind == "h1":
+            body_parts.append(f"<h1>{esc}</h1>")
+        elif kind == "h2":
+            body_parts.append(f"<h2>{esc}</h2>")
+        elif kind == "blank":
+            body_parts.append("<div class='sp'></div>")
+        else:
+            body_parts.append(f"<p>{esc}</p>")
+    return f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>{_html.escape(title)}</title>
+<style>
+  @page {{ size: A4; margin: 20mm 18mm; }}
+  body {{ font-family: 'Noto Sans', 'DejaVu Sans', 'Liberation Sans', sans-serif; font-size: 11pt; line-height: 1.55; color: #18181b; }}
+  h1 {{ font-size: 18pt; margin: 0 0 10pt; font-weight: 700; color: #09090b; }}
+  h2 {{ font-size: 13.5pt; margin: 14pt 0 6pt; font-weight: 600; color: #18181b; }}
+  p {{ margin: 0 0 6pt; }}
+  .sp {{ height: 6pt; }}
+</style></head><body>{"".join(body_parts)}</body></html>"""
+
+
+def _find_unicode_font(bold: bool = False) -> str | None:
+    candidates = (
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        ]
+        if bold
+        else [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        ]
+    )
+    for c in candidates:
+        if Path(c).exists():
+            return c
+    return None
+
+
+def _render_blocks_pillow_pdf(blocks: list[tuple[str, str]], dest: Path):
+    from PIL import ImageDraw, ImageFont
+    W, H = 1240, 1754  # A4 @ 150 DPI
+    MX, MY = 110, 110
+    MAX_W = W - MX * 2
+    reg_path = _find_unicode_font(False)
+    bold_path = _find_unicode_font(True) or reg_path
+    f_p = ImageFont.truetype(reg_path, 24) if reg_path else ImageFont.load_default()
+    f_h1 = ImageFont.truetype(bold_path, 38) if bold_path else f_p
+    f_h2 = ImageFont.truetype(bold_path, 29) if bold_path else f_p
+
+    pages = []
+    cur = Image.new("RGB", (W, H), (255, 255, 255))
+    draw = ImageDraw.Draw(cur)
+    y = MY
+
+    def new_page():
+        nonlocal cur, draw, y
+        pages.append(cur)
+        cur = Image.new("RGB", (W, H), (255, 255, 255))
+        draw = ImageDraw.Draw(cur)
+        y = MY
+
+    def wrap_text(text: str, font) -> list[str]:
+        lines = []
+        for raw_line in text.split("\n"):
+            words = raw_line.split(" ")
+            line = ""
+            for w in words:
+                cand = f"{line} {w}".strip()
+                if draw.textlength(cand, font=font) <= MAX_W:
+                    line = cand
+                else:
+                    if line:
+                        lines.append(line)
+                    line = w
+            if line:
+                lines.append(line)
+        return lines or [""]
+
+    for kind, txt in blocks:
+        if kind == "blank":
+            y += 14
+            if y > H - MY:
+                new_page()
+            continue
+        font = f_h1 if kind == "h1" else (f_h2 if kind == "h2" else f_p)
+        step = 50 if kind == "h1" else (38 if kind == "h2" else 34)
+        for line in wrap_text(txt, font):
+            if y + step > H - MY:
+                new_page()
+            draw.text((MX, y), line, fill=(20, 20, 24), font=font)
+            y += step
+        y += 10 if kind in ("h1", "h2") else 6
+
+    pages.append(cur)
+    pages[0].save(dest, "PDF", resolution=150.0, save_all=True, append_images=pages[1:])
+
+
 def convert_word_to_pdf(src_bytes: bytes | None, src_path: Path | None, dest: Path, src_ext: str) -> int:
     import tempfile
+    src_ext = (src_ext or "").lower().lstrip(".")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if not SOFFICE_BIN:
-        raise RuntimeError("Thiếu LibreOffice (cài: sudo apt install libreoffice-writer) để chuyển Word sang PDF.")
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
-        profile_dir = tmp / "lo_profile"
-        out_dir = tmp / "out"
-        out_dir.mkdir(parents=True, exist_ok=True)
         if src_path is not None and src_path.is_file():
             in_file = src_path
         else:
             in_file = tmp / f"input.{src_ext or 'docx'}"
             in_file.write_bytes(src_bytes or b"")
-        cmd = [
-            SOFFICE_BIN,
-            "--headless",
-            "--norestore",
-            f"-env:UserInstallation=file://{profile_dir}",
-            "--convert-to",
-            "pdf",
-            "--outdir",
-            str(out_dir),
-            str(in_file),
-        ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-        pdfs = list(out_dir.glob("*.pdf"))
-        if res.returncode != 0 or not pdfs:
-            err = (res.stderr or res.stdout or "LibreOffice convert failed").strip()
-            raise RuntimeError(f"Không thể convert sang PDF: {err}")
-        shutil.move(str(pdfs[0]), str(dest))
-        return dest.stat().st_size
+
+        # 1. Best fidelity: LibreOffice / soffice
+        if SOFFICE_BIN:
+            try:
+                profile_dir = tmp / "lo_profile"
+                out_dir = tmp / "out"
+                out_dir.mkdir(parents=True, exist_ok=True)
+                cmd = [
+                    SOFFICE_BIN, "--headless", "--norestore",
+                    f"-env:UserInstallation=file://{profile_dir}",
+                    "--convert-to", "pdf", "--outdir", str(out_dir), str(in_file),
+                ]
+                res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+                pdfs = list(out_dir.glob("*.pdf"))
+                if res.returncode == 0 and pdfs:
+                    shutil.move(str(pdfs[0]), str(dest))
+                    return dest.stat().st_size
+            except Exception:
+                pass
+
+        # 2. Pandoc fallback
+        if PANDOC_BIN and src_ext in ("docx", "odt", "rtf"):
+            try:
+                res = subprocess.run([PANDOC_BIN, str(in_file), "-o", str(dest)], capture_output=True, text=True, timeout=60)
+                if res.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                    return dest.stat().st_size
+            except Exception:
+                pass
+
+        # 3. Pure-Python .docx fallback (WeasyPrint -> Headless Chrome -> Pillow Unicode PDF)
+        if src_ext == "docx":
+            blocks = _extract_docx_blocks(in_file)
+            if not blocks:
+                blocks = [("p", "(Empty document)")]
+            html_str = _docx_to_html(blocks, in_file.stem)
+            try:
+                import weasyprint
+                weasyprint.HTML(string=html_str).write_pdf(str(dest))
+                if dest.exists() and dest.stat().st_size > 0:
+                    return dest.stat().st_size
+            except Exception:
+                pass
+            if CHROME_BIN:
+                try:
+                    html_path = tmp / "doc.html"
+                    chrome_profile = tmp / "chrome_profile"
+                    html_path.write_text(html_str, encoding="utf-8")
+                    cmd = [
+                        CHROME_BIN, "--headless=new", "--disable-gpu", "--no-sandbox",
+                        f"--user-data-dir={chrome_profile}",
+                        f"--print-to-pdf={dest}", "--no-pdf-header-footer", str(html_path),
+                    ]
+                    res = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                    if res.returncode == 0 and dest.exists() and dest.stat().st_size > 0:
+                        return dest.stat().st_size
+                except Exception:
+                    pass
+            if HAS_PIL:
+                _render_blocks_pillow_pdf(blocks, dest)
+                if dest.exists() and dest.stat().st_size > 0:
+                    return dest.stat().st_size
+
+        raise RuntimeError("Cần LibreOffice (sudo apt install libreoffice-writer) cho định dạng .doc/.odt/.rtf.")
 
 
 def compress_pdf(src_bytes: bytes | None, src_path: Path | None, dest: Path, pdf_preset: str) -> int:
