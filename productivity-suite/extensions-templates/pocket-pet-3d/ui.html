@@ -1,0 +1,2129 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pocket Pet 3D — Mochi</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: transparent !important;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    #stage {
+      position: fixed; inset: 0; width: 100%; height: 100%;
+      background: transparent;
+      cursor: grab;
+    }
+    #stage.dragging { cursor: grabbing; }
+    #stage.hover-btn { cursor: pointer; }
+
+    /* Minimal translucent top controls (zero instructional hints) */
+    .top-bar {
+      position: fixed; top: 6px; right: 8px;
+      display: flex; align-items: center; justify-content: flex-end;
+      pointer-events: none; z-index: 10;
+    }
+    .pill {
+      pointer-events: auto;
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border-radius: 999px;
+      background: rgba(18, 22, 30, 0.50);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+      color: #f8fafc; font-size: 12px; font-weight: 600;
+    }
+    .pill-muted { color: rgba(241, 245, 249, 0.72); font-weight: 500; font-size: 11px; }
+    .swatches { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch {
+      width: 14px; height: 14px; border-radius: 50%; cursor: pointer;
+      border: 1.5px solid rgba(255,255,255,0.85);
+      box-shadow: 0 1px 4px rgba(0,0,0,0.28);
+      transition: transform 0.16s ease, box-shadow 0.16s ease;
+    }
+    .swatch:hover { transform: scale(1.16); }
+    .swatch.active { transform: scale(1.22); box-shadow: 0 0 0 2px #ffffff; }
+
+    #loadingOverlay {
+      position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: rgba(15, 20, 28, 0.35); color: #f8fafc;
+      font-size: 13px; font-weight: 600; z-index: 30;
+      transition: opacity 0.35s ease;
+    }
+    #loadingOverlay.hide { opacity: 0; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+
+  <div class="top-bar">
+    <div class="pill" style="padding:4px 9px;">
+      <div class="swatches" id="shellSwatches">
+        <div class="swatch active" data-shell="mint" style="background:#14b89c"></div>
+        <div class="swatch" data-shell="coral" style="background:#f2776b"></div>
+        <div class="swatch" data-shell="lavender" style="background:#9d83f2"></div>
+        <div class="swatch" data-shell="cream" style="background:#e9dec8"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="loadingOverlay">Loading...</div>
+
+  <script>
+    (function loadThree() {
+      const urls = [
+        'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js',
+        'https://unpkg.com/three@0.160.0/build/three.min.js'
+      ];
+      let idx = 0;
+      function next() {
+        if (window.THREE) { initApp(); return; }
+        if (idx >= urls.length) {
+          document.getElementById('loadingOverlay').textContent = 'Three.js unavailable';
+          return;
+        }
+        const s = document.createElement('script');
+        s.src = urls[idx++];
+        s.onload = () => initApp();
+        s.onerror = () => next();
+        document.head.appendChild(s);
+      }
+      next();
+    })();
+
+    function initApp() {
+      const THREE = window.THREE;
+      const stageEl = document.getElementById('stage');
+      const loadingEl = document.getElementById('loadingOverlay');
+
+      // ============================================================
+      // 1. STATE & BACKEND BRIDGE + PERSISTENT POMODORO
+      // ============================================================
+      const ALL_ACCESSORIES = [
+        { id: 'bow', name: 'Nơ hồng' },
+        { id: 'crown', name: 'Vương miện' },
+        { id: 'shades', name: 'Kính râm' },
+        { id: 'cap', name: 'Mũ lưỡi trai' },
+        { id: 'headphones', name: 'Tai nghe' },
+        { id: 'halo', name: 'Vòng thiên thần' },
+      ];
+      const ALL_THEMES = [
+        { id: 'pastel', name: 'Rừng Nấm' },
+        { id: 'beach', name: 'Bãi biển' },
+        { id: 'meadow', name: 'Đồi hoa' },
+        { id: 'space', name: 'Vũ trụ' },
+      ];
+
+      const LS_FOCUS_KEY = 'pocket_pet_3d_focus_v1';
+      function loadLocalFocus() {
+        try { return JSON.parse(localStorage.getItem(LS_FOCUS_KEY) || '{}'); } catch (e) { return {}; }
+      }
+      function saveLocalFocus(minutes, endTs, totalSec) {
+        try { localStorage.setItem(LS_FOCUS_KEY, JSON.stringify({ minutes, endTs, totalSec })); } catch (e) {}
+      }
+      function focusReward(mins) {
+        const m = Math.max(5, Math.min(25, Math.round(mins / 5) * 5));
+        return { coins: 10 + (m / 5) * 10, xp: 8 + (m / 5) * 4 };
+      }
+
+      const savedFocus = loadLocalFocus();
+      let S = {
+        pet: {
+          name: 'Mochi', hunger: 82, mood: 85, energy: 90, xp: 30, level: 2, coins: 50,
+          form: 'kitten', form_name: 'Mochi Bé', unlocked_forms: ['egg', 'kitten'], total_forms: 6,
+          accessories: [], equipped: 'none', themes: ['pastel'], theme: 'pastel',
+          sleeping: false, traveling: false, travel_dest: '',
+          best_guess: 0, best_dino: 0, best_catch: 0, best_pop: 0, focus_done: 0,
+          focus_minutes: savedFocus.minutes || 5,
+          focus_end_ts: savedFocus.endTs || 0,
+          focus_total_sec: savedFocus.totalSec || 0,
+          quests: {
+            feed: { cur: 0, goal: 2, reward: 15, done: false },
+            play: { cur: 0, goal: 1, reward: 15, done: false },
+            pet:  { cur: 0, goal: 3, reward: 10, done: false },
+          }
+        },
+        task_board: { month: '2026-12', count: 4, total_act: 18.5, latest_task: 'Design UI Pocket Pet 3D' },
+        system: { cpu: 18, ram: 44, hour: new Date().getHours(), period: 'day' },
+        notice: ''
+      };
+
+      let soundOn = true;
+      let screen = 'main';
+      let eatItem = 'onigiri';
+      let animUntil = 0;
+      let flashUntil = 0;
+      let cleanX = 640;
+      let hasPoop = false;
+      let giftAvailable = Math.random() < 0.45;
+      let shopAccIdx = 0;
+      let shopBgIdx = 0;
+
+      // In-screen pixel speech bubble state
+      let speechText = '';
+      let speechUntil = 0;
+      function showSpeech(msg, ms = 3600) {
+        if (!msg) return;
+        speechText = String(msg).trim();
+        speechUntil = performance.now() + ms;
+      }
+
+      // 2x ULTRA-CRISP PIXEL ART RESOLUTION (640 x 432)
+      const W = 640, H = 432;
+      const GROUND_Y = 334;
+
+      let touchHotspots = [];
+      let hoveredHotspotId = null;
+      let lcdPointer = { inside: false, x: -1, y: -1 };
+
+      // Mini-game states
+      let gRound = 0, gWins = 0, gActual = null, gRevealUntil = 0;
+      let dinoY = 0, dinoVy = 0, dinoScore = 0, cacti = [], dinoRun = false;
+      let catchX = 320, catchScore = 0, catchDrops = [], catchEndAt = 0, catchRun = false;
+      let popStars = [], popScore = 0, popEndAt = 0, popRun = false;
+
+      // Persistent Pomodoro runtime state (synced to Unix epoch seconds!)
+      let focusMinutes = S.pet.focus_minutes || 5;
+      let focusEndEpoch = S.pet.focus_end_ts || 0;
+      let focusTotalSec = S.pet.focus_total_sec || 0;
+      let focusCompleting = false;
+
+      // Pet position preserved across all interactions!
+      let petX = 320, petTargetX = 320, petDir = 1, petMoving = false;
+      let fxParticles = [];
+
+      function spawnParticles(x, y, kind, count = 8) {
+        for (let i = 0; i < count; i++) {
+          const ang = -Math.PI / 2 + (Math.random() - 0.5) * 1.9;
+          const spd = 1.2 + Math.random() * 2.2;
+          fxParticles.push({
+            x: x + (Math.random() - 0.5) * 38,
+            y: y + (Math.random() - 0.5) * 24,
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd - 0.8,
+            kind, life: 1.0,
+            col: kind === 'heart' ? '#fb7185' : (kind === 'bubble' ? '#bae6fd' : '#fde047')
+          });
+        }
+      }
+
+      // WebAudio piezo synth + Ubuntu piezo backend
+      let audioCtx = null;
+      function playWebTone(freqs) {
+        if (!soundOn) return;
+        try {
+          if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+          if (audioCtx.state === 'suspended') audioCtx.resume();
+          let t = audioCtx.currentTime;
+          for (const [f, d] of freqs) {
+            if (f > 0) {
+              const osc = audioCtx.createOscillator();
+              const gain = audioCtx.createGain();
+              osc.type = 'triangle';
+              osc.frequency.setValueAtTime(f, t);
+              gain.gain.setValueAtTime(0.08, t);
+              gain.gain.exponentialRampToValueAtTime(0.001, t + d / 1000);
+              osc.connect(gain); gain.connect(audioCtx.destination);
+              osc.start(t); osc.stop(t + d / 1000);
+            }
+            t += d / 1000;
+          }
+        } catch (e) {}
+      }
+
+      function sfx(kind) {
+        if (!soundOn) return;
+        const map = {
+          click: [[1560, 26]],
+          jump:  [[980, 24], [1480, 36]],
+          win:   [[1175, 42], [1568, 42], [2093, 86]],
+          fail:  [[520, 68], [360, 110]],
+          sleep: [[988, 48], [740, 82]],
+          gift:  [[1318, 38], [1760, 38], [2349, 88]],
+          snap:  [[2200, 18], [0, 16], [1600, 24]],
+        };
+        playWebTone(map[kind] || map.click);
+        if (window.ps && typeof window.ps.run === 'function') {
+          window.ps.run(`sfx ${kind}`).catch(() => {});
+        }
+      }
+
+      function syncFocusFromState(pet) {
+        if (pet.focus_minutes) focusMinutes = Math.max(5, Math.min(25, Math.round(pet.focus_minutes / 5) * 5));
+        focusEndEpoch = Number(pet.focus_end_ts || 0);
+        focusTotalSec = Number(pet.focus_total_sec || 0);
+        saveLocalFocus(focusMinutes, focusEndEpoch, focusTotalSec);
+        if (focusEndEpoch > Date.now() / 1000 && screen === 'main') {
+          screen = 'focus';
+        }
+      }
+
+      function simBackend(query) {
+        const parts = query.trim().split(/\s+/);
+        const cmd = (parts[0] || 'status').toLowerCase();
+        const arg = parts.slice(1).join(' ');
+        const p = S.pet;
+        let notice = '';
+        const clamp = (v) => Math.max(0, Math.min(100, Math.round(v)));
+        const progQ = (k) => {
+          const q = p.quests[k];
+          if (!q || q.done) return '';
+          q.cur = Math.min(q.goal, q.cur + 1);
+          if (q.cur >= q.goal) { q.done = true; p.coins += q.reward; return ` · Xong NV (+${q.reward} Xu)`; }
+          return '';
+        };
+
+        // Auto-complete expired Pomodoro on status/any command
+        if (cmd !== 'focus_cancel' && p.focus_end_ts > 0 && Date.now() / 1000 >= p.focus_end_ts) {
+          const mins = Math.max(5, Math.min(25, Math.round((p.focus_total_sec || 300) / 60)));
+          const rw = focusReward(mins);
+          p.focus_done++; p.coins += rw.coins; p.xp += rw.xp; p.mood = clamp(p.mood + 12);
+          p.focus_end_ts = 0; p.focus_total_sec = 0;
+          notice = `Xong Pomodoro ${mins}p! (+${rw.coins} Xu, +${rw.xp} XP)`;
+        }
+
+        if (cmd === 'feed') {
+          p.sleeping = false; p.traveling = false;
+          if (arg === 'sushi') {
+            if (p.coins < 10) notice = 'Cần 10 Xu cho Sushi cá hồi!';
+            else { p.coins -= 10; p.hunger = clamp(p.hunger + 40); p.mood = clamp(p.mood + 18); p.xp += 12; notice = 'Ăn Sushi (+40 No, +12 XP)' + progQ('feed'); }
+          } else if (arg === 'coffee') {
+            if (p.coins < 12) notice = 'Cần 12 Xu cho Cà phê sữa đá!';
+            else { p.coins -= 12; p.energy = clamp(p.energy + 38); p.mood = clamp(p.mood + 10); p.xp += 10; notice = 'Uống Cà phê (+38 Pin, +10 XP)' + progQ('feed'); }
+          } else {
+            p.hunger = clamp(p.hunger + 22); p.mood = clamp(p.mood + 6); p.xp += 5;
+            notice = 'Ăn Cơm nắm (+22 No, +5 XP)' + progQ('feed');
+          }
+        } else if (cmd === 'pet') {
+          p.mood = clamp(p.mood + 5); p.xp += 1;
+          notice = `${p.name} thích lắm! ♥` + progQ('pet');
+        } else if (cmd === 'focus_set') {
+          p.focus_minutes = Math.max(5, Math.min(25, Math.round((parseInt(arg, 10) || 5) / 5) * 5));
+        } else if (cmd === 'focus_start') {
+          const m = Math.max(5, Math.min(25, Math.round((parseInt(arg, 10) || p.focus_minutes || 5) / 5) * 5));
+          p.focus_minutes = m;
+          p.focus_total_sec = m * 60;
+          p.focus_end_ts = Date.now() / 1000 + m * 60;
+          p.sleeping = false;
+          notice = `Tập trung ${m} phút cùng ${p.name}!`;
+        } else if (cmd === 'focus_cancel') {
+          p.focus_end_ts = 0; p.focus_total_sec = 0;
+          notice = 'Đã hủy Pomodoro.';
+        } else if (cmd === 'focus_done') {
+          const m = Math.max(5, Math.min(25, Math.round((parseInt(arg, 10) || Math.round((p.focus_total_sec || 300) / 60) || p.focus_minutes || 5) / 5) * 5));
+          const rw = focusReward(m);
+          p.focus_done++; p.coins += rw.coins; p.xp += rw.xp; p.mood = clamp(p.mood + 12);
+          p.focus_end_ts = 0; p.focus_total_sec = 0;
+          notice = `Xong Pomodoro ${m}p! (+${rw.coins} Xu, +${rw.xp} XP)`;
+        } else if (cmd === 'play') {
+          const toks = arg.split(/\s+/);
+          const gname = toks.length >= 2 ? toks[0] : 'guess';
+          const pts = Math.max(0, Math.min(500, parseInt(toks[toks.length - 1] || '10', 10) || 0));
+          p.sleeping = false; p.mood = clamp(p.mood + Math.min(30, 8 + Math.floor(pts / 2)));
+          p.energy = clamp(p.energy - 8);
+          const gxp = Math.max(4, Math.floor(pts / 3));
+          p.xp += gxp; p.coins += pts;
+          if (p['best_' + gname] !== undefined && pts > p['best_' + gname]) p['best_' + gname] = pts;
+          notice = `+${pts} Xu · +${gxp} XP` + progQ('play');
+        } else if (cmd === 'gift') {
+          const bonus = [10, 15, 20, 25][Math.floor(Math.random() * 4)];
+          p.coins += bonus; p.mood = clamp(p.mood + 10);
+          notice = `Mở hộp quà: +${bonus} Xu!`;
+        } else if (cmd === 'gacha') {
+          const pool = [
+            ...ALL_ACCESSORIES.filter(a => !p.accessories.includes(a.id)).map(a => ({ ...a, kind: 'acc' })),
+            ...ALL_THEMES.filter(t => !p.themes.includes(t.id)).map(t => ({ ...t, kind: 'bg' })),
+          ];
+          if (!pool.length) notice = 'Đã sưu tầm đủ 100% đồ & phông nền!';
+          else if (p.coins < 25) notice = `Cần 25 Xu để quay Gacha (có ${p.coins} Xu)`;
+          else {
+            p.coins -= 25;
+            const won = pool[Math.floor(Math.random() * pool.length)];
+            if (won.kind === 'acc') { p.accessories.push(won.id); p.equipped = won.id; notice = `Trúng phụ kiện: ${won.name}!`; }
+            else { p.themes.push(won.id); p.theme = won.id; notice = `Trúng phòng mới: ${won.name}!`; }
+          }
+        } else if (cmd === 'equip') {
+          p.equipped = arg || 'none';
+          notice = p.equipped === 'none' ? 'Đã tháo phụ kiện' : 'Đã đổi phụ kiện!';
+        } else if (cmd === 'equip_bg') {
+          if (p.themes.includes(arg)) {
+            p.theme = arg;
+            const t = ALL_THEMES.find(x => x.id === arg);
+            notice = `Phòng: ${t ? t.name : arg}`;
+          }
+        } else if (cmd === 'sleep') {
+          p.sleeping = !p.sleeping;
+          if (!p.sleeping) p.energy = clamp(p.energy + 15);
+          notice = p.sleeping ? `${p.name} đi ngủ rồi... Zzz` : `${p.name} đã tỉnh dậy!`;
+        } else if (cmd === 'recall') {
+          const d = p.travel_dest || 'Đà Lạt';
+          p.traveling = false; p.travel_dest = ''; p.mood = 95; p.energy = 90; p.coins += 10;
+          notice = `${p.name} từ ${d} về nhà (+10 Xu)!`;
+        }
+
+        p.level = 1 + Math.floor(p.xp / 25);
+        if (p.xp >= 60 && (p.form === 'egg' || p.form === 'kitten')) {
+          p.form = 'royal'; p.form_name = 'Mochi Hoàng Gia';
+          if (!p.unlocked_forms.includes('royal')) p.unlocked_forms.push('royal');
+          notice = `${p.name} tiến hóa thành Mochi Hoàng Gia!`;
+        }
+        S.notice = notice;
+        syncFocusFromState(p);
+        if (notice) showSpeech(notice);
+        updateHud();
+      }
+
+      async function runBackend(query) {
+        if (window.ps && typeof window.ps.run === 'function') {
+          try {
+            const res = await window.ps.run(query);
+            if (res && res.json && res.json.pet) {
+              S = res.json;
+              syncFocusFromState(S.pet);
+              if (S.notice) showSpeech(S.notice);
+              updateHud();
+              return;
+            }
+          } catch (e) {}
+        }
+        simBackend(query);
+      }
+
+      function updateHud() {
+        const nEl = document.getElementById('petNameLabel');
+        const fEl = document.getElementById('petFormLabel');
+        const cEl = document.getElementById('petCoinLabel');
+        if (nEl) nEl.textContent = S.pet.name;
+        if (fEl) fEl.textContent = `${S.pet.form_name} · LV ${S.pet.level}`;
+        if (cEl) cEl.textContent = `${S.pet.coins} Xu`;
+        if (window.ps && typeof window.ps.setMeta === 'function') {
+          window.ps.setMeta(`${S.pet.name} · LV ${S.pet.level} · ${S.pet.coins} Xu`);
+        }
+      }
+
+      // ============================================================
+      // 2. 640x432 2X CRISP PIXEL ART LCD + IN-SCREEN DIALOG BUBBLE
+      // ============================================================
+      const lcdCanvas = document.createElement('canvas');
+      lcdCanvas.width = W; lcdCanvas.height = H;
+      const ctx = lcdCanvas.getContext('2d');
+      ctx.imageSmoothingEnabled = false;
+
+      const bgCache = {};
+      const fireflies = Array.from({ length: 28 }, (_, i) => ({
+        x: (i * 83 + 31) % W,
+        y: 64 + ((i * 59) % 268),
+        sp: 0.45 + (i % 5) * 0.22,
+        ph: i * 1.37,
+        size: i % 3 === 0 ? 5 : 3,
+      }));
+
+      function pxOn(c, x, y, w, h, col) {
+        c.fillStyle = col;
+        c.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+      }
+
+      function drawDetailedMushroom(c, x, y, sc, flip = false) {
+        c.save();
+        c.translate(Math.round(x), Math.round(y));
+        if (flip) c.scale(-1, 1);
+        const p = (dx, dy, w, h, col) => pxOn(c, dx * sc, dy * sc, w * sc, h * sc, col);
+        p(-16, 0, 32, 6, 'rgba(5,18,14,0.48)');
+        p(-7, -21, 14, 23, '#5d5345');
+        p(-6, -21, 12, 22, '#bfb39a');
+        p(-4, -20, 8, 21, '#dfd5be');
+        p(-2, -19, 4, 19, '#f6efe0');
+        p(-18, -23, 36, 5, '#4c262b');
+        p(-16, -22, 32, 3, '#9a8478');
+        for (let gx = -14; gx <= 12; gx += 4) p(gx, -22, 1, 3, '#6d574e');
+        p(-22, -29, 44, 8, '#5c101c');
+        p(-20, -35, 40, 8, '#7d1626');
+        p(-16, -40, 32, 7, '#a31e31');
+        p(-11, -44, 22, 5, '#c42b3f');
+        p(-19, -30, 38, 6, '#9e1c2f');
+        p(-16, -35, 32, 6, '#c4283d');
+        p(-12, -39, 24, 5, '#df3c50');
+        p(-7, -42, 14, 3, '#f2576b');
+        const spot = (sx, sy, sw, sh) => {
+          p(sx, sy + 1, sw, sh, '#c8b6a6');
+          p(sx, sy, sw, sh - 1, '#fffaf0');
+        };
+        spot(-14, -32, 5, 4); spot(-5, -39, 6, 4); spot(7, -37, 5, 4); spot(12, -30, 4, 4); spot(-1, -30, 5, 4);
+        c.restore();
+      }
+
+      function drawFoliageCluster(c, cx, cy, r, dark, mid, light) {
+        const p = (x, y, w, h, col) => pxOn(c, x, y, w, h, col);
+        p(cx - r, cy - r * 0.6, r * 2, r * 1.2, dark);
+        p(cx - r * 0.85, cy - r * 0.85, r * 1.7, r * 1.4, dark);
+        p(cx - r * 0.75, cy - r * 0.72, r * 1.5, r * 1.05, mid);
+        p(cx - r * 0.55, cy - r * 0.65, r * 1.05, r * 0.55, light);
+      }
+
+      function buildThemeBg(theme) {
+        const off = document.createElement('canvas');
+        off.width = W; off.height = H;
+        const c = off.getContext('2d');
+        c.imageSmoothingEnabled = false;
+        const p = (x, y, w, h, col) => pxOn(c, x, y, w, h, col);
+
+        if (theme === 'pastel') {
+          const bands = ['#07181d', '#0a2228', '#0e2d33', '#133a3d', '#184846', '#1e564d'];
+          bands.forEach((col, i) => p(0, i * 48, W, 52, col));
+          [32, 96, 156, 228, 316, 396, 472, 548, 604].forEach((tx, idx) => {
+            const tw = 20 + (idx % 3) * 8;
+            p(tx, 36, tw, 264, '#0a2025');
+            p(tx + 4, 36, 6, 264, '#133439');
+            if (idx % 2 === 0) p(tx + tw - 4, 48, 4, 240, '#07161a');
+          });
+          c.save();
+          c.fillStyle = 'rgba(167, 243, 208, 0.065)';
+          c.beginPath(); c.moveTo(310, 36); c.lineTo(408, 36); c.lineTo(264, 356); c.lineTo(168, 356); c.fill();
+          c.beginPath(); c.moveTo(436, 36); c.lineTo(500, 36); c.lineTo(384, 356); c.lineTo(316, 356); c.fill();
+          c.restore();
+          for (let i = 0; i < 16; i++) drawFoliageCluster(c, i * 44 + 8, 276 + (i % 3) * 8, 32, '#0b2b27', '#14443a', '#216350');
+          for (let i = 0; i < 14; i++) drawFoliageCluster(c, i * 52 - 8, 44 + (i % 3) * 12, 36, '#082422', '#12403a', '#1e6052');
+          drawFoliageCluster(c, 16, 112, 44, '#082422', '#113c36', '#1b594c');
+          drawFoliageCluster(c, W - 16, 116, 44, '#082422', '#113c36', '#1b594c');
+          p(0, 292, W, 140, '#133b2f'); p(0, 300, W, 132, '#1b4f3d'); p(0, 328, W, 104, '#226149');
+          p(0, 364, W, 68, '#184736'); p(0, 396, W, 36, '#103125');
+          c.fillStyle = 'rgba(134, 239, 172, 0.14)';
+          c.beginPath(); c.ellipse(320, 348, 144, 32, 0, 0, Math.PI * 2); c.fill();
+          for (let i = 0; i < 42; i++) {
+            const gx = (i * 57 + 22) % (W - 16) + 8, gy = 304 + (i % 6) * 20;
+            p(gx, gy, 4, 8, '#2f7a5a'); p(gx + 6, gy + 2, 4, 6, '#43966f');
+            if (i % 5 === 0) { p(gx + 2, gy - 4, 6, 6, i % 10 === 0 ? '#c084fc' : '#fde047'); p(gx + 4, gy - 4, 2, 2, '#ffffff'); }
+          }
+          drawDetailedMushroom(c, 72, 336, 3.1, false);
+          drawDetailedMushroom(c, 148, 352, 1.44, false);
+          drawDetailedMushroom(c, 564, 332, 3.04, true);
+          drawDetailedMushroom(c, 488, 356, 1.52, true);
+        } else if (theme === 'beach') {
+          const sky = ['#7c2d12', '#c2410c', '#ea580c', '#f97316', '#fb923c', '#fdba74'];
+          sky.forEach((col, i) => p(0, i * 36, W, 40, col));
+          p(284, 92, 72, 72, '#fde047'); p(296, 104, 48, 48, '#fef9c3'); p(308, 116, 24, 24, '#ffffff');
+          p(0, 216, W, 84, '#0369a1'); p(0, 228, W, 72, '#0284c7'); p(0, 252, W, 48, '#0ea5e9');
+          for (let y = 224; y < 292; y += 10) {
+            const rw = 88 - (y - 224) * 0.6;
+            p(320 - rw / 2, y, rw, 4, '#fef08a');
+          }
+          p(0, 292, W, 140, '#fde68a'); p(0, 304, W, 128, '#fcd34d'); p(0, 356, W, 76, '#f59e0b');
+          for (let i = 0; i < 12; i++) p(32 + i * 2.8, 308 - i * 16, 20, 18, i % 2 ? '#78350f' : '#92400e');
+          drawFoliageCluster(c, 64, 112, 48, '#14532d', '#15803d', '#22c55e');
+          drawFoliageCluster(c, 116, 124, 36, '#14532d', '#16a34a', '#4ade80');
+          for (let i = 0; i < 11; i++) p(592 - i * 2.8, 308 - i * 16, 20, 18, i % 2 ? '#78350f' : '#92400e');
+          drawFoliageCluster(c, 560, 120, 44, '#14532d', '#15803d', '#22c55e');
+        } else if (theme === 'meadow') {
+          const sky = ['#38bdf8', '#7dd3fc', '#bae6fd', '#e0f2fe', '#fef3c7'];
+          sky.forEach((col, i) => p(0, i * 48, W, 52, col));
+          c.fillStyle = '#86efac'; c.beginPath(); c.arc(180, 420, 240, Math.PI, 0); c.fill();
+          c.fillStyle = '#4ade80'; c.beginPath(); c.arc(480, 432, 260, Math.PI, 0); c.fill();
+          p(0, 296, W, 136, '#22c55e'); p(0, 344, W, 88, '#16a34a'); p(0, 392, W, 40, '#15803d');
+          p(40, 148, 32, 172, '#713f12'); p(48, 148, 12, 172, '#854d0e');
+          drawFoliageCluster(c, 56, 124, 64, '#db2777', '#f472b6', '#fbcfe8');
+          drawFoliageCluster(c, 128, 148, 44, '#db2777', '#f472b6', '#fce7f3');
+          for (let i = 0; i < 24; i++) {
+            const fx = (i * 73 + 30) % (W - 24) + 12, fy = 312 + (i % 5) * 22;
+            p(fx, fy, 8, 8, '#ffffff'); p(fx + 2, fy + 2, 4, 4, '#facc15');
+          }
+        } else {
+          const sky = ['#09061a', '#130d2e', '#1e1445', '#2a1c5c', '#1a133b'];
+          sky.forEach((col, i) => p(0, i * 64, W, 68, col));
+          c.fillStyle = 'rgba(192, 132, 252, 0.16)';
+          c.beginPath(); c.ellipse(180, 152, 140, 56, -0.3, 0, Math.PI * 2); c.fill();
+          c.fillStyle = 'rgba(56, 189, 248, 0.14)';
+          c.beginPath(); c.ellipse(460, 176, 128, 48, 0.25, 0, Math.PI * 2); c.fill();
+          p(456, 88, 68, 68, '#a855f7'); p(468, 100, 40, 40, '#d8b4fe'); p(476, 108, 16, 16, '#f3e8ff');
+          p(424, 118, 132, 10, '#f472b6'); p(436, 122, 108, 4, '#fbcfe8');
+          p(0, 296, W, 136, '#1e1b4b'); p(0, 304, W, 12, '#6366f1'); p(0, 316, W, 116, '#312e81');
+          for (let x = 0; x < W; x += 64) p(x, 316, 4, 116, 'rgba(129, 140, 248, 0.25)');
+          p(0, 364, W, 4, 'rgba(129, 140, 248, 0.25)');
+        }
+        return off;
+      }
+
+      function px(x, y, w, h, col) { pxOn(ctx, x, y, w, h, col); }
+
+      function drawBackground(now) {
+        const theme = S.pet.theme || 'pastel';
+        if (!bgCache[theme]) bgCache[theme] = buildThemeBg(theme);
+        ctx.drawImage(bgCache[theme], 0, 0);
+
+        for (const f of fireflies) {
+          if (theme === 'pastel') {
+            const fx = (f.x + Math.sin(now * 0.0009 * f.sp + f.ph) * 28 + W) % W;
+            const fy = f.y + Math.cos(now * 0.0012 * f.sp + f.ph) * 14;
+            const a = 0.25 + 0.72 * (0.5 + 0.5 * Math.sin(now * 0.0032 + f.ph));
+            ctx.fillStyle = `rgba(187, 247, 208, ${a.toFixed(2)})`;
+            ctx.fillRect(Math.round(fx), Math.round(fy), f.size, f.size);
+          } else if (theme === 'meadow') {
+            const fx = (f.x + now * 0.04 * f.sp) % W;
+            const fy = (f.y + now * 0.024 * f.sp) % 360;
+            px(fx, fy, 8, 5, '#fbcfe8');
+          } else if (theme === 'space') {
+            const bright = Math.sin(now * 0.004 + f.ph) > 0.1;
+            px(f.x, f.y * 0.82, bright ? 6 : 4, bright ? 6 : 4, bright ? '#fef08a' : '#94a3b8');
+          } else if (theme === 'beach') {
+            const wx = (f.x + now * 0.03 * f.sp) % W;
+            if (f.y > 216 && f.y < 288) px(wx, f.y, 24, 4, 'rgba(255,255,255,0.45)');
+          }
+        }
+
+        if (S.pet.sleeping) {
+          ctx.fillStyle = 'rgba(6, 10, 26, 0.56)';
+          ctx.fillRect(0, 0, W, H);
+        }
+      }
+
+      function drawPixelHudIcon(x, y, kind) {
+        if (kind === 'food') {
+          px(x + 6, y + 2, 8, 3, '#1e293b'); px(x + 4, y + 5, 12, 3, '#1e293b'); px(x + 2, y + 8, 16, 9, '#1e293b');
+          px(x + 7, y + 4, 6, 3, '#ffffff'); px(x + 5, y + 7, 10, 4, '#ffffff'); px(x + 4, y + 11, 12, 4, '#f1f5f9');
+          px(x + 6, y + 11, 8, 6, '#0f172a'); px(x + 8, y + 12, 4, 3, '#1e3a2f');
+        } else if (kind === 'heart') {
+          px(x + 3, y + 3, 6, 6, '#be123c'); px(x + 11, y + 3, 6, 6, '#be123c');
+          px(x + 2, y + 5, 16, 6, '#f43f5e'); px(x + 4, y + 11, 12, 3, '#f43f5e');
+          px(x + 6, y + 14, 8, 2, '#f43f5e'); px(x + 8, y + 16, 4, 2, '#be123c');
+          px(x + 4, y + 5, 3, 3, '#fecdd3');
+        } else if (kind === 'energy') {
+          px(x + 10, y + 1, 6, 3, '#ca8a04'); px(x + 7, y + 4, 7, 3, '#facc15');
+          px(x + 4, y + 7, 12, 4, '#fef08a'); px(x + 8, y + 11, 7, 3, '#facc15');
+          px(x + 6, y + 14, 6, 3, '#eab308'); px(x + 5, y + 17, 4, 2, '#ca8a04');
+        } else if (kind === 'coin') {
+          px(x + 4, y + 2, 10, 16, '#b45309'); px(x + 2, y + 4, 14, 12, '#b45309');
+          px(x + 4, y + 4, 10, 12, '#facc15'); px(x + 6, y + 6, 6, 8, '#fef08a');
+          px(x + 8, y + 7, 2, 6, '#ca8a04');
+        }
+      }
+
+      function drawTopHud() {
+        px(0, 0, W, 44, 'rgba(9, 15, 24, 0.80)');
+        px(0, 44, W, 2, 'rgba(255, 255, 255, 0.18)');
+
+        const drawMeter = (x, kind, val, fillCol, hiCol) => {
+          drawPixelHudIcon(x, 12, kind);
+          const segs = Math.max(0, Math.min(5, Math.ceil((val / 100) * 5)));
+          for (let i = 0; i < 5; i++) {
+            const sx = x + 26 + i * 14;
+            px(sx, 14, 11, 18, 'rgba(255,255,255,0.16)');
+            if (i < segs) {
+              px(sx, 14, 11, 18, fillCol);
+              px(sx, 14, 11, 4, hiCol);
+            }
+          }
+        };
+
+        drawMeter(18,  'food',   S.pet.hunger, '#f59e0b', '#fde68a');
+        drawMeter(138, 'heart',  S.pet.mood,   '#22c55e', '#86efac');
+        drawMeter(258, 'energy', S.pet.energy, '#38bdf8', '#bae6fd');
+
+        const UI_FONT = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
+        drawPixelHudIcon(378, 12, 'coin');
+        ctx.font = `800 21px ${UI_FONT}`;
+        ctx.fillStyle = '#fde047';
+        ctx.fillText(`${S.pet.coins}`, 402, 30);
+
+        const xpPct = (S.pet.xp % 25) / 25;
+        px(472, 17, 78, 12, 'rgba(255,255,255,0.18)');
+        px(472, 17, Math.round(78 * xpPct), 12, '#f59e0b');
+        px(472, 17, Math.round(78 * xpPct), 4, '#fde68a');
+
+        px(560, 7, 66, 30, '#7c3aed');
+        px(560, 7, 66, 4, '#a78bfa');
+        ctx.fillStyle = '#ffffff';
+        ctx.font = `800 19px ${UI_FONT}`;
+        ctx.fillText(`LV${S.pet.level}`, 569, 29);
+      }
+
+      // Retro Pixel-Art Speech Dialog INSIDE the LCD Screen!
+      function drawInScreenSpeech(now) {
+        if (!speechText || now > speechUntil) return;
+        const fade = Math.min(1, (speechUntil - now) / 350);
+        ctx.save();
+        ctx.globalAlpha = fade;
+        ctx.font = '700 22px "Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
+
+        const maxW = W - 104;
+        const words = speechText.split(' ');
+        const lines = [];
+        let cur = '';
+        for (const w of words) {
+          const test = cur ? cur + ' ' + w : w;
+          if (ctx.measureText(test).width > maxW && cur) {
+            lines.push(cur);
+            cur = w;
+          } else cur = test;
+        }
+        if (cur) lines.push(cur);
+        const shown = lines.slice(0, 3);
+
+        const textW = Math.max(...shown.map(l => ctx.measureText(l).width));
+        const bw = Math.min(W - 56, Math.max(200, Math.ceil(textW) + 46));
+        const bh = shown.length * 30 + 24;
+        const bx = Math.max(28, Math.min(W - 28 - bw, Math.round(petX - bw / 2)));
+        const by = 56;
+
+        px(bx + 5, by + 5, bw, bh, 'rgba(0,0,0,0.45)');
+        px(bx - 3, by, bw + 6, bh, '#161e2e');
+        px(bx, by - 3, bw, bh + 6, '#161e2e');
+        px(bx, by, bw, bh, '#fffdf6');
+        px(bx + 4, by + 4, bw - 8, 4, '#f1ece1');
+
+        if (['main', 'happy', 'eating', 'clean', 'focus'].includes(screen)) {
+          const tx = Math.max(bx + 22, Math.min(bx + bw - 30, Math.round(petX) - 6));
+          px(tx - 3, by + bh, 18, 9, '#161e2e');
+          px(tx, by + bh - 2, 12, 9, '#fffdf6');
+          px(tx + 2, by + bh + 7, 8, 6, '#161e2e');
+          px(tx + 4, by + bh + 5, 4, 6, '#fffdf6');
+        }
+
+        ctx.fillStyle = '#161e2e';
+        shown.forEach((ln, i) => {
+          ctx.fillText(ln, bx + 22, by + 31 + i * 30);
+        });
+        ctx.restore();
+      }
+
+      function drawMochi(cx, cy, now, happy = false) {
+        const form = S.pet.form || 'kitten';
+        const sleeping = S.pet.sleeping && !happy;
+        const bob = sleeping ? Math.sin(now * 0.0024) * 2.8 : Math.sin(now * 0.0065) * 6.0;
+        const walkHop = petMoving && !sleeping && !happy ? -Math.abs(Math.sin(now * 0.016)) * 10 : 0;
+        const jump = happy ? -Math.abs(Math.sin(now * 0.015)) * 28 : 0;
+        const x = Math.round(cx);
+        const y = Math.round(cy + bob + walkHop + jump);
+
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.36)';
+        ctx.beginPath();
+        ctx.ellipse(x, Math.round(cy + 36), happy ? 40 : 50, 12, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (form === 'egg') {
+          px(x - 32, y - 52, 64, 76, '#1a202c'); px(x - 36, y - 36, 72, 48, '#1a202c');
+          px(x - 28, y - 48, 56, 68, '#fef3c7'); px(x - 32, y - 32, 64, 40, '#fef3c7');
+          px(x - 20, y - 40, 12, 12, '#ffffff'); px(x - 16, y - 16, 12, 12, '#f472b6'); px(x + 8, y - 4, 12, 12, '#38bdf8');
+          return;
+        }
+
+        const palettes = {
+          kitten:    { body: '#d3dfee', belly: '#f4f8fc', shade: '#a7bad1', outline: '#161e2e', leaf: '#a3e635', leafD: '#65a30d' },
+          royal:     { body: '#fde68a', belly: '#fffbeb', shade: '#eab308', outline: '#1e1b4b', leaf: '#f472b6', leafD: '#db2777' },
+          night_owl: { body: '#c4b5fd', belly: '#ede9fe', shade: '#8b5cf6', outline: '#1e1b4b', leaf: '#fde047', leafD: '#ca8a04' },
+          cyber:     { body: '#67e8f9', belly: '#ecfeff', shade: '#06b6d4', outline: '#0f172a', leaf: '#34d399', leafD: '#059669' },
+          rebel:     { body: '#fda4af', belly: '#fff1f2', shade: '#f43f5e', outline: '#1f2937', leaf: '#fb923c', leafD: '#ea580c' },
+        };
+        const pal = palettes[form] || palettes.kitten;
+
+        const armY = happy ? -12 : Math.round(Math.sin(now * 0.008) * 4);
+        px(x - 60, y - 8 + armY, 20, 16, pal.outline); px(x - 56, y - 4 + armY, 16, 10, pal.body);
+        px(x + 40, y - 8 - armY, 20, 16, pal.outline); px(x + 40, y - 4 - armY, 16, 10, pal.body);
+
+        px(x - 32, y + 20, 22, 16, pal.outline); px(x - 28, y + 20, 14, 10, pal.shade);
+        px(x + 10, y + 20, 22, 16, pal.outline); px(x + 14, y + 20, 14, 10, pal.shade);
+
+        px(x - 30, y - 64, 12, 20, pal.outline); px(x - 26, y - 60, 6, 16, pal.body);
+        px(x - 42, y - 74, 22, 14, pal.outline); px(x - 38, y - 70, 14, 8, pal.leaf); px(x - 38, y - 64, 12, 4, pal.leafD);
+        px(x + 18, y - 64, 12, 20, pal.outline); px(x + 20, y - 60, 6, 16, pal.body);
+        px(x + 20, y - 74, 22, 14, pal.outline); px(x + 24, y - 70, 14, 8, pal.leaf); px(x + 26, y - 64, 12, 4, pal.leafD);
+
+        px(x - 44, y - 48, 88, 76, pal.outline); px(x - 50, y - 36, 100, 52, pal.outline);
+        px(x - 40, y - 44, 80, 68, pal.shade);   px(x - 46, y - 32, 92, 44, pal.shade);
+        px(x - 38, y - 42, 76, 58, pal.body);    px(x - 44, y - 32, 88, 38, pal.body);
+        px(x - 28, y - 4, 56, 24, pal.belly);
+        px(x - 30, y - 38, 20, 8, '#ffffff'); px(x - 34, y - 30, 8, 6, '#ffffff');
+
+        px(x - 34, y - 8, 12, 8, '#fb7185'); px(x + 22, y - 8, 12, 8, '#fb7185');
+
+        const blink = !sleeping && !happy && (Math.floor(now / 3100) !== Math.floor((now - 140) / 3100));
+        if (sleeping) {
+          px(x - 24, y - 16, 14, 4, pal.outline); px(x + 10, y - 16, 14, 4, pal.outline);
+          px(x - 6, y - 8, 12, 4, pal.outline);
+          const br = 11 + Math.sin(now * 0.004) * 5.6;
+          ctx.fillStyle = 'rgba(186, 230, 253, 0.80)';
+          ctx.beginPath(); ctx.arc(x + 22, y - 6, br, 0, Math.PI * 2); ctx.fill();
+          ctx.strokeStyle = '#161e2e'; ctx.lineWidth = 3; ctx.stroke();
+          px(x + 18, y - 10, 4, 4, '#ffffff');
+          ctx.fillStyle = '#e0f2fe'; ctx.font = 'bold 22px monospace';
+          const zy = Math.sin(now * 0.004) * 10;
+          ctx.fillText('Z', x + 48, y - 48 + zy); ctx.fillText('z', x + 66, y - 64 - zy);
+        } else if (happy) {
+          px(x - 24, y - 18, 6, 6, pal.outline); px(x - 18, y - 24, 6, 6, pal.outline); px(x - 12, y - 18, 6, 6, pal.outline);
+          px(x + 6, y - 18, 6, 6, pal.outline);  px(x + 12, y - 24, 6, 6, pal.outline); px(x + 18, y - 18, 6, 6, pal.outline);
+          px(x - 6, y - 10, 12, 8, '#e11d48');
+        } else if (blink) {
+          px(x - 24, y - 16, 14, 4, pal.outline); px(x + 10, y - 16, 14, 4, pal.outline);
+          px(x - 6, y - 8, 12, 4, pal.outline);
+        } else {
+          px(x - 22, y - 22, 12, 14, pal.outline); px(x - 20, y - 20, 4, 4, '#ffffff'); px(x - 14, y - 12, 2, 2, '#ffffff');
+          px(x + 10, y - 22, 12, 14, pal.outline); px(x + 12, y - 20, 4, 4, '#ffffff'); px(x + 18, y - 12, 2, 2, '#ffffff');
+          px(x - 6, y - 10, 12, 4, pal.outline);
+        }
+
+        const acc = S.pet.equipped;
+        if (acc === 'crown') {
+          px(x - 22, y - 66, 44, 18, '#eab308');
+          px(x - 22, y - 74, 10, 10, '#fde047'); px(x - 6, y - 78, 12, 14, '#fde047'); px(x + 12, y - 74, 10, 10, '#fde047');
+          px(x - 4, y - 60, 8, 8, '#ef4444');
+        } else if (acc === 'bow') {
+          px(x - 26, y - 58, 20, 14, '#f43f5e'); px(x + 6, y - 58, 20, 14, '#f43f5e'); px(x - 6, y - 56, 12, 10, '#fda4af');
+        } else if (acc === 'shades') {
+          px(x - 30, y - 26, 24, 16, '#0f172a'); px(x + 6, y - 26, 24, 16, '#0f172a'); px(x - 6, y - 22, 12, 6, '#0f172a');
+          px(x - 26, y - 22, 8, 4, '#38bdf8'); px(x + 10, y - 22, 8, 4, '#38bdf8');
+        } else if (acc === 'cap') {
+          px(x - 32, y - 62, 64, 18, '#2563eb'); px(x - 32, y - 48, 76, 8, '#1d4ed8'); px(x - 20, y - 58, 16, 6, '#60a5fa');
+        } else if (acc === 'headphones') {
+          px(x - 44, y - 58, 88, 8, '#334155');
+          px(x - 54, y - 32, 14, 28, '#f43f5e'); px(x + 40, y - 32, 14, 28, '#f43f5e');
+        } else if (acc === 'halo') {
+          ctx.strokeStyle = '#fde047'; ctx.lineWidth = 6;
+          ctx.beginPath(); ctx.ellipse(x, y - 74, 30, 9, 0, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
+
+      const SANS = '"Inter", "Segoe UI", system-ui, -apple-system, sans-serif';
+
+      // Clean, Self-Explanatory Touch Menu (High-legibility typography for compact windows)
+      function drawTouchMenu(title, accent, items, infoLines = []) {
+        px(20, 52, W - 40, H - 64, 'rgba(11, 18, 28, 0.94)');
+        px(20, 52, W - 40, 48, accent);
+        px(20, 100, W - 40, 3, 'rgba(255,255,255,0.24)');
+        ctx.strokeStyle = 'rgba(255,255,255,0.34)'; ctx.lineWidth = 3;
+        ctx.strokeRect(21.5, 53.5, W - 43, H - 67);
+
+        ctx.fillStyle = '#ffffff'; ctx.font = `800 25px ${SANS}`;
+        ctx.fillText(title, 38, 84);
+
+        const closeBox = { id: 'close', x: W - 74, y: 60, w: 42, h: 32, action: () => goHome() };
+        touchHotspots.push(closeBox);
+        const closeHover = hoveredHotspotId === 'close';
+        px(closeBox.x, closeBox.y, closeBox.w, closeBox.h, closeHover ? '#ffffff' : 'rgba(0,0,0,0.36)');
+        ctx.fillStyle = closeHover ? '#0f172a' : '#ffffff';
+        ctx.font = `800 22px ${SANS}`;
+        ctx.fillText('✕', closeBox.x + 12, closeBox.y + 24);
+
+        let curY = 114;
+        infoLines.forEach((ln) => {
+          ctx.fillStyle = ln.hi ? '#fde047' : '#e2e8f0';
+          ctx.font = `700 20px ${SANS}`;
+          ctx.fillText(ln.text, 38, curY + 20);
+          curY += 32;
+        });
+        if (infoLines.length) curY += 6;
+
+        const useGrid = items.length === 4 && infoLines.length === 0;
+        items.forEach((it, idx) => {
+          let bx, by, bw, bh;
+          if (useGrid) {
+            const col = idx % 2, row = Math.floor(idx / 2);
+            bw = 276; bh = 128;
+            bx = 36 + col * (bw + 16);
+            by = curY + row * (bh + 14);
+          } else {
+            bw = W - 72; bh = Math.min(64, Math.floor((H - 24 - curY - (items.length - 1) * 10) / Math.max(1, items.length)));
+            bx = 36;
+            by = curY + idx * (bh + 10);
+          }
+
+          const hid = `item_${idx}`;
+          touchHotspots.push({ id: hid, x: bx, y: by, w: bw, h: bh, action: it.action });
+          const isHover = hoveredHotspotId === hid;
+
+          px(bx, by + 4, bw, bh, 'rgba(0,0,0,0.48)');
+          px(bx, by, bw, bh, isHover ? '#26384e' : '#182433');
+          ctx.strokeStyle = isHover ? '#fde047' : 'rgba(255,255,255,0.24)';
+          ctx.lineWidth = isHover ? 4 : 2;
+          ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+          px(bx + 4, by + 4, 9, bh - 8, it.badgeCol || accent);
+
+          if (useGrid) {
+            ctx.fillStyle = isHover ? '#fef08a' : '#ffffff';
+            ctx.font = `800 25px ${SANS}`;
+            ctx.fillText(it.title, bx + 24, by + 54);
+            if (it.sub) {
+              ctx.fillStyle = '#cbd5e1';
+              ctx.font = `600 19px ${SANS}`;
+              ctx.fillText(it.sub, bx + 24, by + 90);
+            }
+          } else {
+            ctx.fillStyle = isHover ? '#fef08a' : '#ffffff';
+            ctx.font = `700 22px ${SANS}`;
+            ctx.fillText(it.title, bx + 24, by + Math.round(bh * 0.62));
+            if (it.right) {
+              ctx.fillStyle = isHover ? '#fde047' : '#cbd5e1';
+              ctx.font = `700 20px ${SANS}`;
+              const rw = ctx.measureText(it.right).width;
+              ctx.fillText(it.right, bx + bw - rw - 18, by + Math.round(bh * 0.62));
+            }
+          }
+        });
+      }
+
+      function drawTaskPomodoroScreen() {
+        px(20, 52, W - 40, H - 64, 'rgba(11, 18, 28, 0.94)');
+        px(20, 52, W - 40, 48, '#0d9488');
+        px(20, 100, W - 40, 3, 'rgba(255,255,255,0.24)');
+        ctx.strokeStyle = 'rgba(255,255,255,0.34)'; ctx.lineWidth = 3;
+        ctx.strokeRect(21.5, 53.5, W - 43, H - 67);
+
+        ctx.fillStyle = '#ffffff'; ctx.font = `800 24px ${SANS}`;
+        ctx.fillText(`TASK & POMODORO (${S.task_board.month})`, 38, 84);
+
+        const closeBox = { id: 'close', x: W - 74, y: 60, w: 42, h: 32, action: () => goHome() };
+        touchHotspots.push(closeBox);
+        px(closeBox.x, closeBox.y, closeBox.w, closeBox.h, hoveredHotspotId === 'close' ? '#ffffff' : 'rgba(0,0,0,0.36)');
+        ctx.fillStyle = hoveredHotspotId === 'close' ? '#0f172a' : '#ffffff';
+        ctx.font = `800 22px ${SANS}`; ctx.fillText('✕', closeBox.x + 12, closeBox.y + 24);
+
+        // Task Board summary
+        ctx.fillStyle = '#fde047'; ctx.font = `700 20px ${SANS}`;
+        ctx.fillText(`Task tháng: ${S.task_board.count} (+15 Xu/task) · ${S.task_board.total_act}h`, 38, 132);
+        ctx.fillStyle = '#e2e8f0'; ctx.font = `600 18px ${SANS}`;
+        ctx.fillText(`Mới nhất: ${(S.task_board.latest_task || 'Chưa có').slice(0, 34)}`, 38, 160);
+        ctx.fillText(`Pomodoro xong: ${S.pet.focus_done} phiên`, 38, 186);
+
+        // Pomodoro Stepper Box (5 - 25 min, step 5 min)
+        const rw = focusReward(focusMinutes);
+        px(36, 202, W - 72, 102, '#162231');
+        ctx.strokeStyle = 'rgba(45, 212, 191, 0.50)'; ctx.lineWidth = 2;
+        ctx.strokeRect(37, 203, W - 74, 100);
+
+        const minusBtn = { id: 'p_minus', x: 52, y: 222, w: 62, h: 62, action: () => adjustPomodoro(-5) };
+        const plusBtn  = { id: 'p_plus',  x: 256, y: 222, w: 62, h: 62, action: () => adjustPomodoro(5) };
+        const startBtn = { id: 'p_start', x: 334, y: 222, w: 254, h: 62, action: () => startFocus() };
+        touchHotspots.push(minusBtn, plusBtn, startBtn);
+
+        const drawBtn = (b, bg, hovBg, txt, txtCol = '#ffffff', font = `800 24px ${SANS}`) => {
+          const hov = hoveredHotspotId === b.id;
+          px(b.x, b.y, b.w, b.h, hov ? hovBg : bg);
+          ctx.strokeStyle = hov ? '#fde047' : 'rgba(255,255,255,0.24)'; ctx.lineWidth = hov ? 3 : 2;
+          ctx.strokeRect(b.x + 1, b.y + 1, b.w - 2, b.h - 2);
+          ctx.fillStyle = txtCol; ctx.font = font;
+          const tw = ctx.measureText(txt).width;
+          ctx.fillText(txt, b.x + (b.w - tw) / 2, b.y + b.h * 0.63);
+        };
+
+        drawBtn(minusBtn, focusMinutes <= 5 ? '#1e293b' : '#253549', '#334155', '-5', focusMinutes <= 5 ? '#475569' : '#ffffff');
+        drawBtn(plusBtn,  focusMinutes >= 25 ? '#1e293b' : '#253549', '#334155', '+5', focusMinutes >= 25 ? '#475569' : '#ffffff');
+
+        // Duration readout in center of stepper
+        ctx.fillStyle = '#ffffff'; ctx.font = `800 28px ${SANS}`;
+        const durTxt = `${focusMinutes} phút`;
+        const dw = ctx.measureText(durTxt).width;
+        ctx.fillText(durTxt, 114 + (142 - dw) / 2, 254);
+        ctx.fillStyle = '#5eead4'; ctx.font = `700 17px ${SANS}`;
+        const rwTxt = `+${rw.coins} Xu · +${rw.xp} XP`;
+        const rww = ctx.measureText(rwTxt).width;
+        ctx.fillText(rwTxt, 114 + (142 - rww) / 2, 282);
+
+        drawBtn(startBtn, '#0f766e', '#14b89c', '▶ Bắt đầu Focus', '#ffffff', `800 22px ${SANS}`);
+
+        // Sync Task Board button
+        const syncBtn = { id: 'p_sync', x: 36, y: 318, w: W - 72, h: 56, action: () => { sfx('click'); runBackend('status'); } };
+        touchHotspots.push(syncBtn);
+        drawBtn(syncBtn, '#182433', '#26384e', '↻ Đồng bộ Task Board', '#f1f5f9', `700 21px ${SANS}`);
+      }
+
+      function renderLcd(now) {
+        touchHotspots = [];
+        drawBackground(now);
+        drawTopHud();
+
+        for (let i = fxParticles.length - 1; i >= 0; i--) {
+          const pt = fxParticles[i];
+          pt.x += pt.vx; pt.y += pt.vy; pt.life -= 0.022;
+          if (pt.life <= 0) { fxParticles.splice(i, 1); continue; }
+          ctx.globalAlpha = Math.max(0, pt.life);
+          if (pt.kind === 'heart') {
+            ctx.fillStyle = pt.col; ctx.font = 'bold 26px sans-serif'; ctx.fillText('♥', pt.x, pt.y);
+          } else {
+            px(pt.x, pt.y, 8, 8, pt.col);
+          }
+          ctx.globalAlpha = 1;
+        }
+
+        if (screen === 'feed_menu') {
+          drawTouchMenu('THỰC ĐƠN', '#ea580c', [
+            { title: '🍙 Cơm nắm', sub: 'Free · +22 No', badgeCol: '#ef7255', action: () => doFeed('onigiri') },
+            { title: '🍣 Sushi', sub: '10 Xu · +40 No', badgeCol: '#f97316', action: () => doFeed('sushi') },
+            { title: '☕ Cà phê', sub: '12 Xu · +38 Pin', badgeCol: '#d97706', action: () => doFeed('coffee') },
+            { title: '↩ Đóng', sub: 'Trang chủ', badgeCol: '#64748b', action: () => goHome() },
+          ]);
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'game_menu') {
+          drawTouchMenu('MINI-GAMES', '#d97706', [
+            { title: '◀▶ Đoán Hướng', sub: `Best: ${S.pet.best_guess}`, badgeCol: '#f4be2d', action: () => startGame('guess') },
+            { title: '🌵 Xương Rồng', sub: `Best: ${S.pet.best_dino}`, badgeCol: '#eab308', action: () => startGame('dino') },
+            { title: '⭐ Hứng Sao', sub: `Best: ${S.pet.best_catch}`, badgeCol: '#f59e0b', action: () => startGame('catch') },
+            { title: '✨ Bấm Sao', sub: `Best: ${S.pet.best_pop}`, badgeCol: '#fbbf24', action: () => startGame('pop') },
+          ]);
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'shop') {
+          const accName = (ALL_ACCESSORIES.find(a => a.id === S.pet.equipped) || { name: 'Không' }).name;
+          const bgName = (ALL_THEMES.find(t => t.id === S.pet.theme) || { name: 'Rừng Nấm' }).name;
+          drawTouchMenu(`GACHA & TỦ ĐỒ (${S.pet.coins} XU)`, '#7c3aed', [
+            { title: '🎲 Quay Gacha', sub: '25 Xu', badgeCol: '#a985f5', action: () => { sfx('gift'); runBackend('gacha'); impulseCharms(0.24); } },
+            { title: '🎀 Phụ Kiện', sub: `${S.pet.accessories.length}/6 · ${accName}`, badgeCol: '#c084fc', action: () => cycleAccessory() },
+            { title: '🖼 Phông Nền', sub: `${S.pet.themes.length}/4 · ${bgName}`, badgeCol: '#8b5cf6', action: () => cycleTheme() },
+            { title: '↩ Đóng', sub: 'Trang chủ', badgeCol: '#64748b', action: () => goHome() },
+          ]);
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'task') {
+          drawTaskPomodoroScreen();
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'focus') {
+          const nowSec = Date.now() / 1000;
+          const rem = Math.max(0, Math.ceil(focusEndEpoch - nowSec));
+          const mm = String(Math.floor(rem / 60)).padStart(2, '0');
+          const ss = String(rem % 60).padStart(2, '0');
+          const total = Math.max(60, focusTotalSec || focusMinutes * 60);
+          const pct = Math.max(0, Math.min(1, 1 - rem / total));
+
+          // Keep Mochi right at petX!
+          drawMochi(petX, GROUND_Y - 24, now, false);
+
+          px(136, 60, 368, 126, 'rgba(11, 18, 28, 0.92)');
+          ctx.strokeStyle = '#2dd4bf'; ctx.lineWidth = 4; ctx.strokeRect(138, 62, 364, 122);
+          const rw = focusReward(Math.round(total / 60));
+          ctx.fillStyle = '#5eead4'; ctx.font = `800 21px ${SANS}`;
+          const fTitle = `POMODORO ${Math.round(total / 60)} PHÚT (+${rw.coins} XU)`;
+          ctx.fillText(fTitle, 320 - ctx.measureText(fTitle).width / 2, 92);
+          ctx.fillStyle = '#ffffff'; ctx.font = `800 50px ${SANS}`;
+          const timeStr = `${mm}:${ss}`;
+          ctx.fillText(timeStr, 320 - ctx.measureText(timeStr).width / 2, 146);
+          // Progress bar
+          px(166, 160, 308, 12, 'rgba(255,255,255,0.18)');
+          px(166, 160, Math.round(308 * pct), 12, '#2dd4bf');
+
+          const doneBtn = { id: 'f_done', x: 164, y: 368, w: 196, h: 48, action: () => finishFocus() };
+          const cancelBtn = { id: 'f_cancel', x: 374, y: 368, w: 102, h: 48, action: () => cancelFocus() };
+          touchHotspots.push(doneBtn, cancelBtn);
+          px(doneBtn.x, doneBtn.y, doneBtn.w, doneBtn.h, hoveredHotspotId === 'f_done' ? '#14b89c' : '#0f766e');
+          ctx.fillStyle = '#ffffff'; ctx.font = `800 20px ${SANS}`;
+          const doneTxt = `✓ XONG (+${rw.coins}X)`;
+          ctx.fillText(doneTxt, doneBtn.x + (doneBtn.w - ctx.measureText(doneTxt).width) / 2, doneBtn.y + 31);
+          px(cancelBtn.x, cancelBtn.y, cancelBtn.w, cancelBtn.h, hoveredHotspotId === 'f_cancel' ? '#475569' : '#334155');
+          const cTxt = 'HỦY';
+          ctx.fillText(cTxt, cancelBtn.x + (cancelBtn.w - ctx.measureText(cTxt).width) / 2, cancelBtn.y + 31);
+
+          if (focusEndEpoch > 0 && rem <= 0 && !focusCompleting) {
+            focusCompleting = true;
+            finishFocus();
+          }
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'stats' || screen === 'quests' || screen === 'dex') {
+          const q = S.pet.quests;
+          const info = screen === 'stats'
+            ? [
+                { text: `${S.pet.form_name} · LV ${S.pet.level} (${S.pet.xp} XP)`, hi: true },
+                { text: `No: ${S.pet.hunger}% · Vui: ${S.pet.mood}% · Pin: ${S.pet.energy}%` },
+                { text: `CPU ${S.system.cpu}% · RAM ${S.system.ram}% · Focus: ${S.pet.focus_done}` },
+              ]
+            : screen === 'quests'
+            ? [
+                { text: `Cho ăn:  ${q.feed.cur}/${q.feed.goal}  ${q.feed.done ? '✓' : '+15 Xu'}`, hi: !q.feed.done },
+                { text: `Chơi:    ${q.play.cur}/${q.play.goal}  ${q.play.done ? '✓' : '+15 Xu'}` },
+                { text: `Vuốt ve: ${q.pet.cur}/${q.pet.goal}  ${q.pet.done ? '✓' : '+10 Xu'}` },
+              ]
+            : [
+                { text: `Album: ${S.pet.unlocked_forms.length}/${S.pet.total_forms} dạng`, hi: true },
+                { text: `Đã mở: ${S.pet.unlocked_forms.join(', ')}` },
+                { text: `Nhánh: Hoàng Gia / Cú Đêm / Hacker / Quạu` },
+              ];
+          drawTouchMenu(screen === 'stats' ? S.pet.name.toUpperCase() : (screen === 'quests' ? 'NHIỆM VỤ NGÀY' : 'ALBUM TIẾN HÓA'), '#0284c7', [
+            { title: '📊 Chỉ số', right: screen === 'stats' ? '●' : '', badgeCol: '#0ea5e9', action: () => { sfx('click'); screen = 'stats'; } },
+            { title: '⭐ Nhiệm vụ ngày', right: screen === 'quests' ? '●' : '', badgeCol: '#eab308', action: () => { sfx('click'); screen = 'quests'; } },
+            { title: '📖 Album tiến hóa', right: screen === 'dex' ? '●' : '', badgeCol: '#a855f7', action: () => { sfx('click'); screen = 'dex'; } },
+          ], info);
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'guess') {
+          px(28, 60, 276, 42, 'rgba(11,18,28,0.86)');
+          ctx.fillStyle = '#fef08a'; ctx.font = 'bold 20px monospace';
+          ctx.fillText(`VÒNG ${gRound + 1}/5 · THẮNG: ${gWins}`, 44, 88);
+          drawMochi(320, GROUND_Y - 24, now, Boolean(gActual));
+          if (gActual) {
+            ctx.fillStyle = '#f43f5e'; ctx.font = 'bold 52px monospace';
+            ctx.fillText(gActual === 'L' ? '<<<' : '>>>', gActual === 'L' ? 72 : 464, 268);
+            if (now > gRevealUntil) {
+              gActual = null; gRound++;
+              if (gRound >= 5) {
+                screen = 'happy'; animUntil = now + 1400;
+                runBackend(`play guess ${gWins * 10}`);
+              }
+            }
+          } else {
+            const btnL = { id: 'gL', x: 76, y: 368, w: 210, h: 46, action: () => makeGuess('L') };
+            const btnR = { id: 'gR', x: 354, y: 368, w: 210, h: 46, action: () => makeGuess('R') };
+            touchHotspots.push(btnL, btnR);
+            px(btnL.x, btnL.y, btnL.w, btnL.h, hoveredHotspotId === 'gL' ? '#f59e0b' : 'rgba(15,23,42,0.88)');
+            px(btnR.x, btnR.y, btnR.w, btnR.h, hoveredHotspotId === 'gR' ? '#f59e0b' : 'rgba(15,23,42,0.88)');
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 20px monospace';
+            ctx.fillText('◀ TRÁI', btnL.x + 64, btnL.y + 30);
+            ctx.fillText('PHẢI ▶', btnR.x + 64, btnR.y + 30);
+          }
+          return;
+        }
+        if (screen === 'dino') {
+          px(0, GROUND_Y + 28, W, H - GROUND_Y, '#eab308');
+          px(0, GROUND_Y + 28, W, 6, '#fef08a');
+          px(28, 60, 192, 42, 'rgba(11,18,28,0.86)');
+          ctx.fillStyle = '#ffffff'; ctx.font = 'bold 20px monospace';
+          ctx.fillText(`SCORE: ${dinoScore}`, 44, 88);
+          drawMochi(136, GROUND_Y - 24 - dinoY, now, false);
+          for (const cx of cacti) {
+            px(cx, GROUND_Y - 44, 24, 72, '#15803d');
+            px(cx - 12, GROUND_Y - 24, 12, 16, '#16a34a');
+            px(cx + 24, GROUND_Y - 28, 12, 16, '#16a34a');
+          }
+          return;
+        }
+        if (screen === 'catch') {
+          const rem = Math.max(0, Math.ceil((catchEndAt - now) / 1000));
+          px(28, 60, W - 56, 42, 'rgba(11,18,28,0.86)');
+          ctx.fillStyle = '#fef08a'; ctx.font = 'bold 20px monospace';
+          ctx.fillText(`HỨNG SAO: ${catchScore}`, 44, 88);
+          ctx.fillText(`${rem}s`, W - 92, 88);
+          drawMochi(catchX, GROUND_Y - 20, now, true);
+          for (const d of catchDrops) {
+            px(d.x - 12, d.y - 12, 24, 24, d.bad ? '#ef4444' : '#facc15');
+            px(d.x - 6, d.y - 6, 12, 12, d.bad ? '#fca5a5' : '#fef9c3');
+          }
+          return;
+        }
+        if (screen === 'pop') {
+          const rem = Math.max(0, Math.ceil((popEndAt - now) / 1000));
+          px(28, 60, W - 56, 42, 'rgba(11,18,28,0.86)');
+          ctx.fillStyle = '#fef08a'; ctx.font = 'bold 20px monospace';
+          ctx.fillText(`BẤM SAO: ${popScore}`, 44, 88);
+          ctx.fillText(`${rem}s`, W - 92, 88);
+          for (const st of popStars) {
+            px(st.x - 22, st.y - 22, 44, 44, '#facc15');
+            px(st.x - 12, st.y - 12, 24, 24, '#fef08a');
+            px(st.x - 4, st.y - 4, 8, 8, '#ffffff');
+          }
+          return;
+        }
+        if (screen === 'eating') {
+          // Keep Mochi right at petX and place food right beside Mochi!
+          drawMochi(petX, GROUND_Y - 24, now, true);
+          const foodX = petX > 240 ? petX - 96 : petX + 44;
+          const col = eatItem === 'sushi' ? '#fb7185' : (eatItem === 'coffee' ? '#92400e' : '#ffffff');
+          px(foodX, GROUND_Y - 44, 56, 42, '#1e293b');
+          px(foodX + 4, GROUND_Y - 40, 48, 34, col);
+          px(foodX + 14, GROUND_Y - 20, 28, 14, '#1e293b');
+          if (now > animUntil) { screen = 'main'; updateHud(); }
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'clean') {
+          drawMochi(petX, GROUND_Y - 24, now, false);
+          px(cleanX, 46, 48, H - 46, 'rgba(56, 189, 248, 0.85)');
+          px(cleanX + 12, 46, 16, H - 46, '#e0f2fe');
+          cleanX -= 16;
+          if (cleanX < -48) {
+            hasPoop = false; screen = 'happy'; animUntil = now + 1000; sfx('win');
+            spawnParticles(petX, 256, 'bubble', 12); updateHud();
+          }
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'happy') {
+          // Keep Mochi at petX — never teleport to center!
+          drawMochi(petX, GROUND_Y - 28, now, true);
+          if (now > animUntil) { screen = 'main'; updateHud(); }
+          drawInScreenSpeech(now);
+          return;
+        }
+
+        if (S.pet.traveling) {
+          drawTouchMenu(`✈ DU LỊCH: ${S.pet.travel_dest || 'Đà Lạt'}`, '#0ea5e9', [
+            { title: `✈ Gọi ${S.pet.name} về nhà`, right: '+10 Xu', badgeCol: '#38bdf8', action: () => { sfx('win'); runBackend('recall'); } },
+          ], [{ text: `${S.pet.name} đang đi chơi xa!`, hi: true }]);
+          drawInScreenSpeech(now);
+          return;
+        }
+
+        // Main Idle wandering
+        if (!S.pet.sleeping) {
+          if (Math.abs(petTargetX - petX) < 3) {
+            petMoving = false;
+            if (Math.random() < 0.014) petTargetX = 164 + Math.random() * 312;
+          } else {
+            petMoving = true;
+            const step = Math.sign(petTargetX - petX) * 1.8;
+            petDir = step >= 0 ? 1 : -1;
+            petX += step;
+          }
+        } else {
+          petMoving = false;
+        }
+        drawMochi(petX, GROUND_Y - 24, now, false);
+
+        if (giftAvailable) {
+          px(104, GROUND_Y - 28, 48, 40, '#e11d48');
+          px(124, GROUND_Y - 28, 8, 40, '#fde047');
+          px(104, GROUND_Y - 12, 48, 8, '#fde047');
+        }
+        if (hasPoop) {
+          px(480, GROUND_Y - 8, 40, 20, '#78350f');
+          px(488, GROUND_Y - 22, 24, 14, '#92400e');
+          px(496, GROUND_Y - 32, 8, 10, '#b45309');
+        }
+
+        drawInScreenSpeech(now);
+
+        if (now < flashUntil) {
+          const a = (flashUntil - now) / 260;
+          ctx.fillStyle = `rgba(255,255,255,${Math.min(1, a).toFixed(2)})`;
+          ctx.fillRect(0, 0, W, H);
+        }
+      }
+
+      // ============================================================
+      // 3. ACTIONS, POMODORO & 12-BUTTON CONTROLLER
+      // ============================================================
+      function goHome() {
+        sfx('click');
+        dinoRun = false; catchRun = false; popRun = false;
+        screen = 'main';
+        updateHud();
+      }
+
+      function doFeed(item) {
+        eatItem = item; sfx('win');
+        screen = 'eating'; animUntil = performance.now() + 1450;
+        runBackend(`feed ${item}`);
+        if (Math.random() < 0.35) hasPoop = true;
+        spawnParticles(petX, 256, 'spark', 10);
+        impulseCharms(0.20);
+        updateHud();
+      }
+
+      function startGame(id) {
+        sfx('click');
+        S.pet.sleeping = false;
+        if (id === 'guess') { screen = 'guess'; gRound = 0; gWins = 0; gActual = null; }
+        else if (id === 'dino') { screen = 'dino'; dinoY = 0; dinoVy = 0; dinoScore = 0; cacti = [W + 28]; dinoRun = true; }
+        else if (id === 'catch') { screen = 'catch'; catchX = petX; catchScore = 0; catchDrops = []; catchEndAt = performance.now() + 15000; catchRun = true; }
+        else { screen = 'pop'; popStars = []; popScore = 0; popEndAt = performance.now() + 12000; popRun = true; }
+        updateHud();
+      }
+
+      function makeGuess(side) {
+        if (gActual) return;
+        gActual = Math.random() < 0.5 ? 'L' : 'R';
+        gRevealUntil = performance.now() + 760;
+        if (side === gActual) { gWins++; sfx('win'); } else sfx('fail');
+      }
+
+      function jumpDino() { if (dinoY <= 1) { dinoVy = 14.8; sfx('jump'); } }
+
+      function adjustPomodoro(delta) {
+        const next = Math.max(5, Math.min(25, focusMinutes + delta));
+        if (next === focusMinutes) return;
+        sfx('click');
+        focusMinutes = next;
+        saveLocalFocus(focusMinutes, focusEndEpoch, focusTotalSec);
+        runBackend(`focus_set ${focusMinutes}`);
+      }
+
+      function startFocus() {
+        sfx('win');
+        focusCompleting = false;
+        focusTotalSec = focusMinutes * 60;
+        focusEndEpoch = Date.now() / 1000 + focusTotalSec;
+        saveLocalFocus(focusMinutes, focusEndEpoch, focusTotalSec);
+        screen = 'focus';
+        runBackend(`focus_start ${focusMinutes}`);
+      }
+
+      function cancelFocus() {
+        sfx('click');
+        focusEndEpoch = 0; focusTotalSec = 0;
+        saveLocalFocus(focusMinutes, 0, 0);
+        screen = 'main';
+        runBackend('focus_cancel');
+      }
+
+      function finishFocus() {
+        const mins = Math.max(5, Math.min(25, Math.round((focusTotalSec || focusMinutes * 60) / 60)));
+        focusEndEpoch = 0; focusTotalSec = 0; focusCompleting = false;
+        saveLocalFocus(focusMinutes, 0, 0);
+        screen = 'happy'; animUntil = performance.now() + 1400;
+        sfx('win'); spawnParticles(petX, 240, 'spark', 14);
+        runBackend(`focus_done ${mins}`);
+      }
+
+      function cycleAccessory() {
+        const list = ['none', ...S.pet.accessories];
+        shopAccIdx = (shopAccIdx + 1) % list.length;
+        sfx('click'); runBackend(`equip ${list[shopAccIdx]}`);
+      }
+
+      function cycleTheme() {
+        const bgs = S.pet.themes && S.pet.themes.length ? S.pet.themes : ['pastel'];
+        shopBgIdx = (shopBgIdx + 1) % bgs.length;
+        sfx('click'); runBackend(`equip_bg ${bgs[shopBgIdx]}`);
+      }
+
+      async function doAiTalk() {
+        sfx('click');
+        showSpeech(`${S.pet.name} đang nghĩ...`, 5000);
+        if (window.ps && typeof window.ps.askAi === 'function') {
+          try {
+            const prompt = `Bạn là thú ảo 3D dễ thương tên ${S.pet.name} (${S.pet.form_name}). No ${S.pet.hunger}%, Vui ${S.pet.mood}%, ${S.pet.coins} Xu, tháng này chủ nhân đã log ${S.task_board.count} task (${S.task_board.total_act}h). Nói 1 câu tiếng Việt dí dỏm, ấm áp (dưới 18 từ).`;
+            const res = await window.ps.askAi(prompt);
+            if (res && res.answer) {
+              showSpeech(res.answer.trim(), 4800);
+              screen = 'happy'; animUntil = performance.now() + 1300;
+              spawnParticles(petX, 248, 'heart', 10); updateHud(); return;
+            }
+          } catch (e) {}
+        }
+        const lines = [
+          `Mình đang có ${S.pet.coins} Xu! Log thêm task để quay Gacha nhé!`,
+          `Tháng này bạn đã log ${S.task_board.count} task rồi, đỉnh quá! ♥`,
+          `Chạy 1 phiên Pomodoro ${focusMinutes} phút cùng ${S.pet.name} nha!`,
+          `Cảm ơn đã chơi cùng mình mỗi ngày! ♥`
+        ];
+        showSpeech(lines[Math.floor(Math.random() * lines.length)], 3800);
+        screen = 'happy'; animUntil = performance.now() + 1200;
+        spawnParticles(petX, 248, 'heart', 8); updateHud();
+      }
+
+      function triggerButton(id) {
+        impulseCharms(0.14);
+
+        if (screen === 'guess') {
+          if ([1, 3, 5, 7].includes(id)) { makeGuess('L'); return; }
+          if ([2, 6, 8].includes(id)) { makeGuess('R'); return; }
+          if (id === 4 || id === 12) { goHome(); return; }
+        }
+        if (screen === 'dino') {
+          if (id === 4 || id === 12) { goHome(); return; }
+          jumpDino(); return;
+        }
+        if (screen === 'catch') {
+          if ([1, 3, 5, 7].includes(id)) { catchX = Math.max(56, catchX - 60); return; }
+          if ([2, 6, 8].includes(id)) { catchX = Math.min(W - 56, catchX + 60); return; }
+          if (id === 4 || id === 12) { goHome(); return; }
+        }
+        if (screen === 'pop' && (id === 4 || id === 12)) { goHome(); return; }
+
+        dinoRun = false; catchRun = false; popRun = false;
+        if (id === 1) { sfx('click'); screen = screen === 'feed_menu' ? 'main' : 'feed_menu'; }
+        else if (id === 2) {
+          sfx('win'); screen = 'happy'; animUntil = performance.now() + 1050;
+          spawnParticles(petX, 256, 'heart', 9); runBackend('pet');
+        }
+        else if (id === 3) { sfx('click'); screen = 'clean'; cleanX = W; }
+        else if (id === 4) {
+          if (screen !== 'main') { goHome(); return; }
+          sfx('sleep'); runBackend('sleep');
+        }
+        else if (id === 5) { sfx('click'); S.pet.sleeping = false; screen = screen === 'game_menu' ? 'main' : 'game_menu'; }
+        else if (id === 6) {
+          sfx('click');
+          if (focusEndEpoch > Date.now() / 1000) {
+            screen = screen === 'focus' ? 'main' : 'focus';
+          } else {
+            screen = screen === 'task' ? 'main' : 'task';
+            if (screen === 'task') runBackend('status');
+          }
+        }
+        else if (id === 7) {
+          soundOn = !soundOn;
+          if (soundOn) { sfx('win'); spawnParticles(petX, 256, 'spark', 8); }
+          showSpeech(soundOn ? 'Bật âm thanh ♪' : 'Tắt âm thanh');
+        }
+        else if (id === 8) {
+          sfx('click');
+          if (screen === 'stats') screen = 'quests';
+          else if (screen === 'quests') screen = 'dex';
+          else if (screen === 'dex') screen = 'main';
+          else screen = 'stats';
+        }
+        else if (id === 9) {
+          if (S.pet.traveling) { sfx('win'); runBackend('recall'); return; }
+          doAiTalk(); return;
+        }
+        else if (id === 10) { cycleTheme(); }
+        else if (id === 11) { sfx('click'); screen = screen === 'shop' ? 'main' : 'shop'; }
+        else if (id === 12) { takeSnapshot(); return; }
+        updateHud();
+      }
+
+      function handleLcdTap(u, v) {
+        const lx = u * W;
+        const ly = (1 - v) * H;
+
+        for (const h of touchHotspots) {
+          if (lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h) {
+            h.action();
+            return;
+          }
+        }
+
+        if (screen === 'dino') { jumpDino(); return; }
+        if (screen === 'pop' && popRun) {
+          for (let i = popStars.length - 1; i >= 0; i--) {
+            if (Math.hypot(popStars[i].x - lx, popStars[i].y - ly) < 56) {
+              spawnParticles(popStars[i].x, popStars[i].y, 'spark', 6);
+              popStars.splice(i, 1); popScore += 3; sfx('win'); return;
+            }
+          }
+          return;
+        }
+        if (S.pet.traveling && screen === 'main') { sfx('win'); runBackend('recall'); return; }
+        if (screen !== 'main') return;
+        if (giftAvailable && lx < 180 && ly > 240) { giftAvailable = false; sfx('gift'); spawnParticles(128, 300, 'spark', 12); runBackend('gift'); return; }
+        if (hasPoop && lx > 440 && ly > 240) { triggerButton(3); return; }
+        if (S.pet.sleeping) { triggerButton(4); return; }
+        triggerButton(2);
+      }
+
+      // ============================================================
+      // 4. THREE.JS 3D SCENE — OFFICE HDRI + GLASS SCREEN + CLEAR CHARMS
+      // ============================================================
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.1, 100);
+      camera.position.set(0.22, 0.08, 9.2);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+      renderer.setClearColor(0x000000, 0);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      stageEl.appendChild(renderer.domElement);
+
+      // Office HDRI Environment Map
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new THREE.Scene();
+      envScene.background = new THREE.Color(0x2d323b);
+      const addHdrPanel = (w, h, r, g, b, pos, rot) => {
+        const m = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(r, g, b), side: THREE.DoubleSide })
+        );
+        m.position.set(...pos); m.rotation.set(...rot); envScene.add(m);
+      };
+      addHdrPanel(10, 7, 3.2, 3.6, 4.2, [-9.5, 4.2, 6.2], [0, Math.PI / 3.1, 0]);
+      for (let i = -2; i <= 2; i++) addHdrPanel(10.2, 0.28, 0.35, 0.38, 0.42, [-9.2, 4.2 + i * 1.25, 6.1], [0, Math.PI / 3.1, 0]);
+      addHdrPanel(9, 2.2, 3.4, 3.25, 2.95, [-2.5, 9.5, 3.0], [Math.PI / 2, 0, 0]);
+      addHdrPanel(9, 2.2, 3.1, 3.0, 2.8,   [5.5, 9.5, -1.0], [Math.PI / 2, 0, 0]);
+      addHdrPanel(7, 5, 1.35, 1.5, 1.85, [10.0, 1.5, 4.5], [0, -Math.PI / 2.4, 0]);
+      // Front-top soft studio fill so forward-facing chrome bezel gleams bright silver instead of dark grey
+      addHdrPanel(14, 6, 2.35, 2.42, 2.55, [-1.0, 3.2, 11.5], [0, 0, 0]);
+      addHdrPanel(12, 3, 1.15, 1.18, 1.25, [2.0, -3.6, 10.5], [0, 0, 0]);
+      addHdrPanel(24, 24, 0.55, 0.44, 0.34, [0, -8.5, 0], [-Math.PI / 2, 0, 0]);
+      scene.environment = pmrem.fromScene(envScene, 0.022).texture;
+      pmrem.dispose();
+
+      scene.add(new THREE.HemisphereLight(0xf3f7ff, 0x8a7564, 0.55));
+      const winLight = new THREE.DirectionalLight(0xfffcf5, 1.25);
+      winLight.position.set(-5.2, 6.8, 7.8);
+      winLight.castShadow = true; winLight.shadow.mapSize.set(1024, 1024); winLight.shadow.bias = -0.0004;
+      scene.add(winLight);
+      const fillLight = new THREE.DirectionalLight(0xdcebff, 0.55);
+      fillLight.position.set(6.5, 3.2, 3.5);
+      scene.add(fillLight);
+
+      const deviceGroup = new THREE.Group();
+      scene.add(deviceGroup);
+
+      // CAD-Concentric Contour Generator: Faceplate -> Seam -> Outer Teal Shell (100% parallel borders!)
+      function sampleFaceplatePoints() {
+        const cx = -0.15, hw = 2.71, hh = 1.51, r = 0.44;
+        const pts = [];
+        const addLine = (x0, y0, x1, y1, steps = 24, waistRight = false) => {
+          for (let i = 0; i < steps; i++) {
+            const u = i / steps;
+            let x = x0 + (x1 - x0) * u;
+            const y = y0 + (y1 - y0) * u;
+            if (waistRight) x -= 0.035 * Math.sin(u * Math.PI);
+            pts.push(new THREE.Vector2(x, y));
+          }
+        };
+        const addArc = (acx, acy, a0, a1, steps = 24) => {
+          for (let i = 0; i < steps; i++) {
+            const a = a0 + (a1 - a0) * (i / steps);
+            pts.push(new THREE.Vector2(acx + Math.cos(a) * r, acy + Math.sin(a) * r));
+          }
+        };
+        addLine(cx - hw + r, -hh, cx + hw - r, -hh, 24);
+        addArc(cx + hw - r, -hh + r, -Math.PI / 2, 0, 24);
+        addLine(cx + hw, -hh + r, cx + hw, hh - r, 24, true);
+        addArc(cx + hw - r, hh - r, 0, Math.PI / 2, 24);
+        addLine(cx + hw - r, hh, cx - hw + r, hh, 24);
+        addArc(cx - hw + r, hh - r, Math.PI / 2, Math.PI, 24);
+        addLine(cx - hw, hh - r, cx - hw, -hh + r, 24);
+        addArc(cx - hw + r, -hh + r, Math.PI, 1.5 * Math.PI, 24);
+        return pts;
+      }
+
+      function offsetContourPoints(pts, baseOffset, extraTopBottom = 0.03) {
+        const n = pts.length;
+        const out = [];
+        for (let i = 0; i < n; i++) {
+          const p0 = pts[(i - 1 + n) % n];
+          const p1 = pts[i];
+          const p2 = pts[(i + 1) % n];
+          const tx = p2.x - p0.x, ty = p2.y - p0.y;
+          const tl = Math.hypot(tx, ty) || 1;
+          const nx = ty / tl, ny = -tx / tl;
+          const d = baseOffset + extraTopBottom * ny * ny;
+          out.push(new THREE.Vector2(p1.x + nx * d, p1.y + ny * d));
+        }
+        return out;
+      }
+
+      function pointsToShape(pts) {
+        const s = new THREE.Shape();
+        s.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) s.lineTo(pts[i].x, pts[i].y);
+        s.closePath();
+        return s;
+      }
+
+      const facePts = sampleFaceplatePoints();
+      const seamPts = offsetContourPoints(facePts, 0.024, 0.0);
+      const shellPts = offsetContourPoints(facePts, 0.19, 0.02);
+
+      const shellMat = new THREE.MeshPhysicalMaterial({
+        color: 0x15b89a, roughness: 0.13, metalness: 0.02,
+        clearcoat: 1.0, clearcoatRoughness: 0.045, reflectivity: 0.96, envMapIntensity: 1.38,
+      });
+
+      // Sleek Concentric Teal Shell (slim bezel so LCD fills maximum screen area!)
+      const shellGeo = new THREE.ExtrudeGeometry(pointsToShape(shellPts), {
+        depth: 0.54, bevelEnabled: true, bevelThickness: 0.22, bevelSize: 0.14, bevelSegments: 14, curveSegments: 32,
+      });
+      shellGeo.translate(0, 0, -0.28);
+      const shellMesh = new THREE.Mesh(shellGeo, shellMat);
+      shellMesh.castShadow = true; shellMesh.receiveShadow = true;
+      deviceGroup.add(shellMesh);
+
+      // Flush Top-Right Keychain Ear Loop (stays within top shell silhouette to maximize vertical scale!)
+      const earCenter = new THREE.Vector2(2.60, 1.44);
+      const earShape = new THREE.Shape();
+      earShape.absarc(0, 0, 0.36, 0, Math.PI * 2, false);
+      const earHole = new THREE.Path();
+      earHole.absarc(0, 0, 0.15, 0, Math.PI * 2, true);
+      earShape.holes.push(earHole);
+      const earGeo = new THREE.ExtrudeGeometry(earShape, {
+        depth: 0.34, bevelEnabled: true, bevelThickness: 0.16, bevelSize: 0.10, bevelSegments: 12, curveSegments: 32,
+      });
+      earGeo.translate(earCenter.x, earCenter.y, -0.17);
+      const earMesh = new THREE.Mesh(earGeo, shellMat);
+      earMesh.castShadow = true; earMesh.receiveShadow = true;
+      deviceGroup.add(earMesh);
+
+      // Molded Dark Parting Seam Groove between Teal Shell & Cream Faceplate (precision hardware detail!)
+      const seamMesh = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(pointsToShape(seamPts), {
+          depth: 0.08, bevelEnabled: true, bevelThickness: 0.03, bevelSize: 0.02, bevelSegments: 5,
+        }).translate(0, 0, 0.565),
+        new THREE.MeshStandardMaterial({ color: 0x0b6b5a, roughness: 0.65, metalness: 0.05 })
+      );
+      deviceGroup.add(seamMesh);
+
+      // Concentric Cream Faceplate with Soft Sculpted Bevel
+      const faceMat = new THREE.MeshPhysicalMaterial({
+        color: 0xf8f0dc, roughness: 0.26, clearcoat: 0.50, clearcoatRoughness: 0.16, envMapIntensity: 1.12,
+      });
+      const faceMesh = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(pointsToShape(facePts), {
+          depth: 0.09, bevelEnabled: true, bevelThickness: 0.050, bevelSize: 0.032, bevelSegments: 10,
+        }).translate(0, 0, 0.575),
+        faceMat
+      );
+      faceMesh.receiveShadow = true;
+      deviceGroup.add(faceMesh);
+
+      function roundedRectPath(w, h, r, clockwise = false) {
+        const p = new THREE.Path(), x = -w / 2, y = -h / 2;
+        if (!clockwise) {
+          p.moveTo(x + r, y); p.lineTo(x + w - r, y); p.quadraticCurveTo(x + w, y, x + w, y + r);
+          p.lineTo(x + w, y + h - r); p.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+          p.lineTo(x + r, y + h); p.quadraticCurveTo(x, y + h, x, y + h - r);
+          p.lineTo(x, y + r); p.quadraticCurveTo(x, y, x + r, y);
+        } else {
+          p.moveTo(x + r, y); p.quadraticCurveTo(x, y, x, y + r); p.lineTo(x, y + h - r);
+          p.quadraticCurveTo(x, y + h, x + r, y + h); p.lineTo(x + w - r, y + h);
+          p.quadraticCurveTo(x + w, y + h, x + w, y + h - r); p.lineTo(x + w, y + r);
+          p.quadraticCurveTo(x + w, y, x + w - r, y); p.lineTo(x + r, y);
+        }
+        return p;
+      }
+      function roundedRectShape(w, h, r) {
+        const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
+        s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
+        s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+        s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
+        s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
+        return s;
+      }
+
+      // HUGE Wide LCD Screen on the LEFT side — perfectly concentric inside the cream faceplate!
+      const screenCenterX = -0.70, screenCenterY = 0.0, scrW = 3.92, scrH = 2.64, scrR = 0.28;
+
+      // Slim sculpted cream screen surround (subtle recessed cavity around chrome bezel)
+      const surroundOuter = roundedRectShape(scrW + 0.16, scrH + 0.16, scrR + 0.07);
+      surroundOuter.holes.push(roundedRectPath(scrW + 0.09, scrH + 0.09, scrR + 0.03, true));
+      const surroundMesh = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(surroundOuter, { depth: 0.022, bevelEnabled: true, bevelThickness: 0.018, bevelSize: 0.018, bevelSegments: 6, curveSegments: 28 }),
+        new THREE.MeshPhysicalMaterial({ color: 0xefe5ce, roughness: 0.34, clearcoat: 0.35 })
+      );
+      surroundMesh.position.set(screenCenterX, screenCenterY, 0.708);
+      deviceGroup.add(surroundMesh);
+
+      // Gleaming Polished Silver Chrome Inner Bezel
+      const rimOuter = roundedRectShape(scrW + 0.10, scrH + 0.10, scrR + 0.04);
+      rimOuter.holes.push(roundedRectPath(scrW - 0.02, scrH - 0.02, scrR - 0.02, true));
+      const rimMesh = new THREE.Mesh(
+        new THREE.ExtrudeGeometry(rimOuter, { depth: 0.045, bevelEnabled: true, bevelThickness: 0.022, bevelSize: 0.018, bevelSegments: 8, curveSegments: 32 }),
+        new THREE.MeshStandardMaterial({ color: 0xf2f6fa, metalness: 0.88, roughness: 0.11, envMapIntensity: 1.85 })
+      );
+      rimMesh.position.set(screenCenterX, screenCenterY, 0.715);
+      deviceGroup.add(rimMesh);
+
+      const backMesh = new THREE.Mesh(
+        new THREE.ShapeGeometry(roundedRectShape(scrW, scrH, scrR), 28),
+        new THREE.MeshBasicMaterial({ color: 0x090f16 })
+      );
+      backMesh.position.set(screenCenterX, screenCenterY, 0.728);
+      deviceGroup.add(backMesh);
+
+      // Mipmapped + anisotropic filtering so Vietnamese text stays razor-sharp when scaled down!
+      const lcdTexture = new THREE.CanvasTexture(lcdCanvas);
+      lcdTexture.minFilter = THREE.LinearMipmapLinearFilter;
+      lcdTexture.magFilter = THREE.LinearFilter;
+      lcdTexture.generateMipmaps = true;
+      lcdTexture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      lcdTexture.colorSpace = THREE.SRGBColorSpace;
+
+      const lw = scrW - 0.06, lh = scrH - 0.06;
+      const lcdGeo = new THREE.ShapeGeometry(roundedRectShape(lw, lh, scrR - 0.03), 24);
+      const posAttr = lcdGeo.attributes.position;
+      const uvs = new Float32Array(posAttr.count * 2);
+      for (let i = 0; i < posAttr.count; i++) {
+        uvs[i * 2]     = (posAttr.getX(i) + lw / 2) / lw;
+        uvs[i * 2 + 1] = (posAttr.getY(i) + lh / 2) / lh;
+      }
+      lcdGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+
+      const lcdMesh = new THREE.Mesh(lcdGeo, new THREE.MeshBasicMaterial({ map: lcdTexture, toneMapped: false }));
+      lcdMesh.position.set(screenCenterX, screenCenterY, 0.740);
+      deviceGroup.add(lcdMesh);
+
+      // Gently curved transparent glass lens with subtle Office HDRI reflection
+      const glassGeo = new THREE.PlaneGeometry(lw, lh, 20, 14);
+      const gPos = glassGeo.attributes.position;
+      for (let i = 0; i < gPos.count; i++) {
+        const gx = gPos.getX(i) / (lw * 0.5), gy = gPos.getY(i) / (lh * 0.5);
+        gPos.setZ(i, Math.max(0, 1 - (gx * gx * 0.65 + gy * gy * 0.65)) * 0.034);
+      }
+      glassGeo.computeVertexNormals();
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = 256; maskCanvas.height = 178;
+      const mg = maskCanvas.getContext('2d');
+      mg.fillStyle = '#000'; mg.fillRect(0, 0, 256, 178);
+      mg.fillStyle = '#fff'; mg.beginPath(); mg.roundRect(2, 2, 252, 174, 24); mg.fill();
+      const glassMesh = new THREE.Mesh(
+        glassGeo,
+        new THREE.MeshPhysicalMaterial({
+          color: 0xffffff, transparent: true, opacity: 0.11,
+          alphaMap: new THREE.CanvasTexture(maskCanvas),
+          roughness: 0.03, metalness: 0.06, ior: 1.52, reflectivity: 1.0,
+          clearcoat: 1.0, clearcoatRoughness: 0.02, envMapIntensity: 2.1, depthWrite: false,
+        })
+      );
+      glassMesh.position.set(screenCenterX, screenCenterY, 0.752);
+      deviceGroup.add(glassMesh);
+
+      // 12 Physical 3D Buttons arranged vertically on the RIGHT (2 columns x 6 rows)
+      const buttonDefs = [
+        { id: 1,  col: 0, row: 0, hex: 0xef7255, icon: 'berry' },
+        { id: 2,  col: 1, row: 0, hex: 0xef7255, icon: 'lollipop' },
+        { id: 3,  col: 0, row: 1, hex: 0xef7255, icon: 'drop' },
+        { id: 4,  col: 1, row: 1, hex: 0xef7255, icon: 'moon' },
+        { id: 5,  col: 0, row: 2, hex: 0xf4be2d, icon: 'ball' },
+        { id: 6,  col: 1, row: 2, hex: 0xf4be2d, icon: 'bubbles' },
+        { id: 7,  col: 0, row: 3, hex: 0xf4be2d, icon: 'music' },
+        { id: 8,  col: 1, row: 3, hex: 0xf4be2d, icon: 'star' },
+        { id: 9,  col: 0, row: 4, hex: 0xa985f5, icon: 'petface' },
+        { id: 10, col: 1, row: 4, hex: 0xa985f5, icon: 'frame' },
+        { id: 11, col: 0, row: 5, hex: 0xa985f5, icon: 'heart' },
+        { id: 12, col: 1, row: 5, hex: 0xa985f5, icon: 'camera' },
+      ];
+
+      function makeIconTexture(kind) {
+        const c = document.createElement('canvas');
+        c.width = 128; c.height = 128;
+        const g = c.getContext('2d');
+        g.strokeStyle = '#241812'; g.fillStyle = '#241812';
+        g.lineWidth = 7.5; g.lineCap = 'round'; g.lineJoin = 'round';
+        if (kind === 'berry') {
+          g.beginPath(); g.moveTo(64, 96); g.bezierCurveTo(32, 82, 30, 46, 64, 42); g.bezierCurveTo(98, 46, 96, 82, 64, 96); g.stroke();
+          g.beginPath(); g.moveTo(50, 42); g.lineTo(64, 30); g.lineTo(78, 42); g.stroke();
+          [[54,60],[74,60],[64,74],[56,78],[72,78]].forEach(([x,y]) => { g.beginPath(); g.arc(x,y,2.8,0,Math.PI*2); g.fill(); });
+        } else if (kind === 'lollipop') {
+          g.beginPath(); g.arc(64, 52, 22, 0, Math.PI * 2); g.stroke();
+          g.beginPath(); g.arc(64, 52, 10, 0, Math.PI * 1.4); g.stroke();
+          g.beginPath(); g.moveTo(64, 74); g.lineTo(64, 102); g.stroke();
+        } else if (kind === 'drop') {
+          g.beginPath(); g.moveTo(64, 28); g.bezierCurveTo(92, 62, 92, 96, 64, 96); g.bezierCurveTo(36, 96, 36, 62, 64, 28); g.stroke();
+          g.beginPath(); g.moveTo(86, 38); g.lineTo(96, 38); g.moveTo(91, 33); g.lineTo(91, 43); g.stroke();
+        } else if (kind === 'moon') {
+          g.beginPath(); g.arc(66, 64, 28, 0.65, Math.PI * 1.82, false); g.quadraticCurveTo(56, 66, 78, 84); g.stroke();
+        } else if (kind === 'ball') {
+          g.beginPath(); g.arc(64, 64, 28, 0, Math.PI * 2); g.stroke();
+          g.beginPath(); g.arc(46, 64, 24, -0.95, 0.95); g.stroke();
+          g.beginPath(); g.arc(82, 64, 24, Math.PI - 0.95, Math.PI + 0.95); g.stroke();
+        } else if (kind === 'bubbles') {
+          g.beginPath(); g.arc(54, 68, 20, 0, Math.PI * 2); g.stroke();
+          g.beginPath(); g.arc(84, 46, 11, 0, Math.PI * 2); g.stroke();
+          g.beginPath(); g.arc(86, 78, 6, 0, Math.PI * 2); g.stroke();
+        } else if (kind === 'music') {
+          g.beginPath(); g.moveTo(52, 84); g.lineTo(52, 40); g.lineTo(86, 34); g.lineTo(86, 76); g.stroke();
+          g.beginPath(); g.arc(44, 84, 9, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.arc(78, 76, 9, 0, Math.PI * 2); g.fill();
+        } else if (kind === 'star') {
+          g.beginPath();
+          for (let i = 0; i < 10; i++) {
+            const r = i % 2 === 0 ? 30 : 13, a = -Math.PI / 2 + (i * Math.PI) / 5;
+            const x = 64 + Math.cos(a) * r, y = 66 + Math.sin(a) * r;
+            if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+          }
+          g.closePath(); g.stroke();
+        } else if (kind === 'petface') {
+          g.beginPath(); g.arc(64, 68, 24, 0, Math.PI * 2); g.stroke();
+          g.beginPath(); g.moveTo(46, 48); g.lineTo(42, 34); g.lineTo(56, 44); g.stroke();
+          g.beginPath(); g.moveTo(82, 48); g.lineTo(86, 34); g.lineTo(72, 44); g.stroke();
+          g.beginPath(); g.arc(55, 65, 3.5, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.arc(73, 65, 3.5, 0, Math.PI * 2); g.fill();
+          g.beginPath(); g.arc(64, 73, 6, 0.2, Math.PI - 0.2); g.stroke();
+        } else if (kind === 'frame') {
+          g.strokeRect(36, 40, 56, 48);
+          g.beginPath(); g.moveTo(38, 78); g.lineTo(56, 58); g.lineTo(70, 72); g.lineTo(80, 62); g.lineTo(90, 78); g.stroke();
+          g.beginPath(); g.arc(76, 52, 4.5, 0, Math.PI * 2); g.fill();
+        } else if (kind === 'heart') {
+          g.beginPath(); g.moveTo(64, 92);
+          g.bezierCurveTo(32, 72, 34, 42, 52, 42); g.bezierCurveTo(60, 42, 64, 50, 64, 52);
+          g.bezierCurveTo(64, 50, 68, 42, 76, 42); g.bezierCurveTo(94, 42, 96, 72, 64, 92); g.stroke();
+        } else if (kind === 'camera') {
+          g.strokeRect(34, 46, 60, 42);
+          g.beginPath(); g.moveTo(48, 46); g.lineTo(54, 36); g.lineTo(74, 36); g.lineTo(80, 46); g.stroke();
+          g.beginPath(); g.arc(64, 67, 11, 0, Math.PI * 2); g.stroke();
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        return tex;
+      }
+
+      // Individual precision-molded recessed button sockets (no cheap flat beige slab!)
+      const socketMat = new THREE.MeshStandardMaterial({ color: 0xc9bc9f, roughness: 0.68 });
+      const socketGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.455, 0.415, 0.195), {
+        depth: 0.014, bevelEnabled: false, curveSegments: 20,
+      });
+
+      const buttonMeshes = [], btnGroups = [];
+      const btnBaseGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.35, 0.31, 0.145), {
+        depth: 0.055, bevelEnabled: true, bevelThickness: 0.058, bevelSize: 0.042, bevelSegments: 10, curveSegments: 20
+      });
+      const iconPlaneGeo = new THREE.PlaneGeometry(0.25, 0.25);
+
+      buttonDefs.forEach((def) => {
+        const bx = def.col === 0 ? 1.66 : 2.16;
+        const by = 1.15 - def.row * 0.46;
+        const baseZ = 0.722;
+
+        // Recessed shadow socket ring in faceplate
+        const sock = new THREE.Mesh(socketGeo, socketMat);
+        sock.position.set(bx, by, 0.710);
+        deviceGroup.add(sock);
+
+        const bGroup = new THREE.Group();
+        bGroup.position.set(bx, by, baseZ);
+        const bMat = new THREE.MeshPhysicalMaterial({
+          color: def.hex, emissive: 0x000000, emissiveIntensity: 0.0,
+          roughness: 0.17, clearcoat: 0.92, clearcoatRoughness: 0.09, envMapIntensity: 1.32
+        });
+        const bMesh = new THREE.Mesh(btnBaseGeo, bMat);
+        bMesh.castShadow = true;
+        bMesh.userData = { btnDef: def, btnGroup: bGroup, baseZ };
+        bGroup.add(bMesh);
+        const iMesh = new THREE.Mesh(
+          iconPlaneGeo,
+          new THREE.MeshBasicMaterial({ map: makeIconTexture(def.icon), transparent: true, depthWrite: false })
+        );
+        iMesh.position.z = 0.116;
+        iMesh.userData = bMesh.userData;
+        bGroup.add(iMesh);
+        bGroup.userData = { baseZ, targetZ: baseZ, targetScale: 1, def, mat: bMat };
+        deviceGroup.add(bGroup);
+        buttonMeshes.push(bMesh, iMesh);
+        btnGroups.push(bGroup);
+      });
+
+      // Keychain & 3 Charms anchored right at earCenter (2.48, 2.04) and hanging cleanly outside shell
+      const metalMat = new THREE.MeshStandardMaterial({ color: 0xf0f4f8, metalness: 0.94, roughness: 0.12, envMapIntensity: 1.75 });
+      const keychainPivot = new THREE.Group();
+      keychainPivot.position.set(earCenter.x, earCenter.y, 0.20);
+      deviceGroup.add(keychainPivot);
+
+      [[0.02, 0.02, 0.00], [0.16, 0.02, 0.12], [0.30, -0.08, 0.18], [0.44, -0.22, 0.20], [0.58, -0.38, 0.18], [0.70, -0.54, 0.16], [0.82, -0.70, 0.14]].forEach(([cx, cy, cz]) => {
+        const bead = new THREE.Mesh(new THREE.SphereGeometry(0.056, 12, 12), metalMat);
+        bead.position.set(cx, cy, cz); keychainPivot.add(bead);
+      });
+
+      const ringOrigin = new THREE.Vector3(0.90, -0.82, 0.12);
+      const jumpRing = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.026, 10, 24), metalMat);
+      jumpRing.position.copy(ringOrigin); jumpRing.rotation.y = 0.45;
+      keychainPivot.add(jumpRing);
+
+      const mushroomPivot = new THREE.Group();
+      mushroomPivot.position.set(ringOrigin.x + 0.08, ringOrigin.y - 0.06, ringOrigin.z + 0.02);
+      keychainPivot.add(mushroomPivot);
+      {
+        const link = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.28, 8), metalMat);
+        link.position.set(0.12, -0.12, 0); link.rotation.z = 0.65; mushroomPivot.add(link);
+        const cap = new THREE.Mesh(
+          new THREE.SphereGeometry(0.35, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.58),
+          new THREE.MeshPhysicalMaterial({ color: 0xe03c28, roughness: 0.12, clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.4 })
+        );
+        cap.position.set(0.34, -0.34, 0.04); cap.rotation.z = -0.32; mushroomPivot.add(cap);
+        const stem = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11, 0.15, 0.36, 16),
+          new THREE.MeshPhysicalMaterial({ color: 0xf6ebd2, roughness: 0.30, clearcoat: 0.45 })
+        );
+        stem.position.set(0.43, -0.54, 0.04); stem.rotation.z = -0.32; mushroomPivot.add(stem);
+        const spotMat = new THREE.MeshPhysicalMaterial({ color: 0xfffaf0, roughness: 0.18, clearcoat: 0.6 });
+        [[0.02, 0.24, 0.24], [0.22, 0.18, 0.21], [-0.18, 0.16, 0.21], [0.06, 0.31, -0.14], [-0.19, 0.22, -0.15]].forEach(([sx, sy, sz]) => {
+          const sp = new THREE.Mesh(new THREE.SphereGeometry(0.066, 10, 10), spotMat);
+          sp.position.set(sx, sy, sz); cap.add(sp);
+        });
+      }
+
+      const berryPivot = new THREE.Group();
+      berryPivot.position.set(ringOrigin.x + 0.02, ringOrigin.y - 0.14, ringOrigin.z - 0.08);
+      keychainPivot.add(berryPivot);
+      {
+        const link = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.72, 8), metalMat);
+        link.position.set(0.14, -0.36, 0); link.rotation.z = 0.28; berryPivot.add(link);
+        const berry = new THREE.Mesh(
+          new THREE.SphereGeometry(0.27, 20, 18),
+          new THREE.MeshPhysicalMaterial({ color: 0xdc2626, roughness: 0.12, clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.4 })
+        );
+        berry.scale.set(0.92, 1.18, 0.92); berry.position.set(0.26, -0.88, 0); berryPivot.add(berry);
+        const leafMat = new THREE.MeshPhysicalMaterial({ color: 0x16a34a, roughness: 0.28, clearcoat: 0.4 });
+        for (let i = 0; i < 5; i++) {
+          const leaf = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.21, 6), leafMat);
+          const a = (i / 5) * Math.PI * 2;
+          leaf.position.set(Math.cos(a) * 0.10, 0.26, Math.sin(a) * 0.10);
+          leaf.rotation.z = -Math.cos(a) * 1.1; leaf.rotation.x = Math.sin(a) * 1.1; berry.add(leaf);
+        }
+        const seedMat = new THREE.MeshStandardMaterial({ color: 0xfde047, roughness: 0.4 });
+        for (let i = 0; i < 12; i++) {
+          const a = i * 1.7, y = -0.15 + (i % 4) * 0.1, r = 0.25 * Math.cos(y * 2.2);
+          const seed = new THREE.Mesh(new THREE.SphereGeometry(0.021, 6, 6), seedMat);
+          seed.position.set(Math.cos(a) * r, y, Math.sin(a) * r); berry.add(seed);
+        }
+      }
+
+      const donutPivot = new THREE.Group();
+      donutPivot.position.set(ringOrigin.x - 0.02, ringOrigin.y - 0.14, ringOrigin.z + 0.18);
+      keychainPivot.add(donutPivot);
+      {
+        const chainLine = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 1.15, 8), metalMat);
+        chainLine.position.set(0.02, -0.58, 0.06); donutPivot.add(chainLine);
+        const donutGroup = new THREE.Group();
+        donutGroup.position.set(0.04, -1.36, 0.12); donutPivot.add(donutGroup);
+        donutGroup.add(new THREE.Mesh(new THREE.TorusGeometry(0.25, 0.125, 16, 28), new THREE.MeshStandardMaterial({ color: 0xd9a066, roughness: 0.62 })));
+        const icing = new THREE.Mesh(
+          new THREE.TorusGeometry(0.25, 0.12, 16, 28),
+          new THREE.MeshPhysicalMaterial({ color: 0xf472b6, roughness: 0.12, clearcoat: 1.0, clearcoatRoughness: 0.05, envMapIntensity: 1.4 })
+        );
+        icing.position.z = 0.032; icing.scale.set(1.01, 1.01, 0.86); donutGroup.add(icing);
+        const sprColors = [0xfef08a, 0x38bdf8, 0xffffff, 0x4ade80, 0xfb923c];
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2 + 0.2, rad = 0.24 + (i % 2 ? 0.04 : -0.04);
+          const sp = new THREE.Mesh(
+            new THREE.CylinderGeometry(0.015, 0.015, 0.072, 6),
+            new THREE.MeshStandardMaterial({ color: sprColors[i % sprColors.length], roughness: 0.25 })
+          );
+          sp.position.set(Math.cos(a) * rad, Math.sin(a) * rad, 0.13); sp.rotation.z = a + 0.8; donutGroup.add(sp);
+        }
+      }
+
+      let charmAngle = 0, charmVel = 0;
+      function impulseCharms(force) { charmVel = Math.max(-1.2, Math.min(1.2, charmVel + force)); }
+
+      // ============================================================
+      // 5. INTERACTION (ZERO HINTS — PURE DIRECT AFFORDANCE)
+      // ============================================================
+      const raycaster = new THREE.Raycaster();
+      const pointer = new THREE.Vector2();
+      let rotY = 0, rotX = 0, targetRotY = 0, targetRotX = 0;
+      let isDragging = false, dragMoved = false, downX = 0, downY = 0;
+      let activeBtn = null, hoveredBtnGroup = null;
+
+      function updatePointer(e) {
+        const rect = renderer.domElement.getBoundingClientRect();
+        pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      }
+
+      renderer.domElement.addEventListener('pointerdown', (e) => {
+        updatePointer(e);
+        downX = e.clientX; downY = e.clientY; dragMoved = false;
+        raycaster.setFromCamera(pointer, camera);
+
+        const btnHits = raycaster.intersectObjects(buttonMeshes, false);
+        if (btnHits.length > 0) {
+          const bg = btnHits[0].object.userData.btnGroup;
+          bg.userData.targetZ = bg.userData.baseZ - 0.085;
+          bg.userData.targetScale = 0.94;
+          activeBtn = bg;
+          return;
+        }
+        isDragging = true;
+        stageEl.classList.add('dragging');
+      });
+
+      window.addEventListener('pointermove', (e) => {
+        updatePointer(e);
+        if (isDragging) {
+          if (Math.hypot(e.clientX - downX, e.clientY - downY) > 4) dragMoved = true;
+          targetRotY = Math.max(-0.78, Math.min(0.78, targetRotY + e.movementX * 0.007));
+          targetRotX = Math.max(-0.48, Math.min(0.48, targetRotX + e.movementY * 0.007));
+          charmVel = Math.max(-1.0, Math.min(1.0, charmVel - e.movementX * 0.003));
+          return;
+        }
+        raycaster.setFromCamera(pointer, camera);
+
+        const lcdHits = raycaster.intersectObject(lcdMesh, false);
+        hoveredHotspotId = null;
+        if (lcdHits.length > 0 && lcdHits[0].uv) {
+          const lx = lcdHits[0].uv.x * W, ly = (1 - lcdHits[0].uv.y) * H;
+          lcdPointer = { inside: true, x: lx, y: ly };
+          if (screen === 'catch' && catchRun) catchX = Math.max(48, Math.min(W - 48, lx));
+          for (const h of touchHotspots) {
+            if (lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h) { hoveredHotspotId = h.id; break; }
+          }
+        } else {
+          lcdPointer.inside = false;
+        }
+
+        const btnHits = raycaster.intersectObjects(buttonMeshes, false);
+        if (hoveredBtnGroup && (!btnHits.length || btnHits[0].object.userData.btnGroup !== hoveredBtnGroup)) {
+          hoveredBtnGroup.userData.mat.emissive.setHex(0x000000);
+          hoveredBtnGroup.userData.mat.emissiveIntensity = 0;
+          hoveredBtnGroup = null;
+        }
+
+        if (btnHits.length > 0) {
+          hoveredBtnGroup = btnHits[0].object.userData.btnGroup;
+          hoveredBtnGroup.userData.mat.emissive.setHex(0xffffff);
+          hoveredBtnGroup.userData.mat.emissiveIntensity = 0.16;
+          stageEl.classList.add('hover-btn');
+        } else if (lcdPointer.inside) {
+          stageEl.classList.add('hover-btn');
+        } else {
+          stageEl.classList.remove('hover-btn');
+        }
+      });
+
+      window.addEventListener('pointerup', (e) => {
+        if (activeBtn) {
+          activeBtn.userData.targetZ = activeBtn.userData.baseZ;
+          activeBtn.userData.targetScale = 1.0;
+          triggerButton(activeBtn.userData.def.id);
+          activeBtn = null;
+          return;
+        }
+        const wasDrag = isDragging;
+        isDragging = false;
+        stageEl.classList.remove('dragging');
+        if (wasDrag && !dragMoved) {
+          updatePointer(e);
+          raycaster.setFromCamera(pointer, camera);
+          const lcdHits = raycaster.intersectObject(lcdMesh, false);
+          if (lcdHits.length > 0 && lcdHits[0].uv) {
+            handleLcdTap(lcdHits[0].uv.x, lcdHits[0].uv.y);
+          }
+        }
+      });
+
+      let zoomFactor = 1.0;
+      renderer.domElement.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        zoomFactor = Math.max(0.85, Math.min(1.55, zoomFactor - e.deltaY * 0.0012));
+        onResize();
+      }, { passive: false });
+
+      renderer.domElement.addEventListener('dblclick', () => {
+        targetRotX = 0; targetRotY = 0; zoomFactor = 1.0; onResize(); impulseCharms(0.18);
+      });
+
+      const SHELL_COLORS = { mint: 0x14b89c, coral: 0xf2776b, lavender: 0x9d83f2, cream: 0xe6d7bc };
+      document.querySelectorAll('.swatch').forEach((el) => {
+        el.addEventListener('click', () => {
+          sfx('click');
+          shellMat.color.setHex(SHELL_COLORS[el.dataset.shell] || 0x14b89c);
+          document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s === el));
+          impulseCharms(0.16);
+        });
+      });
+
+      function takeSnapshot() {
+        sfx('snap');
+        flashUntil = performance.now() + 260;
+        renderLcd(performance.now());
+        lcdTexture.needsUpdate = true;
+        renderer.render(scene, camera);
+        try {
+          const url = renderer.domElement.toDataURL('image/png');
+          const a = document.createElement('a');
+          a.href = url; a.download = `pocket-pet-3d-${Date.now()}.png`;
+          a.click();
+          showSpeech('Đã chụp ảnh! 📸');
+        } catch (e) {
+          showSpeech('Đã chụp ảnh! 📸');
+        }
+      }
+
+      window.addEventListener('keydown', (e) => {
+        const k = e.key.toLowerCase();
+        if (screen === 'dino' && (k === ' ' || k === 'arrowup' || k === 'w')) { e.preventDefault(); jumpDino(); }
+        else if (screen === 'guess') {
+          if (k === 'arrowleft' || k === 'a') makeGuess('L');
+          else if (k === 'arrowright' || k === 'd') makeGuess('R');
+        } else if (screen === 'catch') {
+          if (k === 'arrowleft' || k === 'a') catchX = Math.max(48, catchX - 52);
+          else if (k === 'arrowright' || k === 'd') catchX = Math.min(W - 48, catchX + 52);
+        } else if (k === 'escape' && screen !== 'main') {
+          goHome();
+        }
+      });
+
+      function onResize() {
+        const w = window.innerWidth, h = window.innerHeight;
+        const aspect = w / Math.max(1, h);
+        camera.aspect = aspect;
+        const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+        // Edge-to-edge framing for compact launcher windows (fills ~96% of height!)
+        const zFitH = (3.84 * 0.5) / halfV;
+        const zFitW = (7.90 * 0.5) / (halfV * aspect);
+        camera.position.set(0.28, 0.01, Math.max(zFitH, zFitW) / zoomFactor);
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h);
+      }
+      window.addEventListener('resize', onResize);
+      onResize();
+
+      // ============================================================
+      // 6. MAIN LOOP
+      // ============================================================
+      let lastTick = performance.now();
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, (now - lastTick) / 1000);
+        lastTick = now;
+
+        if (screen === 'dino' && dinoRun) {
+          dinoY = Math.max(0, dinoY + dinoVy * dt * 60);
+          if (dinoY > 0) dinoVy -= 0.84 * dt * 60; else dinoVy = 0;
+          for (let i = cacti.length - 1; i >= 0; i--) {
+            cacti[i] -= 270 * dt;
+            if (cacti[i] >= 92 && cacti[i] <= 172 && dinoY < 64) {
+              dinoRun = false; sfx('fail');
+              screen = 'happy'; animUntil = now + 1200;
+              runBackend(`play dino ${dinoScore * 2}`); updateHud(); break;
+            }
+            if (cacti[i] < -36) { cacti.splice(i, 1); dinoScore++; sfx('click'); }
+          }
+          if (dinoRun && (cacti.length === 0 || (cacti[cacti.length - 1] < 350 && Math.random() < dt * 2.1))) {
+            cacti.push(W + 24);
+          }
+        } else if (screen === 'catch' && catchRun) {
+          if (Math.random() < dt * 3.3) catchDrops.push({ x: 48 + Math.random() * (W - 96), y: 60, bad: Math.random() < 0.25 });
+          for (let i = catchDrops.length - 1; i >= 0; i--) {
+            const d = catchDrops[i];
+            d.y += 192 * dt;
+            if (d.y >= GROUND_Y - 76 && d.y <= GROUND_Y + 16 && Math.abs(d.x - catchX) < 60) {
+              if (d.bad) { catchScore = Math.max(0, catchScore - 5); sfx('fail'); }
+              else { catchScore += 5; sfx('win'); spawnParticles(d.x, d.y, 'spark', 5); }
+              catchDrops.splice(i, 1); continue;
+            }
+            if (d.y > H) catchDrops.splice(i, 1);
+          }
+          if (now >= catchEndAt) {
+            catchRun = false; screen = 'happy'; animUntil = now + 1200;
+            runBackend(`play catch ${catchScore}`); updateHud();
+          }
+        } else if (screen === 'pop' && popRun) {
+          if (popStars.length < 3 && Math.random() < dt * 3.5) {
+            popStars.push({ x: 68 + Math.random() * (W - 136), y: 116 + Math.random() * 210 });
+          }
+          if (now >= popEndAt) {
+            popRun = false; screen = 'happy'; animUntil = now + 1200;
+            runBackend(`play pop ${popScore}`); updateHud();
+          }
+        }
+
+        renderLcd(now);
+        lcdTexture.needsUpdate = true;
+
+        const hoverX = isDragging ? 0 : pointer.y * -0.065;
+        const hoverY = isDragging ? 0 : pointer.x * 0.105;
+        rotX += (targetRotX + hoverX - rotX) * 0.1;
+        rotY += (targetRotY + hoverY - rotY) * 0.1;
+        deviceGroup.rotation.x = rotX;
+        deviceGroup.rotation.y = rotY;
+        deviceGroup.position.y = Math.sin(now * 0.0018) * 0.06;
+
+        btnGroups.forEach((bg) => {
+          bg.position.z += (bg.userData.targetZ - bg.position.z) * 0.36;
+          const sc = bg.scale.x + (bg.userData.targetScale - bg.scale.x) * 0.36;
+          bg.scale.set(sc, sc, 1);
+        });
+
+        const springAcc = -20 * charmAngle - 3.8 * charmVel;
+        charmVel += springAcc * dt;
+        charmAngle = Math.max(-0.16, Math.min(0.28, charmAngle + charmVel * dt));
+        const idleSway = Math.sin(now * 0.0022) * 0.045;
+        mushroomPivot.rotation.z = idleSway + charmAngle * 0.75;
+        berryPivot.rotation.z    = idleSway * 1.1 + charmAngle * 0.9;
+        donutPivot.rotation.z    = idleSway * 1.2 + charmAngle * 1.0;
+        donutPivot.rotation.y    = Math.sin(now * 0.0017) * 0.22 + charmAngle * 0.6;
+
+        renderer.render(scene, camera);
+      }
+
+      updateHud();
+      runBackend('status');
+      loadingEl.classList.add('hide');
+      requestAnimationFrame(animate);
+    }
+  </script>
+</body>
+</html>
