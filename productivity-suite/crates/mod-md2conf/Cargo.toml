@@ -1,0 +1,10 @@
+[package]
+name = "mod-md2conf"
+version = "0.1.0"
+edition = "2021"
+description = "Pure Rust module converting Markdown, LaTeX math, and browser HTML to Confluence Rich Text HTML."
+
+[dependencies]
+pulldown-cmark = { version = "0.12", default-features = false, features = ["html", "simd"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }

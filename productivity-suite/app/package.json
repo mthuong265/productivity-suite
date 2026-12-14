@@ -1,0 +1,8 @@
+{
+  "name": "productivity-suite-ui",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "jiggicons": "latest"
+  }
+}

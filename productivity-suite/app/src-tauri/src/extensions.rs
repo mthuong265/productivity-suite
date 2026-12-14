@@ -1,0 +1,723 @@
+//! User Extension Engine v3:
+//! - Level 1 (Declarative): `no-view`, `clipboard`, `detail`, `list`, `table` (with inline-editing)
+//! - Level 2 (Sandboxed Webview Mini-Apps): standalone `.html` or folder (`manifest.json` + `ui.html` + optional `backend.*`)
+//! Scans `~/.config/productivity-suite/extensions/`.
+
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UserExtension {
+    pub id: String,
+    pub manifest_id: String,
+    pub version: String,
+    pub title: String,
+    pub keyword: String,
+    pub mode: String, // "no-view" | "clipboard" | "detail" | "list" | "table" | "webview"
+    pub icon: String,
+    pub description: String,
+    pub ai_hint: String,
+    pub path: String,
+    pub backend_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionListItem {
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub copy: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionTableAction {
+    pub label: String,
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(default)]
+    pub copy: Option<String>,
+    #[serde(default)]
+    pub accent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionTableEditConfig {
+    #[serde(default)]
+    pub fields: Vec<String>,
+    #[serde(default)]
+    pub context: serde_json::Value,
+    #[serde(default)]
+    pub update_prefix: Option<String>,
+    #[serde(default)]
+    pub add_prefix: Option<String>,
+    #[serde(default)]
+    pub delete_prefix: Option<String>,
+    #[serde(default)]
+    pub options: std::collections::HashMap<String, Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionTableData {
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub tsv: String,
+    #[serde(default)]
+    pub actions: Vec<ExtensionTableAction>,
+    #[serde(default)]
+    pub editable: Option<ExtensionTableEditConfig>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtensionRunResult {
+    pub kind: String, // "toast" | "clipboard" | "detail" | "list" | "table" | "webview"
+    pub ext_id: String,
+    pub title: String,
+    pub text: String,
+    pub items: Vec<ExtensionListItem>,
+    pub table: Option<ExtensionTableData>,
+    pub html: Option<String>,
+}
+
+pub fn extensions_dir() -> PathBuf {
+    if let Ok(home) = env::var("HOME") {
+        return PathBuf::from(home).join(".config/productivity-suite/extensions");
+    }
+    PathBuf::from("/tmp/productivity-suite-extensions")
+}
+
+/// Seed 2 lightweight sample extensions on first use so users can test & customize immediately.
+pub fn ensure_extensions_dir_seeded() -> PathBuf {
+    let dir = extensions_dir();
+    if !dir.exists() {
+        let _ = fs::create_dir_all(&dir);
+
+        let uuid_script = r#"#!/usr/bin/env bash
+# @ps.title Generate UUID v4
+# @ps.keyword uuid
+# @ps.mode clipboard
+# @ps.icon key
+# @ps.description Generate a random UUID v4 and copy it to the clipboard
+
+if [ -r /proc/sys/kernel/random/uuid ]; then
+  cat /proc/sys/kernel/random/uuid
+else
+  python3 -c 'import uuid; print(uuid.uuid4())'
+fi
+"#;
+        let uuid_path = dir.join("01-uuid.sh");
+        if fs::write(&uuid_path, uuid_script).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&uuid_path, fs::Permissions::from_mode(0o755));
+            }
+        }
+
+        let ports_script = r#"#!/usr/bin/env bash
+# @ps.title Listening Local Ports
+# @ps.keyword ports
+# @ps.mode list
+# @ps.icon network
+# @ps.description Inspect local listening TCP ports (returns Raycast-style JSON list)
+
+python3 - << 'PY'
+import json, subprocess, re
+
+items = []
+try:
+    out = subprocess.check_output(["ss", "-tlnp"], text=True, stderr=subprocess.DEVNULL)
+    for line in out.splitlines()[1:]:
+        parts = line.split()
+        if len(parts) < 4:
+            continue
+        addr = parts[3]
+        port = addr.rsplit(":", 1)[-1]
+        proc = " ".join(parts[5:]) if len(parts) > 5 else ""
+        m = re.search(r'"([^"]+)"', proc)
+        name = m.group(1) if m else "listening"
+        items.append({
+            "title": f":{port} — {name}",
+            "subtitle": addr,
+            "tag": f"Port {port}",
+            "copy": f"http://127.0.0.1:{port}",
+            "url": f"http://127.0.0.1:{port}",
+        })
+except Exception as e:
+    items.append({"title": "Unable to inspect ports", "subtitle": str(e), "tag": "Error"})
+
+print(json.dumps({"items": items[:40]}))
+PY
+"#;
+        let ports_path = dir.join("02-ports.sh");
+        if fs::write(&ports_path, ports_script).is_ok() {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&ports_path, fs::Permissions::from_mode(0o755));
+            }
+        }
+    }
+    dir
+}
+
+pub fn parse_extension_metadata(path: &Path) -> Option<UserExtension> {
+    let fname = path.file_name()?.to_string_lossy().to_string();
+    if fname.starts_with('.') || fname.ends_with(".md") || fname.ends_with(".txt") || fname.ends_with(".json") {
+        return None;
+    }
+
+    let is_html_file = fname.ends_with(".html") || fname.ends_with(".htm");
+    let content = fs::read_to_string(path).unwrap_or_default();
+    let mut title = String::new();
+    let mut keyword = String::new();
+    let mut mode = if is_html_file { "webview" } else { "detail" }.to_string();
+    let mut icon = if is_html_file { "app-window" } else { "terminal" }.to_string();
+    let mut description = String::new();
+    let mut version = "0.0.0".to_string();
+    let mut ai_hints: Vec<String> = Vec::new();
+
+    for line in content.lines().take(45) {
+        let trimmed = line
+            .trim()
+            .trim_start_matches("<!--")
+            .trim_end_matches("-->")
+            .trim()
+            .trim_start_matches('#')
+            .trim_start_matches("//")
+            .trim();
+        if let Some(v) = trimmed.strip_prefix("@ps.title").or_else(|| trimmed.strip_prefix("@raycast.title")) {
+            title = v.trim().to_string();
+        } else if let Some(v) = trimmed.strip_prefix("@ps.keyword") {
+            keyword = v.trim().to_lowercase();
+        } else if let Some(v) = trimmed.strip_prefix("@ps.mode").or_else(|| trimmed.strip_prefix("@raycast.mode")) {
+            let m = v.trim().to_lowercase();
+            mode = match m.as_str() {
+                "silent" | "compact" | "no-view" => "no-view".to_string(),
+                "clipboard" => "clipboard".to_string(),
+                "list" => "list".to_string(),
+                "table" => "table".to_string(),
+                "webview" | "html" => "webview".to_string(),
+                _ => "detail".to_string(),
+            };
+        } else if let Some(v) = trimmed.strip_prefix("@ps.icon") {
+            let ic = v.trim().to_string();
+            if !ic.is_empty() {
+                icon = ic;
+            }
+        } else if let Some(v) = trimmed.strip_prefix("@ps.description").or_else(|| trimmed.strip_prefix("@raycast.description")) {
+            description = v.trim().to_string();
+        } else if let Some(v) = trimmed.strip_prefix("@ps.version") {
+            let ver = v.trim();
+            if !ver.is_empty() {
+                version = ver.to_string();
+            }
+        } else if let Some(v) = trimmed.strip_prefix("@ps.ai_hint") {
+            let h = v.trim();
+            if !h.is_empty() {
+                ai_hints.push(h.to_string());
+            }
+        }
+    }
+
+    if title.is_empty() {
+        title = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().replace(['-', '_'], " "))
+            .unwrap_or(fname.clone());
+    }
+
+    let manifest_id = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| fname.clone());
+
+    Some(UserExtension {
+        id: format!("ext:{fname}"),
+        manifest_id,
+        version,
+        title,
+        keyword,
+        mode,
+        icon,
+        description,
+        ai_hint: ai_hints.join(" "),
+        path: path.to_string_lossy().to_string(),
+        backend_path: None,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct FolderExtensionManifest {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    version: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    keyword: String,
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    ai_hint: serde_json::Value,
+    #[serde(default)]
+    entry: String,
+    #[serde(default)]
+    backend: String,
+}
+
+pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
+    let dir_name = dir.file_name()?.to_string_lossy().to_string();
+    if dir_name.starts_with('.') || dir_name == "__pycache__" || dir_name == "node_modules" {
+        return None;
+    }
+
+    let manifest_path = dir.join("manifest.json");
+    let manifest: Option<FolderExtensionManifest> = fs::read_to_string(&manifest_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok());
+
+    let entry_rel = manifest
+        .as_ref()
+        .map(|m| m.entry.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| {
+            if dir.join("ui.html").is_file() {
+                "ui.html".to_string()
+            } else {
+                "index.html".to_string()
+            }
+        });
+
+    let entry_path = dir.join(&entry_rel);
+    if !entry_path.is_file() {
+        return None;
+    }
+
+    let backend_path = manifest
+        .as_ref()
+        .map(|m| m.backend.trim())
+        .filter(|s| !s.is_empty())
+        .map(|b| dir.join(b))
+        .filter(|p| p.is_file())
+        .or_else(|| {
+            ["backend.py", "backend.js", "backend.sh"]
+                .iter()
+                .map(|b| dir.join(b))
+                .find(|p| p.is_file())
+        })
+        .map(|p| p.to_string_lossy().to_string());
+
+    let (manifest_id, version, title, keyword, mode, icon, description, ai_hint) = if let Some(m) = manifest {
+        let hint = match m.ai_hint {
+            serde_json::Value::String(s) => s.trim().to_string(),
+            serde_json::Value::Array(arr) => arr
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            _ => String::new(),
+        };
+        let resolved_mode = match m.mode.trim().to_lowercase().as_str() {
+            "" | "webview" | "html" => "webview".to_string(),
+            "table" => "table".to_string(),
+            "list" => "list".to_string(),
+            "clipboard" => "clipboard".to_string(),
+            "no-view" | "silent" => "no-view".to_string(),
+            _ => "detail".to_string(),
+        };
+        (
+            if m.id.trim().is_empty() {
+                dir_name.clone()
+            } else {
+                m.id.trim().to_string()
+            },
+            if m.version.trim().is_empty() {
+                "0.0.0".to_string()
+            } else {
+                m.version.trim().to_string()
+            },
+            if m.title.trim().is_empty() {
+                dir_name.replace(['-', '_'], " ")
+            } else {
+                m.title.trim().to_string()
+            },
+            m.keyword.trim().to_lowercase(),
+            resolved_mode,
+            if m.icon.trim().is_empty() {
+                "app-window".to_string()
+            } else {
+                m.icon.trim().to_string()
+            },
+            m.description.trim().to_string(),
+            hint,
+        )
+    } else {
+        (
+            dir_name.clone(),
+            "0.0.0".to_string(),
+            dir_name.replace(['-', '_'], " "),
+            dir_name.to_lowercase(),
+            "webview".to_string(),
+            "app-window".to_string(),
+            String::new(),
+            String::new(),
+        )
+    };
+
+    Some(UserExtension {
+        id: format!("ext:{dir_name}"),
+        manifest_id,
+        version,
+        title,
+        keyword,
+        mode,
+        icon,
+        description,
+        ai_hint,
+        path: entry_path.to_string_lossy().to_string(),
+        backend_path,
+    })
+}
+
+pub fn list_extensions() -> Vec<UserExtension> {
+    let dir = ensure_extensions_dir_seeded();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file() {
+            if let Some(ext) = parse_extension_metadata(&path) {
+                out.push(ext);
+            }
+        } else if path.is_dir() {
+            if let Some(ext) = parse_folder_extension(&path) {
+                out.push(ext);
+            }
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+pub fn run_extension(
+    ext_id: &str,
+    query: &str,
+    clipboard_text: &str,
+) -> Result<ExtensionRunResult, String> {
+    let ext = list_extensions()
+        .into_iter()
+        .find(|e| e.id == ext_id)
+        .ok_or_else(|| format!("Extension not found: {ext_id}"))?;
+
+    let trimmed_query = query.trim();
+    let entry_path = Path::new(&ext.path);
+    let entry_ext_lower = entry_path
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    // Level 2: Static HTML / Folder Mini-App entry (when opening UI with empty query)
+    if (entry_ext_lower == "html" || entry_ext_lower == "htm") && trimmed_query.is_empty() {
+        let html = fs::read_to_string(entry_path)
+            .map_err(|e| format!("Failed to read webview HTML for {}: {e}", ext.title))?;
+        return Ok(ExtensionRunResult {
+            kind: "webview".to_string(),
+            ext_id: ext.id,
+            title: ext.title,
+            text: ext.description,
+            items: Vec::new(),
+            table: None,
+            html: Some(html),
+        });
+    }
+
+    // If an HTML webview extension is invoked with a query (from `window.ps.run(...)` or AI Agent),
+    // dispatch to its optional `backend_path` script.
+    let exec_path = if entry_ext_lower == "html" || entry_ext_lower == "htm" {
+        match &ext.backend_path {
+            Some(bp) => PathBuf::from(bp),
+            None => {
+                let html = fs::read_to_string(entry_path)
+                    .map_err(|e| format!("Failed to read webview HTML for {}: {e}", ext.title))?;
+                return Ok(ExtensionRunResult {
+                    kind: "webview".to_string(),
+                    ext_id: ext.id,
+                    title: ext.title,
+                    text: ext.description,
+                    items: Vec::new(),
+                    table: None,
+                    html: Some(html),
+                });
+            }
+        }
+    } else {
+        entry_path.to_path_buf()
+    };
+
+    let ext_lower = exec_path
+        .extension()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    let mut cmd = match ext_lower.as_str() {
+        "sh" | "bash" => {
+            let mut c = Command::new("bash");
+            c.arg(&exec_path);
+            c
+        }
+        "py" => {
+            let mut c = Command::new("python3");
+            c.arg(&exec_path);
+            c
+        }
+        "js" | "mjs" => {
+            let mut c = Command::new("node");
+            c.arg(&exec_path);
+            c
+        }
+        _ => Command::new(&exec_path),
+    };
+
+    if !trimmed_query.is_empty() {
+        cmd.arg(trimmed_query);
+    }
+    cmd.env("PS_QUERY", trimmed_query)
+        .env("PS_CLIPBOARD", clipboard_text)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to execute extension {}: {e}", ext.title))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+    if !output.status.success() {
+        return Err(if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("Extension exited with status {}", output.status)
+        });
+    }
+
+    // Level 2: Dynamic Webview HTML returned by a script (`@ps.mode webview` when rendering UI)
+    let looks_like_html = {
+        let low = stdout.trim_start().to_lowercase();
+        low.starts_with("<!doctype html") || low.starts_with("<html") || low.starts_with("<div") || low.starts_with("<style")
+    };
+    if ext.mode == "webview" && (trimmed_query.is_empty() || looks_like_html) && !stdout.starts_with('{') {
+        return Ok(ExtensionRunResult {
+            kind: "webview".to_string(),
+            ext_id: ext.id,
+            title: ext.title,
+            text: ext.description,
+            items: Vec::new(),
+            table: None,
+            html: Some(stdout),
+        });
+    }
+
+    // Table JSON response (supports `@ps.mode table` or dynamic JSON with `columns` + `rows`)
+    if ext.mode == "table" || (stdout.starts_with('{') && stdout.contains("\"columns\"") && stdout.contains("\"rows\"")) {
+        #[derive(Deserialize)]
+        struct RawTable {
+            #[serde(default)]
+            title: Option<String>,
+            #[serde(default)]
+            text: Option<String>,
+            #[serde(default)]
+            columns: Vec<String>,
+            #[serde(default)]
+            rows: Vec<Vec<String>>,
+            #[serde(default)]
+            summary: String,
+            #[serde(default)]
+            tsv: String,
+            #[serde(default)]
+            actions: Vec<ExtensionTableAction>,
+            #[serde(default)]
+            editable: Option<ExtensionTableEditConfig>,
+        }
+        if let Ok(parsed) = serde_json::from_str::<RawTable>(&stdout) {
+            if !parsed.columns.is_empty() {
+                let text = parsed.text.unwrap_or_else(|| parsed.summary.clone());
+                return Ok(ExtensionRunResult {
+                    kind: "table".to_string(),
+                    ext_id: ext.id,
+                    title: parsed.title.unwrap_or(ext.title),
+                    text,
+                    items: Vec::new(),
+                    table: Some(ExtensionTableData {
+                        columns: parsed.columns,
+                        rows: parsed.rows,
+                        summary: parsed.summary,
+                        tsv: parsed.tsv,
+                        actions: parsed.actions,
+                        editable: parsed.editable,
+                    }),
+                    html: None,
+                });
+            }
+        }
+    }
+
+    if ext.mode == "list" || (stdout.starts_with('{') && stdout.contains("\"items\"")) {
+        #[derive(Deserialize)]
+        struct RawList {
+            #[serde(default)]
+            items: Vec<ExtensionListItem>,
+        }
+        if let Ok(parsed) = serde_json::from_str::<RawList>(&stdout) {
+            return Ok(ExtensionRunResult {
+                kind: "list".to_string(),
+                ext_id: ext.id,
+                title: ext.title,
+                text: String::new(),
+                items: parsed.items,
+                table: None,
+                html: None,
+            });
+        }
+    }
+
+    if ext.mode == "clipboard" {
+        if !stdout.is_empty() {
+            core_clipboard::write_rich_html(&stdout, &stdout)
+                .or_else(|_| {
+                    let mut p = Command::new("xclip")
+                        .args(["-selection", "clipboard"])
+                        .stdin(Stdio::piped())
+                        .spawn()
+                        .map_err(|e| e.to_string())?;
+                    if let Some(mut stdin) = p.stdin.take() {
+                        use std::io::Write;
+                        let _ = stdin.write_all(stdout.as_bytes());
+                    }
+                    let _ = p.wait();
+                    Ok::<(), String>(())
+                })?;
+        }
+        return Ok(ExtensionRunResult {
+            kind: "clipboard".to_string(),
+            ext_id: ext.id,
+            title: ext.title,
+            text: if stdout.is_empty() {
+                "Done.".to_string()
+            } else {
+                format!("Copied: {}", stdout.chars().take(64).collect::<String>())
+            },
+            items: Vec::new(),
+            table: None,
+            html: None,
+        });
+    }
+
+    if ext.mode == "no-view" {
+        let done_text = if stdout.is_empty() {
+            format!("{} completed.", ext.title)
+        } else {
+            stdout.lines().next().unwrap_or("Done.").to_string()
+        };
+        return Ok(ExtensionRunResult {
+            kind: "toast".to_string(),
+            ext_id: ext.id,
+            title: ext.title,
+            text: done_text,
+            items: Vec::new(),
+            table: None,
+            html: None,
+        });
+    }
+
+    Ok(ExtensionRunResult {
+        kind: "detail".to_string(),
+        ext_id: ext.id,
+        title: ext.title,
+        text: if stdout.is_empty() {
+            "(No output)".to_string()
+        } else {
+            stdout
+        },
+        items: Vec::new(),
+        table: None,
+        html: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_raycast_and_ps_headers() {
+        let dir = env::temp_dir().join("ps_ext_test");
+        let _ = fs::create_dir_all(&dir);
+        let f = dir.join("hello.sh");
+        fs::write(
+            &f,
+            "#!/usr/bin/env bash\n# @raycast.title Hello Demo\n# @ps.keyword hi\n# @ps.mode clipboard\necho hi\n",
+        )
+        .unwrap();
+        let meta = parse_extension_metadata(&f).unwrap();
+        assert_eq!(meta.title, "Hello Demo");
+        assert_eq!(meta.keyword, "hi");
+        assert_eq!(meta.mode, "clipboard");
+        let _ = fs::remove_file(&f);
+    }
+
+    #[test]
+    fn parses_folder_webview_manifest_and_single_html() {
+        let root = env::temp_dir().join("ps_ext_v3_test");
+        let app_dir = root.join("demo-kanban");
+        let _ = fs::create_dir_all(&app_dir);
+        fs::write(
+            app_dir.join("manifest.json"),
+            r#"{"id":"kanban-demo","version":"1.2.0","title":"Kanban Demo","keyword":"kanban","mode":"webview","entry":"ui.html","backend":"backend.py","ai_hint":["list","add"]}"#,
+        )
+        .unwrap();
+        fs::write(app_dir.join("ui.html"), "<html><body>Hi</body></html>").unwrap();
+        fs::write(app_dir.join("backend.py"), "print('ok')").unwrap();
+
+        let meta = parse_folder_extension(&app_dir).unwrap();
+        assert_eq!(meta.id, "ext:demo-kanban");
+        assert_eq!(meta.manifest_id, "kanban-demo");
+        assert_eq!(meta.version, "1.2.0");
+        assert_eq!(meta.mode, "webview");
+        assert_eq!(meta.ai_hint, "list add");
+        assert!(meta.backend_path.is_some());
+
+        let html_file = root.join("mini.html");
+        fs::write(&html_file, "<!-- @ps.title Mini Calc -->\n<!-- @ps.keyword mcalc -->\n<div>Hi</div>").unwrap();
+        let html_meta = parse_extension_metadata(&html_file).unwrap();
+        assert_eq!(html_meta.title, "Mini Calc");
+        assert_eq!(html_meta.mode, "webview");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

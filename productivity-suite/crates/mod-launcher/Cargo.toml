@@ -1,0 +1,8 @@
+[package]
+name = "mod-launcher"
+version = "0.1.0"
+edition = "2021"
+description = "Linux .desktop application scanner and launcher for the Productivity Suite."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

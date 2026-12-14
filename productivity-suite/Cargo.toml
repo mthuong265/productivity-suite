@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/mod-md2conf",
+    "crates/mod-launcher",
+    "crates/core-clipboard",
+    "crates/core-history",
+    "crates/core-context",
+    "app/src-tauri",
+]

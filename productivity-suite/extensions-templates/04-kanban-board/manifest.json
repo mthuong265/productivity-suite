@@ -1,0 +1,14 @@
+{
+  "title": "Mini Kanban Board",
+  "keyword": "kanban",
+  "mode": "webview",
+  "icon": "app-window",
+  "description": "Drag-and-drop 3-column Kanban Mini-App (Level 2 Webview + Python backend + AI bridge)",
+  "entry": "ui.html",
+  "backend": "backend.py",
+  "ai_hint": [
+    "Manage user's local Kanban board via backend queries:",
+    "list | add {\"title\":\"...\",\"col\":\"todo|doing|done\",\"tag\":\"UI\"}",
+    "| move {\"id\":\"...\",\"col\":\"todo|doing|done\"} | delete {\"id\":\"...\"}"
+  ]
+}

@@ -1,0 +1,29 @@
+[package]
+name = "productivity-suite-app"
+version = "2.10.0"
+edition = "2021"
+description = "Modular Rust + Tauri v2 Productivity Suite with MD2Confluence as its first module."
+
+[lib]
+name = "productivity_suite_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+core-clipboard = { path = "../../crates/core-clipboard" }
+core-context = { path = "../../crates/core-context" }
+core-history = { path = "../../crates/core-history" }
+mod-launcher = { path = "../../crates/mod-launcher" }
+mod-md2conf = { path = "../../crates/mod-md2conf" }
+rfd = "0.15"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+raw-window-handle = "0.6"
+x11rb = "0.13"

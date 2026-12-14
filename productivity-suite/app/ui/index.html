@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Productivity Suite</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script type="module" src="./lucide-animated.js"></script>
+</head>
+<body>
+  <div class="raycast-window" id="app" data-view="palette">
+    <!-- Top Search Header -->
+    <header class="search-header" data-tauri-drag-region>
+      <button class="back-btn" id="back-btn" title="Back (Esc)">
+        <svg viewBox="0 0 24 24" width="16" height="16">
+          <path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </button>
+      <input
+        id="search-input"
+        class="search-input"
+        type="text"
+        placeholder="Search apps, commands, or calculate..."
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <button class="ime-badge" id="global-ime-btn" title="Toggle Vietnamese Telex in Search (Alt+Z)" type="button">EN</button>
+    </header>
+
+    <!-- Main View: Command Palette -->
+    <main class="palette-body" id="palette-view">
+      <!-- Inline Quick Calculator Result -->
+      <div class="calc-card hidden" id="calc-card" tabindex="0">
+        <div class="calc-left">
+          <div class="calc-icon-wrap">
+            <lucide-icon name="calculator" size="22"></lucide-icon>
+          </div>
+          <div>
+            <div class="calc-expr" id="calc-expr"></div>
+            <div class="calc-hint" id="calc-hint"></div>
+          </div>
+        </div>
+        <div class="calc-value" id="calc-value"></div>
+      </div>
+
+      <!-- Command List -->
+      <div class="command-list" id="command-list"></div>
+    </main>
+
+    <!-- Sub-view: Markdown Drop Zone (Dark Card) -->
+    <section class="drop-view hidden" id="drop-view" data-state="default">
+      <div class="drop-card" id="drop-card">
+        <div class="grid-overlay"></div>
+        <div class="drop-icon-stage" id="drop-icon-stage">
+          <lucide-icon id="drop-jigg-icon" name="file-text" size="40"></lucide-icon>
+          <svg class="drop-spinner" viewBox="0 0 24 24" width="38" height="38">
+            <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="34 16" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <h2 class="drop-title" id="drop-title">Markdown to Confluence</h2>
+        <p class="drop-subtitle" id="drop-subtitle">Drop .md file or press Ctrl+V</p>
+        <div class="drop-actions">
+          <button class="pill-btn" id="drop-select-btn">Select file</button>
+          <button class="pill-btn ghost" id="drop-clip-btn">Convert clipboard</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sub-view: Clipboard History (Master-Detail Split View) -->
+    <section class="history-view hidden" id="history-view">
+      <div class="history-list" id="history-list"></div>
+      <div class="history-preview">
+        <div class="history-preview-img-wrap hidden" id="history-preview-img-wrap">
+          <img class="history-preview-img" id="history-preview-img" alt="Clipboard image preview" />
+        </div>
+        <pre class="history-preview-text" id="history-preview-text"></pre>
+        <div class="history-meta-bar">
+          <span class="history-meta" id="history-meta">No item selected</span>
+          <div class="history-actions">
+            <button class="mini-btn accent hidden" id="hist-edit-btn" title="Crop or annotate image">Edit</button>
+            <button class="mini-btn" id="hist-copy-btn">Copy</button>
+            <button class="mini-btn accent" id="hist-conf-btn">Confluence</button>
+            <button class="mini-btn" id="hist-pin-btn">Pin</button>
+            <button class="mini-btn danger" id="hist-del-btn">Delete</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Lightweight Inline Image Editor (Crop + Annotate) -->
+      <div class="img-editor-overlay hidden" id="img-editor-overlay">
+        <div class="img-editor-bar">
+          <div class="img-editor-tools">
+            <button class="mini-btn active" data-tool="crop" type="button">Crop</button>
+            <button class="mini-btn" data-tool="arrow" type="button">Arrow</button>
+            <button class="mini-btn" data-tool="rect" type="button">Rect</button>
+            <button class="mini-btn" data-tool="blur" type="button">Blur</button>
+            <button class="mini-btn" data-tool="text" type="button">Text</button>
+            <span class="img-ed-sep"></span>
+            <div class="img-ed-colors" id="img-editor-colors"></div>
+          </div>
+          <div class="img-editor-actions">
+            <button class="mini-btn accent hidden" id="img-ed-apply-crop" type="button">Apply Crop</button>
+            <button class="mini-btn" id="img-ed-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
+            <button class="mini-btn" id="img-ed-cancel" type="button" title="Cancel (Esc)">Cancel</button>
+            <button class="mini-btn accent" id="img-ed-copy" type="button">Copy PNG</button>
+          </div>
+        </div>
+        <div class="img-editor-stage" id="img-editor-stage">
+          <canvas id="img-editor-canvas"></canvas>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sub-view: Compress Dropzone & Result Card (Default / Loading / Done / Error — no auto-reset) -->
+    <section class="compress-view hidden" id="compress-view" data-state="default">
+      <div class="drop-card compress-stage-card" id="compress-card">
+        <div class="grid-overlay"></div>
+        <div class="drop-icon-stage compress-icon-stage" id="compress-thumb-wrap" draggable="false">
+          <img class="compress-thumb hidden" id="compress-thumb" alt="Compressed preview" />
+          <lucide-icon id="compress-jigg-icon" name="file-archive" size="40"></lucide-icon>
+          <svg class="drop-spinner compress-spinner" viewBox="0 0 24 24" width="38" height="38">
+            <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="34 16" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <h2 class="drop-title" id="compress-title">Compress PDF</h2>
+        <p class="drop-subtitle" id="compress-subtitle">Drop a .pdf file here or click Select file</p>
+        <div class="drop-actions" id="compress-default-actions">
+          <button class="pill-btn" id="compress-select-btn">Select file</button>
+        </div>
+        <div class="drop-actions hidden" id="compress-done-actions">
+          <button class="pill-btn primary" id="compress-save-beside-btn">Save Beside & Open Folder</button>
+          <button class="pill-btn" id="compress-save-as-btn">Save As... & Open Folder</button>
+          <button class="pill-btn ghost" id="compress-again-btn">New</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sub-view: Quick Scratchpad (Auto-saved Markdown Note) -->
+    <section class="scratchpad-view hidden" id="scratchpad-view">
+      <textarea
+        id="scratchpad-input"
+        class="scratchpad-textarea"
+        placeholder="Write quick Markdown notes here... (auto-saved locally)"
+        spellcheck="false"
+      ></textarea>
+      <div class="scratchpad-bar">
+        <span class="history-meta" id="scratchpad-meta">Auto-saved · Pinned</span>
+        <div class="history-actions">
+          <button class="mini-btn" id="scratch-ime-btn" title="Toggle Vietnamese Telex (VI / EN)">VI</button>
+          <button class="mini-btn accent" id="scratch-save-btn" title="Save as .txt (Ctrl+S)">Save .txt</button>
+          <button class="mini-btn" id="scratch-conf-btn">To Confluence</button>
+          <button class="mini-btn" id="scratch-copy-btn">Copy</button>
+          <button class="mini-btn danger" id="scratch-clear-btn">Clear</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Sub-view: Sticky Notes Board (3-column grid + Notion-style Live Block Editor + Reminder) -->
+    <section class="sticky-view hidden" id="sticky-view">
+      <div class="sticky-toolbar" id="sticky-board-bar">
+        <div class="sticky-toolbar-left">
+          <button class="mini-btn accent" id="sticky-new-btn" type="button">
+            <lucide-icon name="plus" size="13"></lucide-icon> New Note
+          </button>
+          <span class="sticky-count" id="sticky-count">0 notes</span>
+        </div>
+        <div class="sticky-toolbar-right">
+          <button class="sticky-ghost-pill" id="sticky-notion-btn" type="button" title="Notion 2-way Sync settings">
+            <span class="notion-dot" id="sticky-notion-dot"></span>
+            <span>Notion</span>
+          </button>
+          <div class="sticky-reminder-ctrl" title="Daily end-of-day reminder">
+            <lucide-icon name="bell" size="12"></lucide-icon>
+            <input type="checkbox" id="sticky-reminder-toggle" title="Enable daily reminder" />
+            <input type="time" id="sticky-reminder-time" class="sticky-time-input" value="17:30" />
+          </div>
+        </div>
+      </div>
+
+      <!-- Inline Notion 2-Way Sync Config Panel -->
+      <div class="sticky-notion-panel hidden" id="sticky-notion-panel">
+        <div class="sticky-notion-row">
+          <label class="sticky-toggle-label">
+            <input type="checkbox" id="notion-enabled-toggle" checked />
+            <span>Auto-sync</span>
+          </label>
+          <span class="sticky-notion-meta" id="notion-status-meta">Not connected</span>
+        </div>
+        <div class="sticky-notion-inputs">
+          <input
+            type="password"
+            id="notion-key-input"
+            class="sticky-notion-input"
+            placeholder="Notion API Key (ntn_...)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <input
+            type="text"
+            id="notion-db-input"
+            class="sticky-notion-input"
+            placeholder="Notion Database Link or ID"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+        <div class="sticky-notion-actions">
+          <button class="mini-btn accent" id="notion-save-btn" type="button">Save</button>
+          <button class="mini-btn" id="notion-sync-now-btn" type="button">Sync Now</button>
+          <button class="mini-btn" id="notion-close-btn" type="button">Close</button>
+        </div>
+      </div>
+
+      <div class="sticky-grid" id="sticky-grid"></div>
+
+      <!-- Notion-style Live Block Editor -->
+      <div class="sticky-editor hidden" id="sticky-editor">
+        <div class="sticky-editor-top">
+          <div class="sticky-color-dots" id="sticky-color-dots"></div>
+          <div class="sticky-editor-actions">
+            <div class="sticky-ed-remind-wrap" title="Set floating OS notification reminder for this note">
+              <lucide-icon name="bell" size="12"></lucide-icon>
+              <input type="datetime-local" id="sticky-ed-remind" class="sticky-ed-remind-input" />
+              <button class="sticky-ed-remind-clear hidden" id="sticky-ed-remind-clear" type="button" title="Clear reminder">×</button>
+            </div>
+            <button class="mini-btn" id="sticky-ed-ime-btn" type="button" title="Toggle Vietnamese Telex / VNI">TLX</button>
+            <button class="mini-btn" id="sticky-ed-pin-btn" type="button">Pin</button>
+            <button class="mini-btn danger" id="sticky-ed-del-btn" type="button">Delete</button>
+            <button class="mini-btn accent" id="sticky-ed-done-btn" type="button">Done</button>
+          </div>
+        </div>
+        <div class="sticky-blocks" id="sticky-blocks"></div>
+        <div class="sticky-editor-hint">
+          <code>Shift+Enter</code> New line · <code>Enter</code> Save &amp; Close · <code># </code> Heading · <code>- </code> Bullet · <code>[] </code> Todo · <code>Esc</code> Board
+        </div>
+      </div>
+    </section>
+
+    <!-- Sub-view: English to Vietnamese Dictionary & Translator -->
+    <section class="translate-view hidden" id="translate-view">
+      <div class="translate-head">
+        <div class="translate-source-wrap">
+          <span class="translate-source" id="translate-source">—</span>
+          <span class="translate-ipa hidden" id="translate-ipa"></span>
+        </div>
+        <button class="mini-btn accent" id="translate-copy-btn">Copy</button>
+      </div>
+      <div class="translate-spell-banner hidden" id="translate-spell-banner"></div>
+      <div class="translate-main-card">
+        <div class="translate-main-text" id="translate-main-text">Type an English word or phrase above...</div>
+      </div>
+      <div class="translate-entries" id="translate-entries"></div>
+    </section>
+
+    <!-- Sub-view: Ask AI (Multi-Turn Chat + Capped Session History) -->
+    <section class="ai-view hidden" id="ai-view">
+      <div class="ai-session-head">
+        <div class="ai-session-title-wrap">
+          <span class="ai-session-title" id="ai-prompt-title">AI Chats</span>
+          <span class="ai-session-model" id="ai-meta">Auto</span>
+        </div>
+        <div class="history-actions">
+          <span class="cfg-ext-badge hidden" id="ai-context-pill">+ Clipboard</span>
+          <button class="mini-btn" id="ai-sessions-btn" type="button" title="View recent chat sessions">Chats</button>
+          <button class="mini-btn" id="ai-copy-btn" type="button" title="Copy latest reply">Copy</button>
+        </div>
+      </div>
+
+      <!-- Recent Sessions List (capped at 15 sessions) -->
+      <div class="ai-sessions-list hidden" id="ai-sessions-list"></div>
+
+      <div class="ai-chat-thread" id="ai-chat-thread">
+        <div class="ai-empty-hint" id="ai-empty-hint">Ask anything, or tell AI to create Sticky Notes, set reminders, sync Notion, or run your extensions.</div>
+      </div>
+
+      <!-- Highlighted Selection Quote Card -->
+      <div class="ai-quote-card hidden" id="ai-quote-card">
+        <div class="ai-quote-body" id="ai-quote-text"></div>
+        <button class="ai-quote-clear" id="ai-quote-clear-btn" type="button" title="Remove quoted selection">×</button>
+      </div>
+
+      <div class="ai-composer-bar" id="ai-composer-bar">
+        <input
+          type="text"
+          id="ai-chat-input"
+          class="ai-composer-input"
+          placeholder="Ask anything, or command Productivity Suite..."
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button class="ai-circle-btn send" id="ai-send-btn" type="button" title="Send (Enter)">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 19V5"></path>
+            <path d="M5 12l7-7 7 7"></path>
+          </svg>
+        </button>
+      </div>
+    </section>
+
+    <!-- Sub-view: User Extension Runner (Detail / List / Table / Sandboxed Webview) -->
+    <section class="ext-view hidden" id="ext-view">
+      <div class="translate-head">
+        <span class="translate-source" id="ext-view-title">Extension</span>
+        <div class="history-actions" id="ext-view-actions">
+          <span class="history-meta" id="ext-view-meta">—</span>
+          <div class="ext-table-actions hidden" id="ext-table-actions"></div>
+          <button class="mini-btn accent" id="ext-view-copy-btn" type="button">Copy</button>
+        </div>
+      </div>
+      <pre class="ai-output hidden" id="ext-detail-output"></pre>
+      <div class="ext-result-list hidden" id="ext-result-list"></div>
+      <div class="ext-table-wrap hidden" id="ext-table-wrap"></div>
+      <iframe
+        class="ext-webview-frame hidden"
+        id="ext-webview-frame"
+        sandbox="allow-scripts allow-forms"
+        referrerpolicy="no-referrer"
+      ></iframe>
+    </section>
+
+    <!-- Sub-view: Preferences & Settings (Ctrl+,) -->
+    <section class="settings-view hidden" id="settings-view">
+      <div class="cfg-section">
+        <div class="cfg-section-title">General</div>
+        <div class="cfg-grid-2">
+          <label class="sticky-toggle-label">
+            <input type="checkbox" id="cfg-wave-toggle" checked />
+            <span>Pixel Wave Animation</span>
+          </label>
+          <div class="cfg-field-inline">
+            <span class="cfg-label">Default IME</span>
+            <select id="cfg-ime-select" class="cfg-select">
+              <option value="en">EN (English)</option>
+              <option value="telex">TLX (Telex)</option>
+              <option value="vni">VNI</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="cfg-section">
+        <div class="cfg-section-title">AI Assistant (BYOK — OpenAI-Compatible)</div>
+        <div class="cfg-grid-2">
+          <div class="cfg-field">
+            <span class="cfg-label">Provider Preset</span>
+            <select id="cfg-ai-provider" class="cfg-select">
+              <option value="gemini">Google Gemini</option>
+              <option value="openai">OpenAI</option>
+              <option value="openrouter">OpenRouter</option>
+              <option value="ollama">Ollama (Local)</option>
+              <option value="custom">Custom Endpoint</option>
+            </select>
+          </div>
+          <div class="cfg-field">
+            <span class="cfg-label">Model</span>
+            <input type="text" id="cfg-ai-model" class="sticky-notion-input" placeholder="gemini-2.5-flash / gpt-4o-mini" spellcheck="false" />
+          </div>
+        </div>
+        <div class="cfg-grid-2">
+          <div class="cfg-field">
+            <span class="cfg-label">Base URL</span>
+            <input type="text" id="cfg-ai-baseurl" class="sticky-notion-input" placeholder="https://api.openai.com/v1" spellcheck="false" />
+          </div>
+          <div class="cfg-field">
+            <span class="cfg-label">API Key (stored 0600)</span>
+            <input type="password" id="cfg-ai-key" class="sticky-notion-input" placeholder="Paste API key..." autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <div class="cfg-field">
+          <span class="cfg-label">System Prompt</span>
+          <input type="text" id="cfg-ai-sysprompt" class="sticky-notion-input" placeholder="Concise productivity assistant..." spellcheck="false" />
+        </div>
+        <div class="sticky-notion-actions">
+          <button class="mini-btn accent" id="cfg-save-btn" type="button">Save Settings</button>
+          <button class="mini-btn" id="cfg-test-ai-btn" type="button">Test AI</button>
+        </div>
+      </div>
+
+      <div class="cfg-section">
+        <div class="cfg-section-head">
+          <div class="cfg-section-title">User Extensions (Script Commands &amp; JSON List)</div>
+          <div class="sticky-notion-actions">
+            <button class="mini-btn" id="cfg-ext-reload-btn" type="button">Reload</button>
+            <button class="mini-btn" id="cfg-ext-open-btn" type="button">Open Folder</button>
+          </div>
+        </div>
+        <div class="cfg-ext-path" id="cfg-ext-dir">~/.config/productivity-suite/extensions</div>
+        <div class="cfg-ext-list" id="cfg-ext-list"></div>
+      </div>
+
+      <div class="cfg-section" id="cfg-updates-section">
+        <div class="cfg-section-head">
+          <div class="cfg-section-title">Updates (GitHub Releases)</div>
+          <div class="sticky-notion-actions">
+            <button class="mini-btn" id="cfg-check-update-btn" type="button">Check Updates</button>
+            <button class="mini-btn accent hidden" id="cfg-install-app-btn" type="button">Install App Update</button>
+          </div>
+        </div>
+        <div class="cfg-grid-2">
+          <div class="cfg-field">
+            <span class="cfg-label">GitHub Repo (OWNER/REPO)</span>
+            <input type="text" id="cfg-update-repo" class="sticky-notion-input" placeholder="mthuong265/productivity-suite" spellcheck="false" />
+          </div>
+          <div class="cfg-field">
+            <span class="cfg-label">App Status</span>
+            <div class="cfg-ext-path" id="cfg-update-status">Ready to check</div>
+          </div>
+        </div>
+        <div class="cfg-update-progress hidden" id="cfg-update-progress-wrap">
+          <div class="cfg-update-progress-bar">
+            <div class="cfg-update-progress-fill" id="cfg-update-progress-fill"></div>
+          </div>
+          <span class="cfg-label" id="cfg-update-progress-text">Downloading...</span>
+        </div>
+        <div class="cfg-ext-list" id="cfg-ext-updates-list"></div>
+      </div>
+    </section>
+
+    <!-- Contextual Drag Action Strip (appears when dragging supported files like .png, .pdf, .md) -->
+    <div class="drag-dock hidden" id="drag-dock">
+      <div class="drag-dock-zones" id="drag-dock-zones"></div>
+    </div>
+
+    <!-- Action Panel Overlay (Ctrl+K) -->
+    <aside class="action-panel hidden" id="action-panel">
+      <div class="action-panel-header">Actions</div>
+      <div class="action-panel-list" id="action-panel-list"></div>
+    </aside>
+
+    <!-- GPU-Composited Pixel Wave Overlay -->
+    <div id="pixel-wave-canvas" class="pixel-wave-layer" aria-hidden="true"></div>
+
+    <!-- Raycast Footer Bar -->
+    <footer class="footer-bar">
+      <div class="footer-status" id="footer-status" data-state="default">
+        <span class="status-dot"></span>
+        <span id="status-text">Ready</span>
+        <button class="footer-update-pill hidden" id="footer-update-pill" type="button" title="Open Updates in Settings"></button>
+      </div>
+      <div class="footer-hints">
+        <span class="hint-item"><kbd>↵</kbd> Open</span>
+        <span class="hint-item"><kbd>Esc</kbd> <span id="esc-label">Close</span></span>
+      </div>
+    </footer>
+  </div>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>

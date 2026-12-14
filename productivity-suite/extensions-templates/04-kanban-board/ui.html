@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <style>
+    body { padding: 10px; display: flex; flex-direction: column; height: 100vh; gap: 10px; }
+    .bar { display: flex; gap: 6px; align-items: center; }
+    .bar input {
+      flex: 1; height: 30px; padding: 0 10px; border-radius: 7px;
+      border: 1px solid var(--ps-border); background: var(--ps-surface);
+      color: var(--ps-text); outline: none; font-size: 12.5px;
+    }
+    .bar input:focus { border-color: rgba(255,255,255,0.32); }
+    .bar input.tag-in { flex: 0 0 90px; }
+    button {
+      height: 30px; padding: 0 10px; border-radius: 7px; cursor: pointer;
+      border: 1px solid var(--ps-border); background: var(--ps-surface-2);
+      color: var(--ps-text); font-size: 12px; font-weight: 500;
+    }
+    button:hover { background: rgba(255,255,255,0.14); }
+    button.primary { background: #f4f4f5; color: #111216; border-color: #f4f4f5; font-weight: 600; }
+    .board { flex: 1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; min-height: 0; }
+    .col {
+      display: flex; flex-direction: column; gap: 6px; padding: 8px;
+      border-radius: 9px; background: var(--ps-surface); border: 1px solid var(--ps-border);
+      min-height: 0; overflow-y: auto;
+    }
+    .col.over { border-color: rgba(244,244,245,0.45); background: rgba(255,255,255,0.07); }
+    .col-head {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11px; font-weight: 600; text-transform: uppercase;
+      letter-spacing: 0.05em; color: var(--ps-muted); padding-bottom: 4px;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+    }
+    .card {
+      padding: 8px 9px; border-radius: 7px; background: rgba(255,255,255,0.05);
+      border: 1px solid rgba(255,255,255,0.08); cursor: grab;
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .card:hover { border-color: rgba(255,255,255,0.22); }
+    .card-top { display: flex; justify-content: space-between; gap: 6px; align-items: flex-start; }
+    .card-title { font-size: 12.5px; line-height: 1.35; word-break: break-word; }
+    .card-del {
+      height: 18px; width: 18px; padding: 0; border-radius: 4px; border: none;
+      background: transparent; color: var(--ps-dim); font-size: 13px; flex-shrink: 0;
+    }
+    .card-del:hover { color: var(--ps-error); background: rgba(248,113,113,0.14); }
+    .card-tag {
+      align-self: flex-start; font-size: 10px; color: var(--ps-muted);
+      background: rgba(255,255,255,0.07); border-radius: 4px; padding: 1px 6px;
+    }
+    .ai-note {
+      font-size: 11.5px; color: var(--ps-muted); padding: 6px 9px; border-radius: 7px;
+      background: rgba(255,255,255,0.04); border: 1px solid var(--ps-border);
+      display: none; white-space: pre-wrap; max-height: 76px; overflow-y: auto;
+    }
+  </style>
+</head>
+<body>
+  <form class="bar" id="add-form">
+    <input id="card-title" placeholder="New card title..." autocomplete="off" />
+    <input id="card-tag" class="tag-in" placeholder="Tag (opt)" autocomplete="off" />
+    <button type="submit" class="primary">+ Add</button>
+    <button type="button" id="ai-btn" title="Ask AI to prioritize your board">AI Focus</button>
+  </form>
+  <div class="ai-note" id="ai-note"></div>
+  <div class="board">
+    <div class="col" data-col="todo"><div class="col-head"><span>To Do</span><span data-cnt="todo">0</span></div></div>
+    <div class="col" data-col="doing"><div class="col-head"><span>Doing</span><span data-cnt="doing">0</span></div></div>
+    <div class="col" data-col="done"><div class="col-head"><span>Done</span><span data-cnt="done">0</span></div></div>
+  </div>
+  <script>
+    let cards = [];
+    let dragId = null;
+
+    function render() {
+      const cols = document.querySelectorAll(".col");
+      cols.forEach((colEl) => {
+        const colKey = colEl.dataset.col;
+        colEl.querySelectorAll(".card").forEach((c) => c.remove());
+        const list = cards.filter((c) => c.col === colKey);
+        colEl.querySelector(`[data-cnt="${colKey}"]`).textContent = String(list.length);
+        for (const item of list) {
+          const el = document.createElement("div");
+          el.className = "card";
+          el.draggable = true;
+          el.addEventListener("dragstart", () => { dragId = item.id; });
+          const top = document.createElement("div");
+          top.className = "card-top";
+          const title = document.createElement("div");
+          title.className = "card-title";
+          title.textContent = item.title;
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "card-del";
+          del.textContent = "×";
+          del.addEventListener("click", async () => {
+            const res = await ps.run("delete " + JSON.stringify({ id: item.id }));
+            if (res.json && res.json.cards) { cards = res.json.cards; render(); }
+          });
+          top.append(title, del);
+          el.appendChild(top);
+          if (item.tag) {
+            const tg = document.createElement("span");
+            tg.className = "card-tag";
+            tg.textContent = item.tag;
+            el.appendChild(tg);
+          }
+          colEl.appendChild(el);
+        }
+      });
+      ps.setMeta(`${cards.length} cards · Drag & drop`);
+    }
+
+    document.querySelectorAll(".col").forEach((colEl) => {
+      colEl.addEventListener("dragover", (e) => { e.preventDefault(); colEl.classList.add("over"); });
+      colEl.addEventListener("dragleave", () => colEl.classList.remove("over"));
+      colEl.addEventListener("drop", async (e) => {
+        e.preventDefault();
+        colEl.classList.remove("over");
+        if (!dragId) return;
+        const id = dragId;
+        dragId = null;
+        const res = await ps.run("move " + JSON.stringify({ id, col: colEl.dataset.col }));
+        if (res.json && res.json.cards) { cards = res.json.cards; render(); }
+      });
+    });
+
+    document.getElementById("add-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const titleEl = document.getElementById("card-title");
+      const tagEl = document.getElementById("card-tag");
+      const title = titleEl.value.trim();
+      if (!title) return;
+      const res = await ps.run("add " + JSON.stringify({ title, tag: tagEl.value.trim(), col: "todo" }));
+      if (res.json && res.json.cards) {
+        cards = res.json.cards;
+        titleEl.value = "";
+        tagEl.value = "";
+        render();
+        ps.toast("Added card to To Do");
+      }
+    });
+
+    document.getElementById("ai-btn").addEventListener("click", async () => {
+      const btn = document.getElementById("ai-btn");
+      const box = document.getElementById("ai-note");
+      btn.disabled = true;
+      btn.textContent = "Thinking...";
+      try {
+        const res = await ps.askAi(
+          "Dựa trên Kanban board này, hãy gợi ý ngắn gọn trong 2 câu việc nên ưu tiên làm tiếp theo (trả lời tự nhiên bằng tiếng Việt).",
+          JSON.stringify(cards)
+        );
+        box.textContent = res.answer || "";
+        box.style.display = "block";
+      } catch (err) {
+        ps.toast(String(err), "error");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "AI Focus";
+      }
+    });
+
+    (async () => {
+      try {
+        const res = await ps.run("list");
+        if (res.json && res.json.cards) { cards = res.json.cards; render(); }
+      } catch (err) {
+        ps.toast(String(err), "error");
+      }
+    })();
+  </script>
+</body>
+</html>

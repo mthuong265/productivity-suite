@@ -1,0 +1,193 @@
+name: CI & Release (Ubuntu/Mint .deb + Portable)
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*.*.*"]
+  pull_request:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify JS, IME Tests & Rust Unit Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & WebKit2GTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            pkg-config \
+            patchelf
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: productivity-suite
+
+      - name: Setup Node.js for UI syntax & IME tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Check JS syntax & run Telex/VNI unit tests
+        run: |
+          for f in productivity-suite/app/ui/*.js; do
+            node --check "$f"
+          done
+          node --input-type=module -e '
+            import { applyTelexKey, applyVniKey } from "./productivity-suite/app/ui/telex.js";
+            const type = (fn, s) => { let w = ""; for (const ch of s) { const t = fn(w, ch); w = t !== null ? t : w + ch; } return w; };
+            const cases = [
+              [applyVniKey, "Tie6ng1", "Tiếng"],
+              [applyVniKey, "Vie6t5", "Việt"],
+              [applyVniKey, "d9u7o7c5", "được"],
+              [applyVniKey, "ba8n1", "bắn"],
+              [applyVniKey, "ho2a", "hòa"],
+              [applyTelexKey, "Tieengs", "Tiếng"],
+              [applyTelexKey, "dduowcj", "được"],
+            ];
+            for (const [fn, inp, exp] of cases) {
+              const got = type(fn, inp);
+              if (got !== exp) { console.error("FAIL", inp, got, "!=", exp); process.exit(1); }
+            }
+            console.log("IME tests passed:", cases.length);
+          '
+
+      - name: Run Rust workspace unit tests
+        run: cargo test --manifest-path productivity-suite/Cargo.toml --workspace
+
+  release:
+    name: Build & Publish .deb + Portable Tarball
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            pkg-config \
+            zip
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: productivity-suite
+
+      - name: Build release binary & Debian package
+        run: |
+          cargo build --release --manifest-path productivity-suite/Cargo.toml -p productivity-suite-app
+          ./productivity-suite/build_deb.sh
+
+      - name: Verify .deb metadata & critical Depends
+        run: |
+          VERSION="$(grep -m1 '^version' productivity-suite/app/src-tauri/Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          DEB="productivity-suite/dist/productivity-suite_${VERSION}_amd64.deb"
+          DEPS="$(dpkg-deb -f "$DEB" Depends)"
+          echo "Depends: $DEPS"
+          echo "$DEPS" | grep -q "xdotool"
+          echo "$DEPS" | grep -q "wmctrl"
+          echo "$DEPS" | grep -q "libnotify-bin"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: Package portable installer, AppImage/signing, SHA256SUMS.txt & latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          PKG_DIR="productivity-suite-installer-v${VERSION}"
+          mkdir -p "${PKG_DIR}/browser-extension"
+          cp "productivity-suite/dist/productivity-suite_${VERSION}_amd64.deb" "${PKG_DIR}/"
+          cp -r productivity-suite/browser-extension/* "${PKG_DIR}/browser-extension/"
+          cp "productivity-suite/install.sh" "${PKG_DIR}/"
+          tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          (cd productivity-suite/browser-extension && zip -r -X "../../firefox-tabs-bridge-v${VERSION}.zip" manifest.json background.js icons/)
+
+          DEB_FILE="productivity-suite/dist/productivity-suite_${VERSION}_amd64.deb"
+          DEB_SHA="$(sha256sum "$DEB_FILE" | awk '{print $1}')"
+          DEB_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/productivity-suite_${VERSION}_amd64.deb"
+
+          APPIMAGE_URL=""
+          APPIMAGE_SHA=""
+          APPIMAGE_SIG=""
+          if command -v cargo-tauri >/dev/null 2>&1 || cargo install tauri-cli --version "^2" >/dev/null 2>&1; then
+            (cd productivity-suite/app && cargo tauri build --bundles appimage) || true
+            APPIMAGE_PATH="$(ls productivity-suite/target/release/bundle/appimage/*.AppImage 2>/dev/null | head -n 1 || true)"
+            if [[ -n "$APPIMAGE_PATH" && -f "$APPIMAGE_PATH" ]]; then
+              cp "$APPIMAGE_PATH" "productivity-suite/dist/"
+              APPIMAGE_BASE="$(basename "$APPIMAGE_PATH")"
+              APPIMAGE_SHA="$(sha256sum "$APPIMAGE_PATH" | awk '{print $1}')"
+              APPIMAGE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${APPIMAGE_BASE}"
+              if [[ -f "${APPIMAGE_PATH}.sig" ]]; then
+                cp "${APPIMAGE_PATH}.sig" "productivity-suite/dist/"
+                APPIMAGE_SIG="$(cat "${APPIMAGE_PATH}.sig")"
+              fi
+            fi
+          fi
+
+          sha256sum \
+            "productivity-suite/dist/productivity-suite_${VERSION}_amd64.deb" \
+            "${PKG_DIR}.tar.gz" \
+            "firefox-tabs-bridge-v${VERSION}.zip" > SHA256SUMS.txt
+          if [[ -n "$APPIMAGE_SHA" ]]; then
+            echo "${APPIMAGE_SHA}  ${APPIMAGE_BASE}" >> SHA256SUMS.txt
+          fi
+
+          PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          python3 - << PY > latest.json
+          import json
+          data = {
+            "version": "${VERSION}",
+            "notes": "Productivity Suite v${VERSION}",
+            "pub_date": "${PUB_DATE}",
+            "deb_url": "${DEB_URL}",
+            "deb_sha256": "${DEB_SHA}",
+            "platforms": {
+              "linux-x86_64": {
+                "url": "${APPIMAGE_URL}",
+                "sha256": "${APPIMAGE_SHA}",
+                "signature": """${APPIMAGE_SIG}"""
+              }
+            }
+          }
+          print(json.dumps(data, indent=2))
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            productivity-suite/dist/productivity-suite_${{ env.VERSION }}_amd64.deb
+            productivity-suite/dist/*.AppImage
+            productivity-suite/dist/*.AppImage.sig
+            productivity-suite-installer-v${{ env.VERSION }}.tar.gz
+            firefox-tabs-bridge-v${{ env.VERSION }}.zip
+            SHA256SUMS.txt
+            latest.json
+            productivity-suite/extensions-registry.json

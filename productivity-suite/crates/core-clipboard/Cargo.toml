@@ -1,0 +1,9 @@
+[package]
+name = "core-clipboard"
+version = "0.1.0"
+edition = "2021"
+description = "Shared cross-platform Rich Text (text/html + text/plain) clipboard engine for the Productivity Suite."
+
+[dependencies]
+arboard = { version = "3.4", features = ["wayland-data-control"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

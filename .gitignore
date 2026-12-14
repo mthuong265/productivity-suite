@@ -1,0 +1,13 @@
+build/
+dist/
+productivity-suite/target/
+productivity-suite/build/
+productivity-suite/dist/
+productivity-suite-installer-*/
+*.tar.gz
+*.zip
+*.deb
+*.AppImage
+__pycache__/
+.agents/
+node_modules/
