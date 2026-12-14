@@ -28,7 +28,9 @@ jobs:
             librsvg2-dev \
             libssl-dev \
             pkg-config \
-            patchelf
+            patchelf \
+            ghostscript \
+            pngquant
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -135,7 +137,7 @@ jobs:
           APPIMAGE_URL=""
           APPIMAGE_SHA=""
           APPIMAGE_SIG=""
-          if command -v cargo-tauri >/dev/null 2>&1 || cargo install tauri-cli --version "^2" >/dev/null 2>&1; then
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]] && (command -v cargo-tauri >/dev/null 2>&1 || cargo install tauri-cli --version "^2" >/dev/null 2>&1); then
             (cd productivity-suite/app && cargo tauri build --bundles appimage) || true
             APPIMAGE_PATH="$(ls productivity-suite/target/release/bundle/appimage/*.AppImage 2>/dev/null | head -n 1 || true)"
             if [[ -n "$APPIMAGE_PATH" && -f "$APPIMAGE_PATH" ]]; then
