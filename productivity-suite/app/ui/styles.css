@@ -2663,3 +2663,118 @@ kbd {
   border-color: rgba(255, 255, 255, 0.22);
   color: #ffffff;
 }
+
+.cfg-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+}
+
+.cfg-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 90ms ease, color 90ms ease, border-color 90ms ease;
+}
+
+.cfg-tab-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+}
+
+.cfg-tab-btn.active {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+.cfg-tab-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.35);
+}
+
+.cfg-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+}
+
+.cfg-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.cfg-store-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cfg-badge-update {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.32);
+}
+
+.cfg-ext-item.has-update {
+  border-color: rgba(52, 211, 153, 0.38);
+  background: rgba(52, 211, 153, 0.05);
+}
+
+.footer-update-group {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  background: rgba(52, 211, 153, 0.14);
+  overflow: hidden;
+}
+
+.footer-update-group .footer-update-pill {
+  margin-left: 0;
+  border: none;
+  background: transparent;
+  padding: 1px 6px 1px 8px;
+}
+
+.footer-update-dismiss {
+  border: none;
+  border-left: 1px solid rgba(52, 211, 153, 0.25);
+  background: transparent;
+  color: #6ee7b7;
+  font-size: 12px;
+  line-height: 1;
+  padding: 1px 6px 1px 5px;
+  cursor: pointer;
+}
+
+.footer-update-dismiss:hover {
+  background: rgba(52, 211, 153, 0.24);
+  color: #ffffff;
+}

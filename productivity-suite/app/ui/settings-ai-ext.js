@@ -233,21 +233,45 @@ export function createSettingsAiExt({
   const modelInput = document.getElementById("cfg-ai-model");
   const sysPromptInput = document.getElementById("cfg-ai-sysprompt");
   const saveCfgBtn = document.getElementById("cfg-save-btn");
+  const saveGeneralBtn = document.getElementById("cfg-save-general-btn");
   const testAiBtn = document.getElementById("cfg-test-ai-btn");
   const extDirEl = document.getElementById("cfg-ext-dir");
   const extListEl = document.getElementById("cfg-ext-list");
   const extOpenBtn = document.getElementById("cfg-ext-open-btn");
   const extReloadBtn = document.getElementById("cfg-ext-reload-btn");
+  const refreshStoreBtn = document.getElementById("cfg-refresh-store-btn");
+  const storeUpdatePill = document.getElementById("cfg-store-update-pill");
   const updateRepoLinkBtn = document.getElementById("cfg-update-repo-link");
   const updateStatusEl = document.getElementById("cfg-update-status");
   const checkUpdateBtn = document.getElementById("cfg-check-update-btn");
+  const skipAppBtn = document.getElementById("cfg-skip-app-btn");
   const installAppBtn = document.getElementById("cfg-install-app-btn");
   const updateProgressWrap = document.getElementById("cfg-update-progress-wrap");
   const updateProgressFill = document.getElementById("cfg-update-progress-fill");
   const updateProgressText = document.getElementById("cfg-update-progress-text");
   const extUpdatesListEl = document.getElementById("cfg-ext-updates-list");
-  const updatesSectionEl = document.getElementById("cfg-updates-section");
+  const tabExtBadgeEl = document.getElementById("cfg-tab-ext-badge");
+  const tabUpdDotEl = document.getElementById("cfg-tab-upd-dot");
+  const footerUpdateGroup = document.getElementById("footer-update-group");
   const footerUpdatePill = document.getElementById("footer-update-pill");
+  const footerUpdateDismiss = document.getElementById("footer-update-dismiss");
+  const cfgTabBtns = Array.from(document.querySelectorAll("[data-cfg-tab]"));
+  const cfgPanels = Array.from(document.querySelectorAll("[data-cfg-panel]"));
+
+  function setSettingsTab(tabName) {
+    for (const btn of cfgTabBtns) {
+      btn.classList.toggle("active", btn.dataset.cfgTab === tabName);
+    }
+    for (const panel of cfgPanels) {
+      panel.classList.toggle("hidden", panel.dataset.cfgPanel !== tabName);
+    }
+  }
+
+  for (const btn of cfgTabBtns) {
+    btn.addEventListener("click", () => {
+      setSettingsTab(btn.dataset.cfgTab || "general");
+    });
+  }
 
   // AI View DOM (Multi-Turn Chat Session + Capped 15-Session History)
   const MAX_SESSIONS = 15;
@@ -541,11 +565,15 @@ export function createSettingsAiExt({
         extListEl.innerHTML = `<div class="cfg-ext-empty">No scripts found. Drop .sh, .py, or .js files into this folder.</div>`;
       } else {
         for (const ext of exts) {
+          const verTag =
+            ext.version && ext.version !== "0.0.0"
+              ? `<span class="cfg-ext-badge">v${escapeHtml(ext.version)}</span>`
+              : "";
           const row = document.createElement("div");
           row.className = "cfg-ext-item";
           row.innerHTML = `
             <div class="cfg-ext-info">
-              <span class="cfg-ext-name">${escapeHtml(ext.title)}</span>
+              <span class="cfg-ext-name">${escapeHtml(ext.title)} ${verTag}</span>
               <span class="cfg-ext-sub">${escapeHtml(ext.description || ext.path)}</span>
             </div>
             <span class="cfg-ext-badge">${escapeHtml(ext.mode)}</span>
@@ -560,8 +588,8 @@ export function createSettingsAiExt({
     }
   }
 
-  saveCfgBtn.addEventListener("click", async () => {
-    saveCfgBtn.disabled = true;
+  async function saveAllSettings(triggerBtn) {
+    if (triggerBtn) triggerBtn.disabled = true;
     setStatus("loading", "Saving settings...");
     try {
       const saved = await invoke("save_app_config", {
@@ -583,9 +611,14 @@ export function createSettingsAiExt({
     } catch (err) {
       setStatus("error", String(err));
     } finally {
-      saveCfgBtn.disabled = false;
+      if (triggerBtn) triggerBtn.disabled = false;
     }
-  });
+  }
+
+  saveCfgBtn.addEventListener("click", () => saveAllSettings(saveCfgBtn));
+  if (saveGeneralBtn) {
+    saveGeneralBtn.addEventListener("click", () => saveAllSettings(saveGeneralBtn));
+  }
 
   testAiBtn.addEventListener("click", async () => {
     testAiBtn.disabled = true;
@@ -629,6 +662,42 @@ export function createSettingsAiExt({
 
   const UPDATE_CHECK_TS_KEY = "ps_last_update_check_v1";
   const NOTIFIED_APP_VER_KEY = "ps_notified_app_ver_v1";
+  const SKIPPED_APP_VER_KEY = "ps_skipped_app_ver_v1";
+  const SKIPPED_EXT_VERS_KEY = "ps_skipped_ext_vers_v1";
+
+  let latestAppInfo = null;
+  let latestExtItems = [];
+  let storeLoadedOnce = false;
+
+  function getSkippedAppVer() {
+    return localStorage.getItem(SKIPPED_APP_VER_KEY) || "";
+  }
+  function isAppVerSkipped(ver) {
+    return Boolean(ver && getSkippedAppVer() === ver);
+  }
+  function setSkippedAppVer(ver) {
+    if (ver) localStorage.setItem(SKIPPED_APP_VER_KEY, ver);
+    else localStorage.removeItem(SKIPPED_APP_VER_KEY);
+  }
+
+  function getSkippedExtMap() {
+    try {
+      const parsed = JSON.parse(localStorage.getItem(SKIPPED_EXT_VERS_KEY) || "{}");
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  function isExtVerSkipped(id, ver) {
+    const map = getSkippedExtMap();
+    return Boolean(ver && map[id] === ver);
+  }
+  function setSkippedExtVer(id, ver) {
+    const map = getSkippedExtMap();
+    if (ver) map[id] = ver;
+    else delete map[id];
+    localStorage.setItem(SKIPPED_EXT_VERS_KEY, JSON.stringify(map));
+  }
 
   if (updateRepoLinkBtn) {
     updateRepoLinkBtn.addEventListener("click", async () => {
@@ -642,43 +711,100 @@ export function createSettingsAiExt({
     });
   }
 
-  function updateFooterBadge(appInfo, extItems) {
-    if (!footerUpdatePill) return;
-    const extCount = Array.isArray(extItems) ? extItems.filter((e) => e.has_update).length : 0;
-    if (appInfo && appInfo.has_update) {
-      footerUpdatePill.textContent = `Update v${appInfo.latest_version}`;
-      footerUpdatePill.classList.remove("hidden");
+  function syncUpdateIndicators() {
+    const appHasUpdate = Boolean(
+      latestAppInfo && latestAppInfo.has_update && !isAppVerSkipped(latestAppInfo.latest_version)
+    );
+    const activeExtUpdates = latestExtItems.filter(
+      (e) => e.has_update && e.installed && !isExtVerSkipped(e.id, e.latest_version)
+    );
+    const allExtUpdatesCount = latestExtItems.filter((e) => e.has_update && e.installed).length;
+    const extCount = activeExtUpdates.length;
+
+    if (tabUpdDotEl) tabUpdDotEl.classList.toggle("hidden", !appHasUpdate);
+    if (tabExtBadgeEl) {
+      tabExtBadgeEl.classList.toggle("hidden", extCount === 0);
+      tabExtBadgeEl.textContent = String(extCount);
+    }
+    if (storeUpdatePill) {
+      storeUpdatePill.classList.toggle("hidden", allExtUpdatesCount === 0);
+      storeUpdatePill.textContent = `${allExtUpdatesCount} update${allExtUpdatesCount > 1 ? "s" : ""}`;
+    }
+
+    if (skipAppBtn && latestAppInfo && latestAppInfo.has_update) {
+      skipAppBtn.classList.remove("hidden");
+      skipAppBtn.textContent = isAppVerSkipped(latestAppInfo.latest_version)
+        ? "Hiện lại thông báo"
+        : "Bỏ qua bản này";
+    } else if (skipAppBtn) {
+      skipAppBtn.classList.add("hidden");
+    }
+
+    if (!footerUpdateGroup || !footerUpdatePill) return;
+    if (appHasUpdate) {
+      footerUpdatePill.textContent = `Update v${latestAppInfo.latest_version}`;
+      footerUpdateGroup.classList.remove("hidden");
     } else if (extCount > 0) {
       footerUpdatePill.textContent = `${extCount} ext update${extCount > 1 ? "s" : ""}`;
-      footerUpdatePill.classList.remove("hidden");
+      footerUpdateGroup.classList.remove("hidden");
     } else {
-      footerUpdatePill.classList.add("hidden");
+      footerUpdateGroup.classList.add("hidden");
     }
   }
 
   function renderExtensionUpdatesList(extItems) {
+    latestExtItems = Array.isArray(extItems) ? extItems : [];
+    syncUpdateIndicators();
     if (!extUpdatesListEl) return;
     extUpdatesListEl.innerHTML = "";
-    if (!Array.isArray(extItems) || extItems.length === 0) {
+    if (latestExtItems.length === 0) {
       extUpdatesListEl.innerHTML = `<div class="cfg-ext-empty">No remote extensions found in registry.</div>`;
       return;
     }
-    for (const item of extItems) {
+
+    const sorted = [...latestExtItems].sort((a, b) => {
+      const rank = (x) => (x.has_update && x.installed ? 0 : !x.installed ? 1 : 2);
+      return rank(a) - rank(b);
+    });
+
+    for (const item of sorted) {
+      const isAvailUpdate = item.has_update && item.installed;
+      const skipped = isAvailUpdate && isExtVerSkipped(item.id, item.latest_version);
       const row = document.createElement("div");
-      row.className = "cfg-ext-item";
+      row.className = `cfg-ext-item${isAvailUpdate && !skipped ? " has-update" : ""}`;
       const verLabel = item.installed
-        ? `v${item.current_version} → v${item.latest_version}`
+        ? item.has_update
+          ? `v${item.current_version} → v${item.latest_version}`
+          : `v${item.current_version}`
         : `New · v${item.latest_version}`;
+      const skipBadge = skipped ? `<span class="cfg-ext-badge">Skipped</span>` : "";
+
       row.innerHTML = `
         <div class="cfg-ext-info">
-          <span class="cfg-ext-name">${escapeHtml(item.name)} <span class="cfg-ext-badge">${escapeHtml(verLabel)}</span></span>
+          <span class="cfg-ext-name">${escapeHtml(item.name)} <span class="cfg-ext-badge">${escapeHtml(verLabel)}</span> ${skipBadge}</span>
           <span class="cfg-ext-sub">${escapeHtml(item.changelog || item.id)}</span>
         </div>
-        <button class="mini-btn ${item.has_update ? "accent" : ""}" type="button" ${item.has_update ? "" : "disabled"}>${
-          item.has_update ? (item.installed ? "Update" : "Install") : "Latest"
-        }</button>
+        <div class="sticky-notion-actions">
+          ${isAvailUpdate ? `<button class="mini-btn" type="button" data-act="skip">${skipped ? "Hiện lại" : "Bỏ qua"}</button>` : ""}
+          <button class="mini-btn ${item.has_update ? "accent" : ""}" type="button" data-act="install" ${item.has_update ? "" : "disabled"}>${
+            item.has_update ? (item.installed ? "Update" : "Install") : "Latest"
+          }</button>
+        </div>
       `;
-      const btn = row.querySelector("button");
+
+      const skipBtn = row.querySelector('[data-act="skip"]');
+      if (skipBtn) {
+        skipBtn.addEventListener("click", () => {
+          if (skipped) {
+            setSkippedExtVer(item.id, null);
+          } else {
+            setSkippedExtVer(item.id, item.latest_version);
+          }
+          renderExtensionUpdatesList(latestExtItems);
+        });
+      }
+
+      const btn = row.querySelector('[data-act="install"]');
       if (btn && item.has_update) {
         btn.addEventListener("click", async () => {
           btn.disabled = true;
@@ -686,11 +812,11 @@ export function createSettingsAiExt({
           setStatus("loading", `Updating ${item.name}...`);
           try {
             const msg = await invoke("install_extension_update", { id: item.id });
+            setSkippedExtVer(item.id, null);
             setStatus("done", msg);
             await refreshExtensionsList();
             const refreshed = await invoke("check_extension_updates").catch(() => []);
             renderExtensionUpdatesList(refreshed);
-            updateFooterBadge(null, refreshed);
           } catch (err) {
             setStatus("error", String(err));
             btn.disabled = false;
@@ -699,6 +825,25 @@ export function createSettingsAiExt({
         });
       }
       extUpdatesListEl.appendChild(row);
+    }
+  }
+
+  async function refreshExtensionStore(silent = false) {
+    if (refreshStoreBtn && !silent) {
+      refreshStoreBtn.disabled = true;
+      refreshStoreBtn.textContent = "Refreshing...";
+    }
+    try {
+      const extItems = await invoke("check_extension_updates");
+      storeLoadedOnce = true;
+      renderExtensionUpdatesList(extItems);
+    } catch (err) {
+      if (!silent) setStatus("error", String(err));
+    } finally {
+      if (refreshStoreBtn && !silent) {
+        refreshStoreBtn.disabled = false;
+        refreshStoreBtn.textContent = "Refresh Store";
+      }
     }
   }
 
@@ -714,11 +859,16 @@ export function createSettingsAiExt({
         invoke("check_extension_updates").catch(() => []),
       ]);
       localStorage.setItem(UPDATE_CHECK_TS_KEY, String(Date.now()));
-      const extCount = Array.isArray(extItems) ? extItems.filter((e) => e.has_update).length : 0;
+      storeLoadedOnce = true;
+      const activeExtCount = Array.isArray(extItems)
+        ? extItems.filter((e) => e.has_update && e.installed && !isExtVerSkipped(e.id, e.latest_version)).length
+        : 0;
+
       if (appInfo && !appInfo.__err) {
+        latestAppInfo = appInfo;
         if (updateStatusEl) {
           updateStatusEl.textContent = appInfo.has_update
-            ? `New v${appInfo.latest_version} available (${appInfo.install_kind})`
+            ? `New v${appInfo.latest_version} available (${appInfo.install_kind})${isAppVerSkipped(appInfo.latest_version) ? " · Skipped" : ""}`
             : `Up to date (v${appInfo.current_version} · ${appInfo.install_kind})`;
         }
         if (installAppBtn) {
@@ -727,12 +877,15 @@ export function createSettingsAiExt({
             installAppBtn.textContent = `Update to v${appInfo.latest_version}`;
           }
         }
-        updateFooterBadge(appInfo, extItems);
-        if (appInfo.has_update && localStorage.getItem(NOTIFIED_APP_VER_KEY) !== appInfo.latest_version) {
+        if (
+          appInfo.has_update &&
+          !isAppVerSkipped(appInfo.latest_version) &&
+          localStorage.getItem(NOTIFIED_APP_VER_KEY) !== appInfo.latest_version
+        ) {
           localStorage.setItem(NOTIFIED_APP_VER_KEY, appInfo.latest_version);
           invoke("notify_update_available", {
             version: appInfo.latest_version,
-            extCount,
+            extCount: activeExtCount,
           }).catch(() => {});
         }
       } else if (!silent && updateStatusEl) {
@@ -747,8 +900,27 @@ export function createSettingsAiExt({
     }
   }
 
+  if (refreshStoreBtn) {
+    refreshStoreBtn.addEventListener("click", () => refreshExtensionStore(false));
+  }
+
   if (checkUpdateBtn) {
     checkUpdateBtn.addEventListener("click", () => runUpdateCheck(false));
+  }
+
+  if (skipAppBtn) {
+    skipAppBtn.addEventListener("click", () => {
+      if (!latestAppInfo || !latestAppInfo.has_update) return;
+      if (isAppVerSkipped(latestAppInfo.latest_version)) {
+        setSkippedAppVer(null);
+      } else {
+        setSkippedAppVer(latestAppInfo.latest_version);
+      }
+      if (updateStatusEl) {
+        updateStatusEl.textContent = `New v${latestAppInfo.latest_version} available (${latestAppInfo.install_kind})${isAppVerSkipped(latestAppInfo.latest_version) ? " · Skipped" : ""}`;
+      }
+      syncUpdateIndicators();
+    });
   }
 
   if (installAppBtn) {
@@ -769,8 +941,28 @@ export function createSettingsAiExt({
 
   if (footerUpdatePill) {
     footerUpdatePill.addEventListener("click", () => {
+      const appHasUpdate = Boolean(
+        latestAppInfo && latestAppInfo.has_update && !isAppVerSkipped(latestAppInfo.latest_version)
+      );
+      setSettingsTab(appHasUpdate ? "updates" : "extensions");
       if (onNavigateView) onNavigateView("settings");
-      setTimeout(() => updatesSectionEl?.scrollIntoView({ behavior: "smooth", block: "start" }), 140);
+    });
+  }
+
+  if (footerUpdateDismiss) {
+    footerUpdateDismiss.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (latestAppInfo && latestAppInfo.has_update && !isAppVerSkipped(latestAppInfo.latest_version)) {
+        setSkippedAppVer(latestAppInfo.latest_version);
+      } else {
+        for (const item of latestExtItems) {
+          if (item.has_update && item.installed) {
+            setSkippedExtVer(item.id, item.latest_version);
+          }
+        }
+      }
+      renderExtensionUpdatesList(latestExtItems);
+      setStatus("done", "Đã bỏ qua thông báo cập nhật.");
     });
   }
 
@@ -1476,6 +1668,9 @@ export function createSettingsAiExt({
       setKeepOpen(true);
       await loadConfig();
       await refreshExtensionsList();
+      if (!storeLoadedOnce) {
+        refreshExtensionStore(true);
+      }
     },
     closeSettings() {
       setKeepOpen(false);

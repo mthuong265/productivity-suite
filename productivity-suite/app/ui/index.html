@@ -320,99 +320,140 @@
 
     <!-- Sub-view: Preferences & Settings (Ctrl+,) -->
     <section class="settings-view hidden" id="settings-view">
-      <div class="cfg-section">
-        <div class="cfg-section-title">General</div>
-        <div class="cfg-grid-2">
-          <label class="sticky-toggle-label">
-            <input type="checkbox" id="cfg-wave-toggle" checked />
-            <span>Pixel Wave Animation</span>
-          </label>
-          <div class="cfg-field-inline">
-            <span class="cfg-label">Default IME</span>
-            <select id="cfg-ime-select" class="cfg-select">
-              <option value="en">EN (English)</option>
-              <option value="telex">TLX (Telex)</option>
-              <option value="vni">VNI</option>
-            </select>
-          </div>
-        </div>
-      </div>
+      <nav class="cfg-tabs" id="cfg-tabs" role="tablist">
+        <button class="cfg-tab-btn active" type="button" data-cfg-tab="general">General</button>
+        <button class="cfg-tab-btn" type="button" data-cfg-tab="ai">AI (BYOK)</button>
+        <button class="cfg-tab-btn" type="button" data-cfg-tab="extensions">
+          <span>Extensions</span>
+          <span class="cfg-tab-badge hidden" id="cfg-tab-ext-badge">0</span>
+        </button>
+        <button class="cfg-tab-btn" type="button" data-cfg-tab="updates">
+          <span>Updates</span>
+          <span class="cfg-tab-dot hidden" id="cfg-tab-upd-dot"></span>
+        </button>
+      </nav>
 
-      <div class="cfg-section">
-        <div class="cfg-section-title">AI Assistant (BYOK — OpenAI-Compatible)</div>
-        <div class="cfg-grid-2">
-          <div class="cfg-field">
-            <span class="cfg-label">Provider Preset</span>
-            <select id="cfg-ai-provider" class="cfg-select">
-              <option value="gemini">Google Gemini</option>
-              <option value="openai">OpenAI</option>
-              <option value="openrouter">OpenRouter</option>
-              <option value="ollama">Ollama (Local)</option>
-              <option value="custom">Custom Endpoint</option>
-            </select>
+      <!-- Tab 1: General -->
+      <div class="cfg-panel" data-cfg-panel="general">
+        <div class="cfg-section">
+          <div class="cfg-section-title">Appearance &amp; Input</div>
+          <div class="cfg-grid-2">
+            <label class="sticky-toggle-label">
+              <input type="checkbox" id="cfg-wave-toggle" checked />
+              <span>Pixel Wave Animation</span>
+            </label>
+            <div class="cfg-field-inline">
+              <span class="cfg-label">Default IME</span>
+              <select id="cfg-ime-select" class="cfg-select">
+                <option value="en">EN (English)</option>
+                <option value="telex">TLX (Telex)</option>
+                <option value="vni">VNI</option>
+              </select>
+            </div>
           </div>
-          <div class="cfg-field">
-            <span class="cfg-label">Model</span>
-            <input type="text" id="cfg-ai-model" class="sticky-notion-input" placeholder="gemini-2.5-flash / gpt-4o-mini" spellcheck="false" />
-          </div>
-        </div>
-        <div class="cfg-grid-2">
-          <div class="cfg-field">
-            <span class="cfg-label">Base URL</span>
-            <input type="text" id="cfg-ai-baseurl" class="sticky-notion-input" placeholder="https://api.openai.com/v1" spellcheck="false" />
-          </div>
-          <div class="cfg-field">
-            <span class="cfg-label">API Key (stored 0600)</span>
-            <input type="password" id="cfg-ai-key" class="sticky-notion-input" placeholder="Paste API key..." autocomplete="off" spellcheck="false" />
-          </div>
-        </div>
-        <div class="cfg-field">
-          <span class="cfg-label">System Prompt</span>
-          <input type="text" id="cfg-ai-sysprompt" class="sticky-notion-input" placeholder="Concise productivity assistant..." spellcheck="false" />
-        </div>
-        <div class="sticky-notion-actions">
-          <button class="mini-btn accent" id="cfg-save-btn" type="button">Save Settings</button>
-          <button class="mini-btn" id="cfg-test-ai-btn" type="button">Test AI</button>
-        </div>
-      </div>
-
-      <div class="cfg-section">
-        <div class="cfg-section-head">
-          <div class="cfg-section-title">User Extensions (Script Commands &amp; JSON List)</div>
           <div class="sticky-notion-actions">
-            <button class="mini-btn" id="cfg-ext-reload-btn" type="button">Reload</button>
-            <button class="mini-btn" id="cfg-ext-open-btn" type="button">Open Folder</button>
+            <button class="mini-btn accent" id="cfg-save-general-btn" type="button">Save Settings</button>
           </div>
         </div>
-        <div class="cfg-ext-path" id="cfg-ext-dir">~/.config/productivity-suite/extensions</div>
-        <div class="cfg-ext-list" id="cfg-ext-list"></div>
       </div>
 
-      <div class="cfg-section" id="cfg-updates-section">
-        <div class="cfg-section-head">
-          <div class="cfg-section-title">Updates (GitHub Releases)</div>
+      <!-- Tab 2: AI (BYOK) -->
+      <div class="cfg-panel hidden" data-cfg-panel="ai">
+        <div class="cfg-section">
+          <div class="cfg-section-title">AI Assistant (BYOK — OpenAI-Compatible)</div>
+          <div class="cfg-grid-2">
+            <div class="cfg-field">
+              <span class="cfg-label">Provider Preset</span>
+              <select id="cfg-ai-provider" class="cfg-select">
+                <option value="gemini">Google Gemini</option>
+                <option value="openai">OpenAI</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="ollama">Ollama (Local)</option>
+                <option value="custom">Custom Endpoint</option>
+              </select>
+            </div>
+            <div class="cfg-field">
+              <span class="cfg-label">Model</span>
+              <input type="text" id="cfg-ai-model" class="sticky-notion-input" placeholder="gemini-2.5-flash / gpt-4o-mini" spellcheck="false" />
+            </div>
+          </div>
+          <div class="cfg-grid-2">
+            <div class="cfg-field">
+              <span class="cfg-label">Base URL</span>
+              <input type="text" id="cfg-ai-baseurl" class="sticky-notion-input" placeholder="https://api.openai.com/v1" spellcheck="false" />
+            </div>
+            <div class="cfg-field">
+              <span class="cfg-label">API Key (stored 0600)</span>
+              <input type="password" id="cfg-ai-key" class="sticky-notion-input" placeholder="Paste API key..." autocomplete="off" spellcheck="false" />
+            </div>
+          </div>
+          <div class="cfg-field">
+            <span class="cfg-label">System Prompt</span>
+            <input type="text" id="cfg-ai-sysprompt" class="sticky-notion-input" placeholder="Concise productivity assistant..." spellcheck="false" />
+          </div>
           <div class="sticky-notion-actions">
-            <button class="mini-btn" id="cfg-check-update-btn" type="button">Check Updates</button>
-            <button class="mini-btn accent hidden" id="cfg-install-app-btn" type="button">Install App Update</button>
+            <button class="mini-btn accent" id="cfg-save-btn" type="button">Save Settings</button>
+            <button class="mini-btn" id="cfg-test-ai-btn" type="button">Test AI</button>
           </div>
         </div>
-        <div class="cfg-grid-2">
-          <div class="cfg-field">
-            <span class="cfg-label">Official Repository</span>
-            <button type="button" class="cfg-repo-link" id="cfg-update-repo-link" title="Open GitHub Repository">github.com/mthuong265/productivity-suite</button>
+      </div>
+
+      <!-- Tab 3: Extensions (Marketplace + Installed) -->
+      <div class="cfg-panel hidden" data-cfg-panel="extensions">
+        <div class="cfg-section" id="cfg-ext-store-section">
+          <div class="cfg-section-head">
+            <div class="cfg-store-title-wrap">
+              <div class="cfg-section-title">Extension Marketplace</div>
+              <span class="cfg-badge-update hidden" id="cfg-store-update-pill">0 updates</span>
+            </div>
+            <div class="sticky-notion-actions">
+              <button class="mini-btn" id="cfg-refresh-store-btn" type="button">Refresh Store</button>
+            </div>
           </div>
-          <div class="cfg-field">
-            <span class="cfg-label">App Status</span>
-            <div class="cfg-ext-path" id="cfg-update-status">Ready to check</div>
+          <div class="cfg-ext-list" id="cfg-ext-updates-list"></div>
+        </div>
+
+        <div class="cfg-section">
+          <div class="cfg-section-head">
+            <div class="cfg-section-title">Installed Extensions</div>
+            <div class="sticky-notion-actions">
+              <button class="mini-btn" id="cfg-ext-reload-btn" type="button">Reload</button>
+              <button class="mini-btn" id="cfg-ext-open-btn" type="button">Open Folder</button>
+            </div>
+          </div>
+          <div class="cfg-ext-path" id="cfg-ext-dir">~/.config/productivity-suite/extensions</div>
+          <div class="cfg-ext-list" id="cfg-ext-list"></div>
+        </div>
+      </div>
+
+      <!-- Tab 4: Updates -->
+      <div class="cfg-panel hidden" data-cfg-panel="updates">
+        <div class="cfg-section" id="cfg-updates-section">
+          <div class="cfg-section-head">
+            <div class="cfg-section-title">App Core Updates (GitHub Releases)</div>
+            <div class="sticky-notion-actions">
+              <button class="mini-btn" id="cfg-check-update-btn" type="button">Check Updates</button>
+              <button class="mini-btn hidden" id="cfg-skip-app-btn" type="button">Bỏ qua bản này</button>
+              <button class="mini-btn accent hidden" id="cfg-install-app-btn" type="button">Install App Update</button>
+            </div>
+          </div>
+          <div class="cfg-grid-2">
+            <div class="cfg-field">
+              <span class="cfg-label">Official Repository</span>
+              <button type="button" class="cfg-repo-link" id="cfg-update-repo-link" title="Open GitHub Repository">github.com/mthuong265/productivity-suite</button>
+            </div>
+            <div class="cfg-field">
+              <span class="cfg-label">App Status</span>
+              <div class="cfg-ext-path" id="cfg-update-status">Ready to check</div>
+            </div>
+          </div>
+          <div class="cfg-update-progress hidden" id="cfg-update-progress-wrap">
+            <div class="cfg-update-progress-bar">
+              <div class="cfg-update-progress-fill" id="cfg-update-progress-fill"></div>
+            </div>
+            <span class="cfg-label" id="cfg-update-progress-text">Downloading...</span>
           </div>
         </div>
-        <div class="cfg-update-progress hidden" id="cfg-update-progress-wrap">
-          <div class="cfg-update-progress-bar">
-            <div class="cfg-update-progress-fill" id="cfg-update-progress-fill"></div>
-          </div>
-          <span class="cfg-label" id="cfg-update-progress-text">Downloading...</span>
-        </div>
-        <div class="cfg-ext-list" id="cfg-ext-updates-list"></div>
       </div>
     </section>
 
@@ -435,7 +476,10 @@
       <div class="footer-status" id="footer-status" data-state="default">
         <span class="status-dot"></span>
         <span id="status-text">Ready</span>
-        <button class="footer-update-pill hidden" id="footer-update-pill" type="button" title="Open Updates in Settings"></button>
+        <span class="footer-update-group hidden" id="footer-update-group">
+          <button class="footer-update-pill" id="footer-update-pill" type="button" title="Open Updates in Settings"></button>
+          <button class="footer-update-dismiss" id="footer-update-dismiss" type="button" title="Bỏ qua thông báo cập nhật này">×</button>
+        </span>
       </div>
       <div class="footer-hints">
         <span class="hint-item"><kbd>↵</kbd> Open</span>
