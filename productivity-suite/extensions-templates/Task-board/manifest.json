@@ -1,15 +1,18 @@
 {
+  "id": "kpi-task-board",
   "title": "Personal KPI Task Board",
-  "keyword": "kpi",
-  "version": "1.0.0",
+  "version": "2.1.0",
+  "keyword": "task",
   "mode": "webview",
   "icon": "clipboard-check",
-  "description": "Log monthly tasks with standard codes, view table, and copy/export to Excel (DD/MM/YYYY)",
+  "category": "Productivity",
+  "author": "thuongbm",
+  "description": "Single-user monthly KPI task board (CUR/NCR/OTD + iPMS Score A1-6) with Google Sheets Auto-Sync.",
   "entry": "ui.html",
   "backend": "backend.py",
   "ai_hint": [
-    "Manage user's monthly Excel task board. Commands via `query`:",
-    "- add {\"task\":\"...\",\"code\":\"DGN-RF\",\"start_date\":\"DD/MM/YYYY\",\"end_date\":\"DD/MM/YYYY\",\"est\":8,\"act\":10,\"nc_cost\":\"-\"}",
+    "Manage user's monthly KPI task board (auto-computes CUR/NCR/OTD & iPMS Score A1-6, syncs Google Sheet). Commands via `query`:",
+    "- add {\"task\":\"...\",\"code\":\"DGN-RF\",\"start_date\":\"DD/MM/YYYY\",\"end_date\":\"DD/MM/YYYY\",\"est\":8,\"act\":8,\"nc_cost\":\"-\"}",
     "  Defaults: start_date/end_date = today (DD/MM/YYYY), nc_cost = \"-\".",
     "  Always choose the best matching `code`:",
     "  * DSC-BA: requirements, business analysis, content audit",
@@ -25,10 +28,10 @@
     "  * DGN-CO: Dev/QC handoff, UAT, SME feedback",
     "  * DPL-PC: release, app store, user guide, launch",
     "  * DPL-CL: closing, archiving",
-    "- list [YYYY-MM]",
-    "- update {\"row\":1,\"month\":\"YYYY-MM\",\"act\":9,\"est\":8,\"nc_cost\":1,\"code\":\"...\",\"task\":\"...\"}",
-    "- delete <row> [YYYY-MM]",
-    "- summary [YYYY-MM]",
-    "- export_tsv [YYYY-MM] | export_csv [YYYY-MM] | codes"
+    "- state [YYYY-MM] | list [YYYY-MM] | kpi [YYYY-MM] | codes",
+    "- update {\"row\":1,\"month\":\"YYYY-MM\",\"task\":\"...\",\"code\":\"...\",\"est\":8,\"act\":9,\"nc_cost\":1}",
+    "- delete {\"row\":1,\"month\":\"YYYY-MM\"}",
+    "- set_capacity <hours> [YYYY-MM] | set_reviewed <score|auto> [YYYY-MM]",
+    "- sync [YYYY-MM] | push [YYYY-MM] | pull [YYYY-MM] | export_csv [YYYY-MM] | export_tsv [YYYY-MM]"
   ]
 }
