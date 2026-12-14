@@ -714,8 +714,10 @@
               <span class="fmt-tag">SVG</span>
               <span class="fmt-tag">·</span>
               <span class="fmt-tag">PDF</span>
+              <span class="fmt-tag">·</span>
+              <span class="fmt-tag">DOCX</span>
             </div>
-            <h2>Drop images or PDF</h2>
+            <h2>Drop images, PDF or Word</h2>
             <div class="drop-btns">
               <button class="btn btn-primary" id="btnPickMain" type="button">Browse...</button>
               <button class="btn" id="btnPasteMain" type="button">Paste</button>
@@ -762,12 +764,13 @@
 
         <div class="insp-sec" id="convertTargetSec" style="display:none">
           <div class="sec-label">Format</div>
-          <div class="seg" id="formatSeg">
+          <div class="seg" id="formatSeg" style="grid-template-columns: repeat(3, 1fr)">
             <button type="button" data-fmt="webp" class="active">WebP</button>
             <button type="button" data-fmt="png">PNG</button>
             <button type="button" data-fmt="jpeg">JPG</button>
             <button type="button" data-fmt="ico">ICO</button>
             <button type="button" data-fmt="retina">@3x</button>
+            <button type="button" data-fmt="pdf">PDF</button>
           </div>
         </div>
 
@@ -861,7 +864,7 @@
       </div>
     </aside>
 
-    <input class="hidden-input" id="fileInput" type="file" accept=".png,.jpg,.jpeg,.webp,.svg,.bmp,.gif,.pdf,image/*,application/pdf" multiple />
+    <input class="hidden-input" id="fileInput" type="file" accept=".png,.jpg,.jpeg,.webp,.svg,.bmp,.gif,.pdf,.docx,.doc,.odt,.rtf,image/*,application/pdf,.docx,.doc" multiple />
   </div>
 
   <script>
@@ -1106,8 +1109,11 @@
       el.qualityRange.style.setProperty("--val-pct", `${pct}%`);
     }
 
+    const DOC_EXTS = new Set(["docx", "doc", "odt", "rtf"]);
+    function isDocExt(ext) { return DOC_EXTS.has((ext || "").toLowerCase()); }
     function hasPdfInQueue() { return state.items.some((i) => i.ext === "pdf"); }
-    function hasImageInQueue() { return state.items.some((i) => i.ext !== "pdf"); }
+    function hasDocInQueue() { return state.items.some((i) => isDocExt(i.ext)); }
+    function hasImageInQueue() { return state.items.some((i) => i.ext !== "pdf" && !isDocExt(i.ext)); }
     function hasJpgInQueue() { return state.items.some((i) => i.ext === "jpg" || i.ext === "jpeg"); }
     function hasPngLikeInQueue() { return state.items.some((i) => i.ext !== "pdf" && i.ext !== "jpg" && i.ext !== "jpeg" && i.ext !== "webp"); }
 
@@ -1156,8 +1162,8 @@
         el.jpgProgRow.style.display = f === "jpeg" ? "flex" : "none";
         el.losslessRow.style.display = f === "webp" ? "flex" : "none";
         el.bgRow.style.display = f === "jpeg" ? "flex" : "none";
-        el.resizeRow.style.display = (f === "ico" || f === "retina") ? "none" : "flex";
-        el.iccRow.style.display = (f === "ico") ? "none" : "flex";
+        el.resizeRow.style.display = (f === "ico" || f === "retina" || f === "pdf") ? "none" : "flex";
+        el.iccRow.style.display = (f === "ico" || f === "pdf") ? "none" : "flex";
       }
     }
 
@@ -1188,7 +1194,7 @@
 
     async function addBrowserFiles(fileList) {
       const files = Array.from(fileList || []).filter((f) =>
-        /\.(png|jpe?g|webp|svg|bmp|gif|pdf)$/i.test(f.name) || (f.type && (f.type.startsWith("image/") || f.type === "application/pdf"))
+        /\.(png|jpe?g|webp|svg|bmp|gif|pdf|docx?|odt|rtf)$/i.test(f.name) || (f.type && (f.type.startsWith("image/") || f.type === "application/pdf"))
       );
       if (!files.length) return;
 
@@ -1202,7 +1208,7 @@
           ext,
           origBytes: file.size,
           dataUrl,
-          thumbUrl: ext === "pdf" ? "" : dataUrl,
+          thumbUrl: (ext === "pdf" || isDocExt(ext)) ? "" : dataUrl,
           path: null,
           status: "ready",
           outBlob: null,
@@ -1216,7 +1222,11 @@
           error: "",
         });
       }
-      if (state.items.length === 1 && state.items[0].ext !== "pdf") {
+      if (hasDocInQueue() && !hasImageInQueue() && !hasPdfInQueue()) {
+        state.intent = "convert";
+        state.format = "pdf";
+      }
+      if (state.items.length === 1 && state.items[0].ext !== "pdf" && !isDocExt(state.items[0].ext)) {
         state.inspectedId = state.items[0].id;
         await previewSingleCanvas(state.items[0]);
       } else {
@@ -1253,7 +1263,11 @@
               error: "",
             });
           });
-          if (state.items.length === 1 && state.items[0].ext !== "pdf") state.inspectedId = state.items[0].id;
+          if (hasDocInQueue() && !hasImageInQueue() && !hasPdfInQueue()) {
+            state.intent = "convert";
+            state.format = "pdf";
+          }
+          if (state.items.length === 1 && state.items[0].ext !== "pdf" && !isDocExt(state.items[0].ext)) state.inspectedId = state.items[0].id;
           else state.inspectedId = null;
           syncInspectorUI();
           render();
@@ -1268,8 +1282,8 @@
         try {
           const paths = await window.ps.pickFiles({
             multiple: true,
-            title: "Select images or PDF",
-            extensions: ["png", "jpg", "jpeg", "webp", "svg", "bmp", "gif", "pdf", "PNG", "JPG", "JPEG", "WEBP", "SVG", "PDF"],
+            title: "Select images, PDF or Word",
+            extensions: ["png", "jpg", "jpeg", "webp", "svg", "bmp", "gif", "pdf", "docx", "doc", "odt", "rtf", "PNG", "JPG", "JPEG", "WEBP", "SVG", "PDF", "DOCX", "DOC"],
           });
           if (Array.isArray(paths) && paths.length) await addPathsFromHost(paths);
           return;
@@ -1322,8 +1336,8 @@
 
     function convertInCanvas(item) {
       return new Promise((resolve) => {
-        if (item.ext === "pdf") {
-          resolve({ ok: false, error: "PDF requires Productivity Suite backend" });
+        if (item.ext === "pdf" || isDocExt(item.ext)) {
+          resolve({ ok: false, error: "Requires Productivity Suite backend" });
           return;
         }
         const img = new Image();
@@ -1482,7 +1496,7 @@
     function render() {
       const hasItems = state.items.length > 0;
       const inspected = state.items.find((i) => i.id === state.inspectedId);
-      const showSplit = Boolean(inspected && inspected.ext !== "pdf" && (inspected.dataUrl || inspected.thumbUrl));
+      const showSplit = Boolean(inspected && inspected.ext !== "pdf" && !isDocExt(inspected.ext) && (inspected.dataUrl || inspected.thumbUrl));
 
       el.barActions.style.display = hasItems ? "flex" : "none";
       el.btnBackToList.style.display = (hasItems && state.items.length > 1 && showSplit) ? "inline-flex" : "none";
@@ -1538,7 +1552,7 @@
         const row = document.createElement("div");
         row.className = "q-row";
         row.onclick = async (e) => {
-          if (e.target.closest("button") || item.ext === "pdf") return;
+          if (e.target.closest("button") || item.ext === "pdf" || isDocExt(item.ext)) return;
           state.inspectedId = item.id;
           if (!hasPs && item.dataUrl && !item.outDataUrl) await previewSingleCanvas(item);
           else if (hasPs && item.status === "done" && !item.outDataUrl) await loadHostPreview(item);
@@ -1546,10 +1560,10 @@
         };
 
         let thumbEl;
-        if (item.ext === "pdf") {
+        if (item.ext === "pdf" || isDocExt(item.ext)) {
           thumbEl = document.createElement("div");
           thumbEl.className = "q-thumb";
-          thumbEl.textContent = "PDF";
+          thumbEl.textContent = item.ext === "pdf" ? "PDF" : "DOC";
         } else {
           thumbEl = document.createElement("img");
           thumbEl.className = "q-thumb";
@@ -1565,9 +1579,13 @@
         tag.className = "q-action-tag";
         if (state.intent === "compress") {
           const tf = targetFormatForItem(item);
-          tag.textContent = item.ext === "pdf" ? `Compress PDF (${state.pdfPreset})` : `Compress ${tf === "jpeg" ? "JPG" : tf.toUpperCase()}`;
+          tag.textContent = isDocExt(item.ext)
+            ? `${item.ext.toUpperCase()} → PDF`
+            : (item.ext === "pdf" ? `Compress PDF (${state.pdfPreset})` : `Compress ${tf === "jpeg" ? "JPG" : tf.toUpperCase()}`);
         } else {
-          tag.textContent = item.ext === "pdf" ? "PDF → Compress only" : `${item.ext.toUpperCase()} → ${state.format === "jpeg" ? "JPG" : state.format.toUpperCase()}`;
+          tag.textContent = item.ext === "pdf"
+            ? "PDF → Compress only"
+            : (isDocExt(item.ext) ? `${item.ext.toUpperCase()} → PDF` : `${item.ext.toUpperCase()} → ${state.format === "jpeg" ? "JPG" : state.format.toUpperCase()}`);
         }
         info.appendChild(nm); info.appendChild(tag);
 

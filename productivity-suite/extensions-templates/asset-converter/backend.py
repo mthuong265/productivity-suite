@@ -25,9 +25,11 @@ except Exception:
 
 HAS_GS = shutil.which("gs") is not None
 HAS_QPDF = shutil.which("qpdf") is not None
+SOFFICE_BIN = shutil.which("soffice") or shutil.which("libreoffice")
 DEFAULT_OUT_DIR = Path.home() / "Pictures" / "AssetConverter"
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tiff", ".tif", ".gif"}
-VALID_EXTS = IMAGE_EXTS | {".pdf", ".svg"}
+DOC_EXTS = {".docx", ".doc", ".odt", ".rtf"}
+VALID_EXTS = IMAGE_EXTS | {".pdf", ".svg"} | DOC_EXTS
 
 
 def get_query() -> str:
@@ -54,7 +56,7 @@ def unique_dest(dest: Path) -> Path:
 
 
 def make_thumb_b64(path: Path, max_dim: int = 72) -> str:
-    if path.suffix.lower() in (".pdf", ".svg") or not HAS_PIL:
+    if path.suffix.lower() in (".pdf", ".svg") or path.suffix.lower() in DOC_EXTS or not HAS_PIL:
         return ""
     try:
         with Image.open(path) as im:
@@ -70,7 +72,7 @@ def make_thumb_b64(path: Path, max_dim: int = 72) -> str:
 
 
 def file_to_data_url(path: Path, max_dim: int = 900) -> str:
-    if not HAS_PIL or path.suffix.lower() == ".pdf":
+    if not HAS_PIL or path.suffix.lower() == ".pdf" or path.suffix.lower() in DOC_EXTS:
         return ""
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im)
@@ -169,6 +171,42 @@ def handle_preview(raw_json: str) -> dict:
         }
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+
+def convert_word_to_pdf(src_bytes: bytes | None, src_path: Path | None, dest: Path, src_ext: str) -> int:
+    import tempfile
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not SOFFICE_BIN:
+        raise RuntimeError("Thiếu LibreOffice (cài: sudo apt install libreoffice-writer) để chuyển Word sang PDF.")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp = Path(tmpdir)
+        profile_dir = tmp / "lo_profile"
+        out_dir = tmp / "out"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if src_path is not None and src_path.is_file():
+            in_file = src_path
+        else:
+            in_file = tmp / f"input.{src_ext or 'docx'}"
+            in_file.write_bytes(src_bytes or b"")
+        cmd = [
+            SOFFICE_BIN,
+            "--headless",
+            "--norestore",
+            f"-env:UserInstallation=file://{profile_dir}",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            str(out_dir),
+            str(in_file),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        pdfs = list(out_dir.glob("*.pdf"))
+        if res.returncode != 0 or not pdfs:
+            err = (res.stderr or res.stdout or "LibreOffice convert failed").strip()
+            raise RuntimeError(f"Không thể convert sang PDF: {err}")
+        shutil.move(str(pdfs[0]), str(dest))
+        return dest.stat().st_size
 
 
 def compress_pdf(src_bytes: bytes | None, src_path: Path | None, dest: Path, pdf_preset: str) -> int:
@@ -308,6 +346,18 @@ def save_single_format(
         work.save(dest, **kw)
         return dest.stat().st_size, work.width, work.height
 
+    if fmt == "pdf":
+        rgb_bg = ImageColor.getrgb(bg_color or "#ffffff")
+        if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+            rgba = im.convert("RGBA")
+            canvas = Image.new("RGB", rgba.size, rgb_bg)
+            canvas.paste(rgba, mask=rgba.split()[3])
+            work = canvas
+        else:
+            work = im.convert("RGB")
+        work.save(dest, format="PDF", resolution=150.0)
+        return dest.stat().st_size, work.width, work.height
+
     if fmt == "ico":
         rgba = im.convert("RGBA")
         side = max(rgba.width, rgba.height, 256)
@@ -374,6 +424,30 @@ def handle_convert(raw_json: str) -> dict:
                 raise ValueError("Thiếu dữ liệu file đầu vào")
 
             orig_bytes = int(item.get("orig_bytes") or len(img_bytes))
+
+            # Word / Document -> PDF handling
+            if f".{src_ext}" in DOC_EXTS:
+                if intent == "convert" and target_fmt != "pdf":
+                    raise ValueError("File Word chỉ hỗ trợ chuyển sang PDF")
+                dest = unique_dest(target_dir / f"{stem}{suffix}.pdf")
+                last_dir = str(dest.parent)
+                out_bytes = convert_word_to_pdf(img_bytes, src_path if not data_url else None, dest, src_ext)
+                saved_pct = round((1.0 - (out_bytes / orig_bytes)) * 100, 1) if orig_bytes > 0 else 0.0
+                total_orig += orig_bytes
+                total_out += out_bytes
+                results.append({
+                    "ok": True,
+                    "name": name,
+                    "out_name": dest.name,
+                    "out_path": str(dest),
+                    "orig_bytes": orig_bytes,
+                    "out_bytes": out_bytes,
+                    "saved_pct": saved_pct,
+                    "width": 0,
+                    "height": 0,
+                    "is_pdf": True,
+                })
+                continue
 
             # PDF handling
             if src_ext == "pdf":
@@ -487,6 +561,7 @@ def main():
             "has_gs": HAS_GS,
             "has_qpdf": HAS_QPDF,
             "has_pypdf": HAS_PYPDF,
+            "has_soffice": bool(SOFFICE_BIN),
             "default_out_dir": str(DEFAULT_OUT_DIR),
         })
     elif query.startswith("inspect:"):
