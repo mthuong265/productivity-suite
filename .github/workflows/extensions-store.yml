@@ -35,12 +35,16 @@ jobs:
           entries = []
 
           if tmpl_root.is_dir():
+            seen_ids = {}
             for d in sorted(tmpl_root.iterdir()):
               manifest_path = d / "manifest.json"
               if not d.is_dir() or not manifest_path.is_file():
                 continue
               m = json.loads(manifest_path.read_text(encoding="utf-8"))
               ext_id = (m.get("id") or d.name).strip()
+              if ext_id in seen_ids:
+                raise SystemExit(f"Duplicate extension id '{ext_id}' in {seen_ids[ext_id]} and {d.name}")
+              seen_ids[ext_id] = d.name
               ext_ver = (m.get("version") or "1.0.0").strip()
               ext_name = (m.get("title") or ext_id).strip()
               ext_desc = (m.get("description") or "").strip()
