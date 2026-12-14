@@ -25,7 +25,7 @@ jobs:
       - name: Zip extensions & generate extensions-registry.json
         run: |
           mkdir -p dist-ext
-          python3 - << 'PY' > extensions-registry.json
+          python3 - << 'PY'
           import hashlib, json, os, subprocess
           from pathlib import Path
 
@@ -47,8 +47,9 @@ jobs:
               zip_name = f"ext-{ext_id}.zip"
               zip_path = dist_dir / zip_name
               subprocess.run(
-                ["zip", "-r", "-X", str(zip_path), d.name],
+                ["zip", "-q", "-r", "-X", str(zip_path), d.name],
                 cwd=str(tmpl_root),
+                stdout=subprocess.DEVNULL,
                 check=True,
               )
               sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
@@ -61,7 +62,10 @@ jobs:
                 "changelog": ext_desc,
               })
 
-          print(json.dumps({"extensions": entries}, indent=2, ensure_ascii=False))
+          Path("extensions-registry.json").write_text(
+            json.dumps({"extensions": entries}, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+          )
           PY
 
       - name: Publish to dedicated extensions-store release
