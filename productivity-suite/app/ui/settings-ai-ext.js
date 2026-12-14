@@ -238,7 +238,7 @@ export function createSettingsAiExt({
   const extListEl = document.getElementById("cfg-ext-list");
   const extOpenBtn = document.getElementById("cfg-ext-open-btn");
   const extReloadBtn = document.getElementById("cfg-ext-reload-btn");
-  const updateRepoInput = document.getElementById("cfg-update-repo");
+  const updateRepoLinkBtn = document.getElementById("cfg-update-repo-link");
   const updateStatusEl = document.getElementById("cfg-update-status");
   const checkUpdateBtn = document.getElementById("cfg-check-update-btn");
   const installAppBtn = document.getElementById("cfg-install-app-btn");
@@ -521,7 +521,6 @@ export function createSettingsAiExt({
         : "Paste your API key (stored locally with 0600 permissions)";
       modelInput.value = cfg.ai_model || "";
       sysPromptInput.value = cfg.ai_system_prompt || "";
-      if (updateRepoInput) updateRepoInput.value = cfg.update_repo || "mthuong265/productivity-suite";
 
       if (onConfigApplied) onConfigApplied(cfg);
       return cfg;
@@ -573,7 +572,6 @@ export function createSettingsAiExt({
         aiApiKey: apiKeyInput.value.trim() || null,
         aiModel: modelInput.value.trim(),
         aiSystemPrompt: sysPromptInput.value.trim(),
-        updateRepo: updateRepoInput ? updateRepoInput.value.trim() || "mthuong265/productivity-suite" : null,
       });
       currentConfig = saved;
       apiKeyInput.value = "";
@@ -603,7 +601,6 @@ export function createSettingsAiExt({
         aiApiKey: apiKeyInput.value.trim() || null,
         aiModel: modelInput.value.trim(),
         aiSystemPrompt: sysPromptInput.value.trim(),
-        updateRepo: updateRepoInput ? updateRepoInput.value.trim() || "mthuong265/productivity-suite" : null,
       });
       await loadConfig();
       const res = await invoke("test_ai_byok");
@@ -631,6 +628,19 @@ export function createSettingsAiExt({
   });
 
   const UPDATE_CHECK_TS_KEY = "ps_last_update_check_v1";
+  const NOTIFIED_APP_VER_KEY = "ps_notified_app_ver_v1";
+
+  if (updateRepoLinkBtn) {
+    updateRepoLinkBtn.addEventListener("click", async () => {
+      try {
+        await invoke("open_clipboard_url", {
+          url: "https://github.com/mthuong265/productivity-suite",
+        });
+      } catch (err) {
+        setStatus("error", String(err));
+      }
+    });
+  }
 
   function updateFooterBadge(appInfo, extItems) {
     if (!footerUpdatePill) return;
@@ -699,24 +709,12 @@ export function createSettingsAiExt({
       if (updateStatusEl) updateStatusEl.textContent = "Checking GitHub Releases...";
     }
     try {
-      if (!silent && updateRepoInput && currentConfig && updateRepoInput.value.trim() !== (currentConfig.update_repo || "")) {
-        await invoke("save_app_config", {
-          pixelWaveEnabled: waveToggle.checked,
-          defaultIme: imeSelect.value,
-          aiProvider: providerSelect.value,
-          aiBaseUrl: baseUrlInput.value.trim(),
-          aiApiKey: apiKeyInput.value.trim() || null,
-          aiModel: modelInput.value.trim(),
-          aiSystemPrompt: sysPromptInput.value.trim(),
-          updateRepo: updateRepoInput.value.trim() || "mthuong265/productivity-suite",
-        });
-        await loadConfig();
-      }
       const [appInfo, extItems] = await Promise.all([
         invoke("check_app_update").catch((err) => ({ __err: String(err) })),
         invoke("check_extension_updates").catch(() => []),
       ]);
       localStorage.setItem(UPDATE_CHECK_TS_KEY, String(Date.now()));
+      const extCount = Array.isArray(extItems) ? extItems.filter((e) => e.has_update).length : 0;
       if (appInfo && !appInfo.__err) {
         if (updateStatusEl) {
           updateStatusEl.textContent = appInfo.has_update
@@ -730,6 +728,13 @@ export function createSettingsAiExt({
           }
         }
         updateFooterBadge(appInfo, extItems);
+        if (appInfo.has_update && localStorage.getItem(NOTIFIED_APP_VER_KEY) !== appInfo.latest_version) {
+          localStorage.setItem(NOTIFIED_APP_VER_KEY, appInfo.latest_version);
+          invoke("notify_update_available", {
+            version: appInfo.latest_version,
+            extCount,
+          }).catch(() => {});
+        }
       } else if (!silent && updateStatusEl) {
         updateStatusEl.textContent = appInfo?.__err || "Unable to check updates.";
       }
@@ -790,8 +795,6 @@ export function createSettingsAiExt({
   }
 
   function checkUpdatesInBackground() {
-    const repo = currentConfig?.update_repo || "mthuong265/productivity-suite";
-    if (!repo || repo === "OWNER/REPO") return;
     const lastTs = Number(localStorage.getItem(UPDATE_CHECK_TS_KEY) || "0");
     if (Date.now() - lastTs < 6 * 3600 * 1000) return;
     runUpdateCheck(true);

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tauri::{AppHandle, Emitter};
 
+pub const OFFICIAL_UPDATE_REPO: &str = "mthuong265/productivity-suite";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppUpdateInfo {
     pub current_version: String,

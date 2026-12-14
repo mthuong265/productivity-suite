@@ -3737,63 +3737,68 @@ async fn ps_pick_folder(
 }
 
 #[tauri::command]
-async fn check_app_update(state: State<'_, AppState>) -> Result<AppUpdateInfo, String> {
-    let repo = state
-        .config
-        .lock()
-        .map_err(|_| "Config store lock failed.".to_string())?
-        .get()
-        .update_repo;
-    tauri::async_runtime::spawn_blocking(move || updater::check_app_update_inner(&repo))
-        .await
-        .map_err(|e| format!("Update check task failed: {e}"))?
+async fn check_app_update() -> Result<AppUpdateInfo, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        updater::check_app_update_inner(updater::OFFICIAL_UPDATE_REPO)
+    })
+    .await
+    .map_err(|e| format!("Update check task failed: {e}"))?
 }
 
 #[tauri::command]
-async fn install_app_update(app: AppHandle, state: State<'_, AppState>) -> Result<String, String> {
-    let repo = state
-        .config
-        .lock()
-        .map_err(|_| "Config store lock failed.".to_string())?
-        .get()
-        .update_repo;
-    tauri::async_runtime::spawn_blocking(move || updater::install_app_update_inner(&app, &repo))
-        .await
-        .map_err(|e| format!("Update install task failed: {e}"))?
-}
-
-#[tauri::command]
-async fn check_extension_updates(
-    state: State<'_, AppState>,
-) -> Result<Vec<ExtensionUpdateItem>, String> {
-    let repo = state
-        .config
-        .lock()
-        .map_err(|_| "Config store lock failed.".to_string())?
-        .get()
-        .update_repo;
-    tauri::async_runtime::spawn_blocking(move || updater::check_extension_updates_inner(&repo))
-        .await
-        .map_err(|e| format!("Extension update check failed: {e}"))?
-}
-
-#[tauri::command]
-async fn install_extension_update(
-    id: String,
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<String, String> {
-    let repo = state
-        .config
-        .lock()
-        .map_err(|_| "Config store lock failed.".to_string())?
-        .get()
-        .update_repo;
+async fn install_app_update(app: AppHandle) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        updater::install_extension_update_inner(&app, &repo, &id)
+        updater::install_app_update_inner(&app, updater::OFFICIAL_UPDATE_REPO)
+    })
+    .await
+    .map_err(|e| format!("Update install task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn check_extension_updates() -> Result<Vec<ExtensionUpdateItem>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        updater::check_extension_updates_inner(updater::OFFICIAL_UPDATE_REPO)
+    })
+    .await
+    .map_err(|e| format!("Extension update check failed: {e}"))?
+}
+
+#[tauri::command]
+async fn install_extension_update(id: String, app: AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        updater::install_extension_update_inner(&app, updater::OFFICIAL_UPDATE_REPO, &id)
     })
     .await
     .map_err(|e| format!("Extension install task failed: {e}"))?
+}
+
+#[tauri::command]
+fn notify_update_available(version: String, ext_count: u32) -> Result<(), String> {
+    let body = if !version.trim().is_empty() && ext_count > 0 {
+        format!("Productivity Suite v{version} & {ext_count} extension update(s) ready in Settings.")
+    } else if !version.trim().is_empty() {
+        format!("Productivity Suite v{version} is ready. Open Settings -> Updates to install.")
+    } else if ext_count > 0 {
+        format!("{ext_count} extension update(s) ready in Settings -> Updates.")
+    } else {
+        return Ok(());
+    };
+    let _ = Command::new("notify-send")
+        .args([
+            "-u",
+            "normal",
+            "-a",
+            "Productivity Suite",
+            "-i",
+            "productivity-suite",
+            "Update Available",
+            &body,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -3988,6 +3993,7 @@ pub fn run() {
             install_app_update,
             check_extension_updates,
             install_extension_update,
+            notify_update_available,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Productivity Suite");
