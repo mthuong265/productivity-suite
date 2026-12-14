@@ -5,7 +5,6 @@ use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -207,22 +206,6 @@ pub fn detect_clipboard_suggestions(
                     tag: "Markdown File".to_string(),
                     payload: full_str.clone(),
                 });
-            } else if lower_path.ends_with(".pdf") {
-                suggestions.push(ContextSuggestion {
-                    action_id: "ctx.compress_pdf".to_string(),
-                    title: format!("Compress {name} (PDF)"),
-                    icon: "file-archive",
-                    tag: "Compress PDF".to_string(),
-                    payload: full_str.clone(),
-                });
-            } else if lower_path.ends_with(".png") {
-                suggestions.push(ContextSuggestion {
-                    action_id: "ctx.compress_png".to_string(),
-                    title: format!("Compress {name} (PNG)"),
-                    icon: "image",
-                    tag: "Compress PNG".to_string(),
-                    payload: full_str.clone(),
-                });
             }
             suggestions.push(ContextSuggestion {
                 action_id: "ctx.open_path".to_string(),
@@ -384,142 +367,6 @@ pub fn detect_clipboard_suggestions(
     }
 
     suggestions
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CompressionResult {
-    pub output_path: String,
-    pub before_bytes: u64,
-    pub after_bytes: u64,
-    pub tool_used: String,
-}
-
-fn build_compressed_output_path(input: &Path, ext: &str) -> PathBuf {
-    let stem = input
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("output");
-    let parent = input.parent().unwrap_or_else(|| Path::new("."));
-    parent.join(format!("{stem}-compressed.{ext}"))
-}
-
-/// Compress a PDF file to an explicit output path using Ubuntu's Ghostscript (`gs`).
-pub fn compress_pdf_to(input_path: &str, output_path: &Path) -> Result<CompressionResult, String> {
-    let input = expand_tilde(input_path.trim());
-    if !input.is_file() {
-        return Err(format!("PDF file not found: {input_path}"));
-    }
-    let before_bytes = fs::metadata(&input).map(|m| m.len()).unwrap_or(0);
-
-    let status = Command::new("gs")
-        .args([
-            "-sDEVICE=pdfwrite",
-            "-dCompatibilityLevel=1.4",
-            "-dPDFSETTINGS=/ebook",
-            "-dNOPAUSE",
-            "-dQUIET",
-            "-dBATCH",
-            &format!("-sOutputFile={}", output_path.display()),
-        ])
-        .arg(&input)
-        .status()
-        .map_err(|e| {
-            format!("Ghostscript (gs) not available: {e}. Install via: sudo apt install ghostscript")
-        })?;
-
-    if !status.success() {
-        return Err("Ghostscript failed to compress the PDF.".to_string());
-    }
-
-    let after_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-    Ok(CompressionResult {
-        output_path: output_path.to_string_lossy().into_owned(),
-        before_bytes,
-        after_bytes,
-        tool_used: "ghostscript".to_string(),
-    })
-}
-
-/// Compress a PDF file using Ubuntu's Ghostscript (`gs`) CLI (`/ebook` preset ~150 dpi).
-pub fn compress_pdf_file(input_path: &str) -> Result<CompressionResult, String> {
-    let input = expand_tilde(input_path.trim());
-    let output = build_compressed_output_path(&input, "pdf");
-    compress_pdf_to(input_path, &output)
-}
-
-/// Compress a PNG file to an explicit output path using `pngquant`, `optipng`, or Rust Best PNG.
-pub fn compress_png_to(input_path: &str, output_path: &Path) -> Result<CompressionResult, String> {
-    let input = expand_tilde(input_path.trim());
-    if !input.is_file() {
-        return Err(format!("PNG file not found: {input_path}"));
-    }
-    let before_bytes = fs::metadata(&input).map(|m| m.len()).unwrap_or(0);
-
-    // 1. Try pngquant (60-80% smaller, high perceptual quality)
-    if let Ok(status) = Command::new("pngquant")
-        .args(["--quality=65-85", "--force", "--output"])
-        .arg(output_path)
-        .arg(&input)
-        .status()
-    {
-        if status.success() && output_path.is_file() {
-            let after_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-            return Ok(CompressionResult {
-                output_path: output_path.to_string_lossy().into_owned(),
-                before_bytes,
-                after_bytes,
-                tool_used: "pngquant".to_string(),
-            });
-        }
-    }
-
-    // 2. Try optipng (lossless)
-    if let Ok(status) = Command::new("optipng")
-        .args(["-o2", "-clobber", "-out"])
-        .arg(output_path)
-        .arg(&input)
-        .status()
-    {
-        if status.success() && output_path.is_file() {
-            let after_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-            return Ok(CompressionResult {
-                output_path: output_path.to_string_lossy().into_owned(),
-                before_bytes,
-                after_bytes,
-                tool_used: "optipng".to_string(),
-            });
-        }
-    }
-
-    // 3. Built-in Rust lossless Best-compression PNG re-encoder fallback
-    let img = image::open(&input)
-        .map_err(|e| format!("Failed to read PNG: {e}"))?
-        .to_rgba8();
-    let (w, h) = img.dimensions();
-    let file =
-        fs::File::create(output_path).map_err(|e| format!("Failed to create output PNG: {e}"))?;
-    let encoder = image::codecs::png::PngEncoder::new_with_quality(
-        file,
-        image::codecs::png::CompressionType::Best,
-        image::codecs::png::FilterType::Adaptive,
-    );
-    image::ImageEncoder::write_image(encoder, img.as_raw(), w, h, image::ExtendedColorType::Rgba8)
-        .map_err(|e| format!("Failed to encode PNG: {e}"))?;
-
-    let after_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-    Ok(CompressionResult {
-        output_path: output_path.to_string_lossy().into_owned(),
-        before_bytes,
-        after_bytes,
-        tool_used: "rust-png-best".to_string(),
-    })
-}
-
-/// Compress a PNG file using `pngquant` (preferred), `optipng`, or built-in Rust Best PNG encoder.
-pub fn compress_png_file(input_path: &str) -> Result<CompressionResult, String> {
-    let input = expand_tilde(input_path.trim());
-    let output = build_compressed_output_path(&input, "png");
-    compress_png_to(input_path, &output)
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -740,33 +587,5 @@ mod tests {
         assert_eq!(res[0].icon, "file-text");
 
         let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn compresses_real_png_and_pdf_files() {
-        let tmp = env::temp_dir().join("md2conf_compress_e2e");
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
-
-        // 1. Create a real 64x64 RGBA PNG and compress it
-        let in_png = tmp.join("sample.png");
-        let out_png = tmp.join("sample-compressed.png");
-        let img = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([x as u8, y as u8, 128, 255]));
-        img.save(&in_png).unwrap();
-        let png_res = compress_png_to(&in_png.to_string_lossy(), &out_png).unwrap();
-        assert!(out_png.is_file());
-        assert!(png_res.after_bytes > 0);
-
-        // 2. Create a minimal valid PDF and compress it with Ghostscript
-        let in_pdf = tmp.join("sample.pdf");
-        let out_pdf = tmp.join("sample-compressed.pdf");
-        let minimal_pdf = b"%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \ntrailer<< /Size 4 /Root 1 0 R >>\nstartxref\n190\n%%EOF\n";
-        fs::write(&in_pdf, minimal_pdf).unwrap();
-        let pdf_res = compress_pdf_to(&in_pdf.to_string_lossy(), &out_pdf).unwrap();
-        assert!(out_pdf.is_file());
-        assert!(pdf_res.after_bytes > 0);
-        assert_eq!(pdf_res.tool_used, "ghostscript");
-
-        let _ = fs::remove_dir_all(&tmp);
     }
 }

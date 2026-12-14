@@ -28,8 +28,8 @@ echo "==> [1/5] Cài đặt gói .deb và các thư viện cần thiết (bao g�
 sudo apt update
 sudo apt install -y "$DEB_FILE"
 
-echo "==> [2/5] Cài thêm công cụ tùy chọn (video thumbnail & nén PNG)..."
-sudo apt install -y ffmpegthumbnailer pngquant || true
+echo "==> [2/5] Cài thêm công cụ tùy chọn (video thumbnail)..."
+sudo apt install -y ffmpegthumbnailer || true
 
 echo "==> [3/5] Cập nhật Companion Browser Extension tại thư mục cố định..."
 if [[ -d "$EXT_SRC" ]]; then

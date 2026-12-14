@@ -38,14 +38,14 @@ struct AppState {
     keep_open: AtomicBool,
     last_shown_ms: AtomicU64,
     show_epoch: AtomicU64,
-    apps: Mutex<Vec<DesktopApp>>,
-    icon_cache: Mutex<HashMap<String, Option<String>>>,
-    thumb_cache: Mutex<HashMap<String, Option<String>>>,
+    apps: Arc<Mutex<Vec<DesktopApp>>>,
+    icon_cache: Arc<Mutex<HashMap<String, Option<String>>>>,
+    thumb_cache: Arc<Mutex<HashMap<String, Option<String>>>>,
     dict_cache: Arc<Mutex<HashMap<String, TranslationResult>>>,
     history: Arc<Mutex<HistoryStore>>,
     sticky: Arc<Mutex<StickyStore>>,
     config: Arc<Mutex<ConfigStore>>,
-    usage: Mutex<UsageStore>,
+    usage: Arc<Mutex<UsageStore>>,
     tab_bridge: TabBridge,
 }
 
@@ -844,8 +844,10 @@ async fn test_ai_byok(state: State<'_, AppState>) -> Result<AiResponse, String> 
 }
 
 #[tauri::command]
-fn list_user_extensions() -> Vec<UserExtension> {
-    extensions::list_extensions()
+async fn list_user_extensions() -> Vec<UserExtension> {
+    tauri::async_runtime::spawn_blocking(extensions::list_extensions)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1022,138 +1024,144 @@ fn pick_screen_color(state: State<'_, AppState>, app: AppHandle) -> Result<Picke
 
 #[cfg(target_os = "linux")]
 #[tauri::command]
-fn list_open_windows(query: String, state: State<'_, AppState>) -> Vec<OpenWindowItem> {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+async fn list_open_windows(query: String, state: State<'_, AppState>) -> Result<Vec<OpenWindowItem>, String> {
+    let icon_cache = Arc::clone(&state.icon_cache);
+    let results = tauri::async_runtime::spawn_blocking(move || {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
 
-    let Ok((conn, screen_num)) = x11rb::connect(None) else {
-        return Vec::new();
-    };
-    let root = conn.setup().roots[screen_num].root;
+        let Ok((conn, screen_num)) = x11rb::connect(None) else {
+            return Vec::new();
+        };
+        let root = conn.setup().roots[screen_num].root;
 
-    let intern = |name: &[u8]| -> Option<u32> {
-        conn.intern_atom(false, name)
-            .ok()?
-            .reply()
-            .ok()
-            .map(|r| r.atom)
-    };
-
-    let Some(atom_client_list) = intern(b"_NET_CLIENT_LIST") else {
-        return Vec::new();
-    };
-    let atom_wm_name = intern(b"_NET_WM_NAME");
-    let atom_utf8 = intern(b"UTF8_STRING");
-    let atom_desktop = intern(b"_NET_WM_DESKTOP");
-
-    let Ok(prop) = conn
-        .get_property(false, root, atom_client_list, AtomEnum::WINDOW, 0, 256)
-        .and_then(|c| Ok(c.reply()))
-    else {
-        return Vec::new();
-    };
-    let Ok(reply) = prop else {
-        return Vec::new();
-    };
-    let Some(xids) = reply.value32() else {
-        return Vec::new();
-    };
-
-    let q = query.trim().to_lowercase();
-    let terms: Vec<&str> = q.split_whitespace().collect();
-    let mut results = Vec::new();
-
-    for xid in xids {
-        // Read UTF-8 _NET_WM_NAME, fallback to WM_NAME
-        let title = atom_wm_name
-            .and_then(|a| {
-                let ty = atom_utf8.unwrap_or(AtomEnum::STRING.into());
-                conn.get_property(false, xid, a, ty, 0, 512)
-                    .ok()?
-                    .reply()
-                    .ok()
-                    .map(|r| String::from_utf8_lossy(&r.value).trim().to_string())
-            })
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                conn.get_property(false, xid, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 512)
-                    .ok()?
-                    .reply()
-                    .ok()
-                    .map(|r| String::from_utf8_lossy(&r.value).trim().to_string())
-            })
-            .unwrap_or_default();
-
-        if title.is_empty() || title == "Productivity Suite" {
-            continue;
-        }
-
-        let app_class = conn
-            .get_property(false, xid, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .map(|r| {
-                r.value
-                    .split(|&b| b == 0)
-                    .filter(|s| !s.is_empty())
-                    .last()
-                    .map(|s| String::from_utf8_lossy(s).to_string())
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
-
-        if app_class.eq_ignore_ascii_case("productivity-suite")
-            || app_class.eq_ignore_ascii_case("productivity-suite-app")
-        {
-            continue;
-        }
-
-        if !terms.is_empty() {
-            let hay = format!("{} {}", title.to_lowercase(), app_class.to_lowercase());
-            if !terms.iter().all(|t| hay.contains(t)) {
-                continue;
-            }
-        }
-
-        let workspace = atom_desktop
-            .and_then(|a| {
-                conn.get_property(false, xid, a, AtomEnum::CARDINAL, 0, 1)
-                    .ok()?
-                    .reply()
-                    .ok()
-                    .and_then(|r| r.value32().and_then(|mut it| it.next()))
-            })
-            .map(|d| if d == 0xFFFF_FFFF { 0 } else { d + 1 })
-            .unwrap_or(1);
-
-        let icon_key = app_class.to_lowercase();
-        let icon_data_url = if icon_key.is_empty() {
-            None
-        } else if let Ok(mut cache) = state.icon_cache.lock() {
-            cache
-                .entry(icon_key.clone())
-                .or_insert_with(|| mod_launcher::resolve_icon_data_url(&icon_key))
-                .clone()
-        } else {
-            mod_launcher::resolve_icon_data_url(&icon_key)
+        let intern = |name: &[u8]| -> Option<u32> {
+            conn.intern_atom(false, name)
+                .ok()?
+                .reply()
+                .ok()
+                .map(|r| r.atom)
         };
 
-        results.push(OpenWindowItem {
-            xid,
-            title,
-            app_class,
-            workspace,
-            icon_data_url,
-        });
-    }
+        let Some(atom_client_list) = intern(b"_NET_CLIENT_LIST") else {
+            return Vec::new();
+        };
+        let atom_wm_name = intern(b"_NET_WM_NAME");
+        let atom_utf8 = intern(b"UTF8_STRING");
+        let atom_desktop = intern(b"_NET_WM_DESKTOP");
 
-    results
+        let Ok(prop) = conn
+            .get_property(false, root, atom_client_list, AtomEnum::WINDOW, 0, 256)
+            .and_then(|c| Ok(c.reply()))
+        else {
+            return Vec::new();
+        };
+        let Ok(reply) = prop else {
+            return Vec::new();
+        };
+        let Some(xids) = reply.value32() else {
+            return Vec::new();
+        };
+
+        let q = query.trim().to_lowercase();
+        let terms: Vec<&str> = q.split_whitespace().collect();
+        let mut results = Vec::new();
+
+        for xid in xids {
+            // Read UTF-8 _NET_WM_NAME, fallback to WM_NAME
+            let title = atom_wm_name
+                .and_then(|a| {
+                    let ty = atom_utf8.unwrap_or(AtomEnum::STRING.into());
+                    conn.get_property(false, xid, a, ty, 0, 512)
+                        .ok()?
+                        .reply()
+                        .ok()
+                        .map(|r| String::from_utf8_lossy(&r.value).trim().to_string())
+                })
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    conn.get_property(false, xid, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 512)
+                        .ok()?
+                        .reply()
+                        .ok()
+                        .map(|r| String::from_utf8_lossy(&r.value).trim().to_string())
+                })
+                .unwrap_or_default();
+
+            if title.is_empty() || title == "Productivity Suite" {
+                continue;
+            }
+
+            let app_class = conn
+                .get_property(false, xid, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .map(|r| {
+                    r.value
+                        .split(|&b| b == 0)
+                        .filter(|s| !s.is_empty())
+                        .last()
+                        .map(|s| String::from_utf8_lossy(s).to_string())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+
+            if app_class.eq_ignore_ascii_case("productivity-suite")
+                || app_class.eq_ignore_ascii_case("productivity-suite-app")
+            {
+                continue;
+            }
+
+            if !terms.is_empty() {
+                let hay = format!("{} {}", title.to_lowercase(), app_class.to_lowercase());
+                if !terms.iter().all(|t| hay.contains(t)) {
+                    continue;
+                }
+            }
+
+            let workspace = atom_desktop
+                .and_then(|a| {
+                    conn.get_property(false, xid, a, AtomEnum::CARDINAL, 0, 1)
+                        .ok()?
+                        .reply()
+                        .ok()
+                        .and_then(|r| r.value32().and_then(|mut it| it.next()))
+                })
+                .map(|d| if d == 0xFFFF_FFFF { 0 } else { d + 1 })
+                .unwrap_or(1);
+
+            let icon_key = app_class.to_lowercase();
+            let icon_data_url = if icon_key.is_empty() {
+                None
+            } else if let Ok(mut cache) = icon_cache.lock() {
+                cache
+                    .entry(icon_key.clone())
+                    .or_insert_with(|| mod_launcher::resolve_icon_data_url(&icon_key))
+                    .clone()
+            } else {
+                mod_launcher::resolve_icon_data_url(&icon_key)
+            };
+
+            results.push(OpenWindowItem {
+                xid,
+                title,
+                app_class,
+                workspace,
+                icon_data_url,
+            });
+        }
+
+        results
+    })
+    .await
+    .unwrap_or_default();
+    Ok(results)
 }
 
 #[cfg(not(target_os = "linux"))]
 #[tauri::command]
-fn list_open_windows(_query: String, _state: State<'_, AppState>) -> Vec<OpenWindowItem> {
-    Vec::new()
+async fn list_open_windows(_query: String, _state: State<'_, AppState>) -> Result<Vec<OpenWindowItem>, String> {
+    Ok(Vec::new())
 }
 
 #[tauri::command]
@@ -1455,22 +1463,6 @@ fn list_commands(state: State<'_, AppState>) -> Vec<CommandSpec> {
             enabled: true,
         },
         CommandSpec {
-            id: "util.compress_pdf",
-            title: "Compress PDF File".to_string(),
-            category: "File Tools",
-            icon: "file-archive",
-            keywords: &["pdf", "compress", "shrink", "ghostscript", "gs", "size"],
-            enabled: true,
-        },
-        CommandSpec {
-            id: "util.compress_png",
-            title: "Compress PNG Image".to_string(),
-            category: "File Tools",
-            icon: "image",
-            keywords: &["png", "image", "compress", "optimize", "shrink", "pngquant"],
-            enabled: true,
-        },
-        CommandSpec {
             id: "util.color_picker",
             title: "Screen Color Picker".to_string(),
             category: "Tools",
@@ -1572,10 +1564,13 @@ fn record_command_usage(id: String, state: State<'_, AppState>) {
     }
 }
 
-fn hydrate_app_icon(app: &DesktopApp, state: &AppState) -> AppSearchItem {
+fn hydrate_app_icon(
+    app: &DesktopApp,
+    icon_cache: &Arc<Mutex<HashMap<String, Option<String>>>>,
+) -> AppSearchItem {
     let icon_data_url = if app.icon_name.is_empty() {
         None
-    } else if let Ok(mut cache) = state.icon_cache.lock() {
+    } else if let Ok(mut cache) = icon_cache.lock() {
         cache
             .entry(app.icon_name.clone())
             .or_insert_with(|| mod_launcher::resolve_icon_data_url(&app.icon_name))
@@ -1593,90 +1588,102 @@ fn hydrate_app_icon(app: &DesktopApp, state: &AppState) -> AppSearchItem {
 }
 
 #[tauri::command]
-fn search_apps(query: String, show_all: Option<bool>, state: State<'_, AppState>) -> Vec<AppSearchItem> {
-    let q = query.trim().to_lowercase();
-    let Ok(apps) = state.apps.lock() else {
-        return Vec::new();
-    };
-    let usage = state.usage.lock().ok();
-
-    // When search is empty: show top 4 frequent apps in normal palette, or top 20 in `/a` mode.
-    if q.is_empty() {
-        if show_all.unwrap_or(false) {
-            let mut ranked: Vec<(f64, &DesktopApp)> = apps
-                .iter()
-                .map(|a| {
-                    let s = usage
-                        .as_ref()
-                        .map(|u| u.score(&format!("app:{}", a.id)))
-                        .unwrap_or(0.0);
-                    (s, a)
-                })
-                .collect();
-            ranked.sort_by(|a, b| {
-                b.0.total_cmp(&a.0)
-                    .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
-            });
-            return ranked
-                .into_iter()
-                .take(24)
-                .map(|(_, a)| hydrate_app_icon(a, &state))
-                .collect();
-        }
-        let Some(u) = usage else {
+async fn search_apps(
+    query: String,
+    show_all: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Vec<AppSearchItem>, String> {
+    let apps_arc = Arc::clone(&state.apps);
+    let icon_cache = Arc::clone(&state.icon_cache);
+    let usage_arc = Arc::clone(&state.usage);
+    let results = tauri::async_runtime::spawn_blocking(move || {
+        let q = query.trim().to_lowercase();
+        let Ok(apps) = apps_arc.lock() else {
             return Vec::new();
         };
-        let top_ids = u.top_with_prefix("app:", 4);
-        let mut out = Vec::new();
-        for id in top_ids {
-            if let Some(app) = apps.iter().find(|a| a.id == id) {
-                out.push(hydrate_app_icon(app, &state));
-            }
-        }
-        return out;
-    }
+        let usage = usage_arc.lock().ok();
 
-    let terms: Vec<&str> = q.split_whitespace().collect();
-    let mut scored: Vec<(f64, &DesktopApp)> = apps
-        .iter()
-        .filter_map(|app| {
-            let name_l = app.name.to_lowercase();
-            let kw_joined = app.keywords.join(" ");
-            if !terms
-                .iter()
-                .all(|t| name_l.contains(t) || kw_joined.contains(t))
-            {
-                return None;
+        // When search is empty: show top 4 frequent apps in normal palette, or top 24 in `/a` mode.
+        if q.is_empty() {
+            if show_all.unwrap_or(false) {
+                let mut ranked: Vec<(f64, &DesktopApp)> = apps
+                    .iter()
+                    .map(|a| {
+                        let s = usage
+                            .as_ref()
+                            .map(|u| u.score(&format!("app:{}", a.id)))
+                            .unwrap_or(0.0);
+                        (s, a)
+                    })
+                    .collect();
+                ranked.sort_by(|a, b| {
+                    b.0.total_cmp(&a.0)
+                        .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+                });
+                return ranked
+                    .into_iter()
+                    .take(24)
+                    .map(|(_, a)| hydrate_app_icon(a, &icon_cache))
+                    .collect();
             }
-            let match_score = if name_l == q {
-                200.0
-            } else if name_l.starts_with(&q) {
-                120.0
-            } else if name_l.split_whitespace().any(|w| w.starts_with(&q)) {
-                70.0
-            } else if name_l.contains(&q) {
-                30.0
-            } else {
-                10.0
+            let Some(u) = usage else {
+                return Vec::new();
             };
-            let frecency = usage
-                .as_ref()
-                .map(|u| u.score(&format!("app:{}", app.id)) * 20.0)
-                .unwrap_or(0.0);
-            Some((match_score + frecency, app))
-        })
-        .collect();
+            let top_ids = u.top_with_prefix("app:", 4);
+            let mut out = Vec::new();
+            for id in top_ids {
+                if let Some(app) = apps.iter().find(|a| a.id == id) {
+                    out.push(hydrate_app_icon(app, &icon_cache));
+                }
+            }
+            return out;
+        }
 
-    scored.sort_by(|a, b| {
-        b.0.total_cmp(&a.0)
-            .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
-    });
+        let terms: Vec<&str> = q.split_whitespace().collect();
+        let mut scored: Vec<(f64, &DesktopApp)> = apps
+            .iter()
+            .filter_map(|app| {
+                let name_l = app.name.to_lowercase();
+                let kw_joined = app.keywords.join(" ");
+                if !terms
+                    .iter()
+                    .all(|t| name_l.contains(t) || kw_joined.contains(t))
+                {
+                    return None;
+                }
+                let match_score = if name_l == q {
+                    200.0
+                } else if name_l.starts_with(&q) {
+                    120.0
+                } else if name_l.split_whitespace().any(|w| w.starts_with(&q)) {
+                    70.0
+                } else if name_l.contains(&q) {
+                    30.0
+                } else {
+                    10.0
+                };
+                let frecency = usage
+                    .as_ref()
+                    .map(|u| u.score(&format!("app:{}", app.id)) * 20.0)
+                    .unwrap_or(0.0);
+                Some((match_score + frecency, app))
+            })
+            .collect();
 
-    scored
-        .into_iter()
-        .take(12)
-        .map(|(_, a)| hydrate_app_icon(a, &state))
-        .collect()
+        scored.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
+        });
+
+        scored
+            .into_iter()
+            .take(12)
+            .map(|(_, a)| hydrate_app_icon(a, &icon_cache))
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+    Ok(results)
 }
 
 #[tauri::command]
@@ -1697,8 +1704,10 @@ fn launch_desktop_app(
 }
 
 #[tauri::command]
-fn search_local_files(query: String) -> Vec<LocalFileMatch> {
-    core_context::search_local_files(&query, 8)
+async fn search_local_files(query: String) -> Vec<LocalFileMatch> {
+    tauri::async_runtime::spawn_blocking(move || core_context::search_local_files(&query, 8))
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -1962,8 +1971,8 @@ fn generate_file_thumbnail_data_url(path_str: &str) -> Option<String> {
         "pdf" => {
             let stamp = now_millis();
             let prefix = std::env::temp_dir().join(format!("ps_pdf_thumb_{stamp}"));
-            let status = Command::new("pdftoppm")
-                .args(["-png", "-f", "1", "-l", "1", "-scale-to", "128"])
+            let status = Command::new("timeout")
+                .args(["-k", "0.5", "3", "pdftoppm", "-png", "-f", "1", "-l", "1", "-scale-to", "128"])
                 .arg(&path)
                 .arg(&prefix)
                 .stdout(Stdio::null())
@@ -1993,8 +2002,8 @@ fn generate_file_thumbnail_data_url(path_str: &str) -> Option<String> {
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => {
             let stamp = now_millis();
             let out_png = std::env::temp_dir().join(format!("ps_vid_thumb_{stamp}.png"));
-            let ok_thumb = Command::new("ffmpegthumbnailer")
-                .arg("-i")
+            let ok_thumb = Command::new("timeout")
+                .args(["-k", "0.5", "3", "ffmpegthumbnailer", "-i"])
                 .arg(&path)
                 .arg("-o")
                 .arg(&out_png)
@@ -2006,8 +2015,8 @@ fn generate_file_thumbnail_data_url(path_str: &str) -> Option<String> {
                 .unwrap_or(false);
 
             if !ok_thumb {
-                let _ = Command::new("ffmpeg")
-                    .args(["-y", "-ss", "00:00:01", "-i"])
+                let _ = Command::new("timeout")
+                    .args(["-k", "0.5", "3", "ffmpeg", "-y", "-ss", "00:00:01", "-i"])
                     .arg(&path)
                     .args(["-frames:v", "1", "-vf", "scale=128:-1"])
                     .arg(&out_png)
@@ -2031,17 +2040,23 @@ fn generate_file_thumbnail_data_url(path_str: &str) -> Option<String> {
 }
 
 #[tauri::command]
-fn get_file_thumbnail_data_url(path: String, state: State<'_, AppState>) -> Option<String> {
-    if let Ok(cache) = state.thumb_cache.lock() {
-        if let Some(cached) = cache.get(&path) {
-            return cached.clone();
+async fn get_file_thumbnail_data_url(path: String, state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let thumb_cache = Arc::clone(&state.thumb_cache);
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(cache) = thumb_cache.lock() {
+            if let Some(cached) = cache.get(&path) {
+                return cached.clone();
+            }
         }
-    }
-    let generated = generate_file_thumbnail_data_url(&path);
-    if let Ok(mut cache) = state.thumb_cache.lock() {
-        cache.insert(path, generated.clone());
-    }
-    generated
+        let generated = generate_file_thumbnail_data_url(&path);
+        if let Ok(mut cache) = thumb_cache.lock() {
+            cache.insert(path, generated.clone());
+        }
+        generated
+    })
+    .await
+    .unwrap_or(None);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -2101,18 +2116,6 @@ fn copy_edited_image_data_url(
     Ok(format!("Copied edited PNG ({width}×{height}) to clipboard."))
 }
 
-#[derive(Debug, Clone, Serialize)]
-pub struct CompressionPreview {
-    pub source_path: String,
-    pub temp_output_path: String,
-    pub suggested_name: String,
-    pub ext: String,
-    pub before_bytes: u64,
-    pub after_bytes: u64,
-    pub tool_used: String,
-    pub thumbnail_data_url: Option<String>,
-}
-
 fn open_folder_for_path(path: &PathBuf) {
     let target = if path.is_dir() {
         path.clone()
@@ -2127,51 +2130,6 @@ fn open_folder_for_path(path: &PathBuf) {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn();
-}
-
-fn compress_to_preview_inner(path: &str) -> Result<CompressionPreview, String> {
-    let src = PathBuf::from(path.trim());
-    if !src.is_file() {
-        return Err(format!("File not found: {path}"));
-    }
-    let ext = src
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-    if ext != "pdf" && ext != "png" {
-        return Err("Only PDF and PNG files are supported for compression.".to_string());
-    }
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("compressed");
-    let suggested_name = format!("{stem}-compressed.{ext}");
-    let temp_output = std::env::temp_dir().join(format!("ps_{}_{suggested_name}", now_millis()));
-
-    let res = if ext == "pdf" {
-        core_context::compress_pdf_to(path, &temp_output)?
-    } else {
-        core_context::compress_png_to(path, &temp_output)?
-    };
-
-    let thumbnail_data_url = generate_file_thumbnail_data_url(&res.output_path);
-
-    Ok(CompressionPreview {
-        source_path: src.to_string_lossy().into_owned(),
-        temp_output_path: res.output_path,
-        suggested_name,
-        ext,
-        before_bytes: res.before_bytes,
-        after_bytes: res.after_bytes,
-        tool_used: res.tool_used,
-        thumbnail_data_url,
-    })
-}
-
-#[tauri::command]
-fn compress_file_to_preview(path: String) -> Result<CompressionPreview, String> {
-    compress_to_preview_inner(&path)
 }
 
 fn pick_file_native(title: &str, filter_label: &str, exts: &[&str]) -> Option<PathBuf> {
@@ -2283,106 +2241,6 @@ fn restore_window_after_dialog(app: &AppHandle, state: &AppState) {
         }
     }
     state.dialog_open.store(false, Ordering::SeqCst);
-}
-
-#[tauri::command]
-fn pick_and_compress_pdf(
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> Result<CompressionPreview, String> {
-    state.dialog_open.store(true, Ordering::SeqCst);
-    let picked = pick_file_native("Select PDF to Compress", "PDF files", &["pdf"]);
-    let result = match picked {
-        Some(path) => compress_to_preview_inner(&path.to_string_lossy()),
-        None => Err("Cancelled.".to_string()),
-    };
-    restore_window_after_dialog(&app, &state);
-    result
-}
-
-#[tauri::command]
-fn pick_and_compress_png(
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> Result<CompressionPreview, String> {
-    state.dialog_open.store(true, Ordering::SeqCst);
-    let picked = pick_file_native("Select PNG to Compress", "PNG images", &["png"]);
-    let result = match picked {
-        Some(path) => compress_to_preview_inner(&path.to_string_lossy()),
-        None => Err("Cancelled.".to_string()),
-    };
-    restore_window_after_dialog(&app, &state);
-    result
-}
-
-#[tauri::command]
-fn save_compressed_beside(
-    temp_path: String,
-    source_path: String,
-    suggested_name: String,
-    app: AppHandle,
-) -> Result<String, String> {
-    let src = PathBuf::from(&source_path);
-    let parent = src.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let dest = parent.join(&suggested_name);
-    fs::copy(&temp_path, &dest).map_err(|e| format!("Failed to save file: {e}"))?;
-    let _ = fs::remove_file(&temp_path);
-
-    if dest
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("png"))
-        .unwrap_or(false)
-    {
-        if let Ok(bytes) = fs::read(&dest) {
-            let _ = core_clipboard::write_image_png(&bytes);
-        }
-    }
-
-    open_folder_for_path(&dest);
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
-    }
-    Ok(format!("Saved to {}", dest.display()))
-}
-
-#[tauri::command]
-fn save_compressed_as(
-    temp_path: String,
-    source_path: String,
-    suggested_name: String,
-    ext: String,
-    state: State<'_, AppState>,
-    app: AppHandle,
-) -> Result<String, String> {
-    let src = PathBuf::from(&source_path);
-    let default_dest = src
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join(&suggested_name);
-
-    state.dialog_open.store(true, Ordering::SeqCst);
-    let dest_opt = save_file_native("Save Compressed File", &default_dest, &ext);
-    state.dialog_open.store(false, Ordering::SeqCst);
-
-    let Some(dest) = dest_opt else {
-        return Err("Save cancelled.".to_string());
-    };
-
-    fs::copy(&temp_path, &dest).map_err(|e| format!("Failed to save file: {e}"))?;
-    let _ = fs::remove_file(&temp_path);
-
-    if ext.eq_ignore_ascii_case("png") {
-        if let Ok(bytes) = fs::read(&dest) {
-            let _ = core_clipboard::write_image_png(&bytes);
-        }
-    }
-
-    open_folder_for_path(&dest);
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
-    }
-    Ok(format!("Saved to {}", dest.display()))
 }
 
 #[tauri::command]
@@ -2504,7 +2362,7 @@ fn copy_plain_text(text: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn has_blur_my_shell() -> bool {
+async fn has_blur_my_shell() -> bool {
     #[cfg(target_os = "linux")]
     {
         use std::sync::OnceLock;
@@ -2514,13 +2372,15 @@ fn has_blur_my_shell() -> bool {
         let lock = CACHE.get_or_init(|| Mutex::new(None));
         if let Ok(guard) = lock.lock() {
             if let Some((ts, val)) = *guard {
-                if ts.elapsed() < Duration::from_secs(30) {
+                if ts.elapsed() < Duration::from_secs(300) {
                     return val;
                 }
             }
         }
 
-        let detected = detect_blur_my_shell_live();
+        let detected = tauri::async_runtime::spawn_blocking(detect_blur_my_shell_live)
+            .await
+            .unwrap_or(false);
         if let Ok(mut guard) = lock.lock() {
             *guard = Some((Instant::now(), detected));
         }
@@ -3136,14 +2996,14 @@ fn schedule_linux_focus_grab(app: &AppHandle, win: &tauri::WebviewWindow, _event
         let app_clone = app.clone();
         let my_epoch = app.state::<AppState>().show_epoch.load(Ordering::SeqCst);
         std::thread::spawn(move || {
-            // Verify focus up to 4 short steps; NEVER touch GTK/Tauri `is_visible()` off the main thread.
+            // Verify focus up to 2 short steps; NEVER touch GTK/Tauri `is_visible()` off the main thread.
             // Check `show_epoch` instead so any hide/reopen instantly cancels stale focus threads.
-            for (idx, delay_ms) in [30u64, 45u64, 65u64, 90u64].into_iter().enumerate() {
+            for (idx, delay_ms) in [25u64, 75u64].into_iter().enumerate() {
                 std::thread::sleep(Duration::from_millis(delay_ms));
                 if app_clone.state::<AppState>().show_epoch.load(Ordering::SeqCst) != my_epoch {
                     break;
                 }
-                if idx > 0 && is_x11_window_focused(xid) {
+                if is_x11_window_focused(xid) {
                     break;
                 }
                 activate_x11_window_by_id(xid);
@@ -3185,12 +3045,10 @@ fn toggle_main_window(app: &AppHandle) {
         if win.is_visible().unwrap_or(false) {
             hide_main_window_clean(app, &win);
         } else {
-            // Capture highlighted PRIMARY selection BEFORE showing window (so source app still holds selection)
-            let sel = read_primary_selection_fast();
             if let Ok(mut g) = state.pending_selection.lock() {
-                *g = sel;
+                *g = None;
             }
-            state.show_epoch.fetch_add(1, Ordering::SeqCst);
+            let my_epoch = state.show_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = win.set_skip_taskbar(true);
             let _ = win.set_visible_on_all_workspaces(true);
             let _ = win.unminimize();
@@ -3201,6 +3059,21 @@ fn toggle_main_window(app: &AppHandle) {
             #[cfg(target_os = "linux")]
             grab_gtk_webview_focus(&win);
             let _ = app.emit("palette-opened", ());
+
+            // Read PRIMARY selection off the GTK main thread so window opening has 0ms stall
+            let app_sel = app.clone();
+            std::thread::spawn(move || {
+                let sel = read_primary_selection_fast();
+                if app_sel.state::<AppState>().show_epoch.load(Ordering::SeqCst) != my_epoch {
+                    return;
+                }
+                if let Some(text) = sel {
+                    if let Ok(mut g) = app_sel.state::<AppState>().pending_selection.lock() {
+                        *g = Some(text);
+                    }
+                    let _ = app_sel.emit("primary-selection-ready", ());
+                }
+            });
 
             schedule_linux_focus_grab(app, &win, "window-focused", "");
         }
@@ -3561,6 +3434,11 @@ fn start_toggle_socket_listener(app_handle: AppHandle) {
             let mut buf = [0u8; 16];
             let n = s.read(&mut buf).unwrap_or(0);
             let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_string();
+            let sel_pre = if cmd == "ask-selection" {
+                read_primary_selection_fast()
+            } else {
+                None
+            };
             let handle = app_handle.clone();
             let _ = app_handle.run_on_main_thread(move || {
                 match cmd.as_str() {
@@ -3569,9 +3447,8 @@ fn start_toggle_socket_listener(app_handle: AppHandle) {
                     "sticky" => toggle_window_on_view(&handle, "sticky"),
                     "sticky-new" => toggle_window_on_view(&handle, "sticky-new"),
                     "ask-selection" => {
-                        let sel = read_primary_selection_fast();
                         if let Ok(mut g) = handle.state::<AppState>().pending_selection.lock() {
-                            *g = sel;
+                            *g = sel_pre;
                         }
                         show_window_on_view(&handle, "ask-selection");
                     }
@@ -3628,10 +3505,6 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         MenuItem::with_id(app, "history", "Clipboard History", true, None::<&str>)?;
     let dropzone_item =
         MenuItem::with_id(app, "dropzone", "Markdown Dropzone", true, None::<&str>)?;
-    let compress_pdf_item =
-        MenuItem::with_id(app, "compress_pdf", "Compress PDF", true, None::<&str>)?;
-    let compress_png_item =
-        MenuItem::with_id(app, "compress_png", "Compress PNG", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
@@ -3641,8 +3514,6 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &sticky_item,
             &history_item,
             &dropzone_item,
-            &compress_pdf_item,
-            &compress_png_item,
             &sep,
             &quit_item,
         ],
@@ -3663,8 +3534,6 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "sticky" => show_window_on_view(app, "sticky"),
             "history" => show_window_on_view(app, "history"),
             "dropzone" => show_window_on_view(app, "drop"),
-            "compress_pdf" => show_window_on_view(app, "compress-pdf"),
-            "compress_png" => show_window_on_view(app, "compress-png"),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -3826,14 +3695,14 @@ pub fn run() {
             keep_open: AtomicBool::new(false),
             last_shown_ms: AtomicU64::new(0),
             show_epoch: AtomicU64::new(0),
-            apps: Mutex::new(mod_launcher::scan_applications()),
-            icon_cache: Mutex::new(HashMap::new()),
-            thumb_cache: Mutex::new(HashMap::new()),
+            apps: Arc::new(Mutex::new(mod_launcher::scan_applications())),
+            icon_cache: Arc::new(Mutex::new(HashMap::new())),
+            thumb_cache: Arc::new(Mutex::new(HashMap::new())),
             dict_cache: Arc::new(Mutex::new(HashMap::new())),
             history: history_store,
             sticky: sticky_store,
             config: config_store,
-            usage: Mutex::new(UsageStore::load_or_new(core_context::default_usage_path())),
+            usage: Arc::new(Mutex::new(UsageStore::load_or_new(core_context::default_usage_path()))),
             tab_bridge,
         })
         .manage(PickingGuard(AtomicBool::new(false)))
@@ -3970,11 +3839,6 @@ pub fn run() {
             get_history_image_data_url,
             copy_edited_image_data_url,
             get_file_thumbnail_data_url,
-            compress_file_to_preview,
-            pick_and_compress_pdf,
-            pick_and_compress_png,
-            save_compressed_beside,
-            save_compressed_as,
             convert_history_item_to_confluence,
             toggle_pin_history_item,
             delete_history_item,

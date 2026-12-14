@@ -111,30 +111,6 @@
       </div>
     </section>
 
-    <!-- Sub-view: Compress Dropzone & Result Card (Default / Loading / Done / Error — no auto-reset) -->
-    <section class="compress-view hidden" id="compress-view" data-state="default">
-      <div class="drop-card compress-stage-card" id="compress-card">
-        <div class="grid-overlay"></div>
-        <div class="drop-icon-stage compress-icon-stage" id="compress-thumb-wrap" draggable="false">
-          <img class="compress-thumb hidden" id="compress-thumb" alt="Compressed preview" />
-          <lucide-icon id="compress-jigg-icon" name="file-archive" size="40"></lucide-icon>
-          <svg class="drop-spinner compress-spinner" viewBox="0 0 24 24" width="38" height="38">
-            <circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="34 16" stroke-linecap="round"/>
-          </svg>
-        </div>
-        <h2 class="drop-title" id="compress-title">Compress PDF</h2>
-        <p class="drop-subtitle" id="compress-subtitle">Drop a .pdf file here or click Select file</p>
-        <div class="drop-actions" id="compress-default-actions">
-          <button class="pill-btn" id="compress-select-btn">Select file</button>
-        </div>
-        <div class="drop-actions hidden" id="compress-done-actions">
-          <button class="pill-btn primary" id="compress-save-beside-btn">Save Beside & Open Folder</button>
-          <button class="pill-btn" id="compress-save-as-btn">Save As... & Open Folder</button>
-          <button class="pill-btn ghost" id="compress-again-btn">New</button>
-        </div>
-      </div>
-    </section>
-
     <!-- Sub-view: Quick Scratchpad (Auto-saved Markdown Note) -->
     <section class="scratchpad-view hidden" id="scratchpad-view">
       <textarea

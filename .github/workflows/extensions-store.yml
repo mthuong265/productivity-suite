@@ -1,0 +1,75 @@
+name: Publish Extensions Store
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "productivity-suite/extensions-templates/**"
+      - ".github/workflows/extensions-store.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish-store:
+    name: Package & Publish Extensions Store
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install zip utility
+        run: sudo apt-get update && sudo apt-get install -y zip
+
+      - name: Zip extensions & generate extensions-registry.json
+        run: |
+          mkdir -p dist-ext
+          python3 - << 'PY' > extensions-registry.json
+          import hashlib, json, os, subprocess
+          from pathlib import Path
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          dist_dir = Path("dist-ext").resolve()
+          tmpl_root = Path("productivity-suite/extensions-templates")
+          entries = []
+
+          if tmpl_root.is_dir():
+            for d in sorted(tmpl_root.iterdir()):
+              manifest_path = d / "manifest.json"
+              if not d.is_dir() or not manifest_path.is_file():
+                continue
+              m = json.loads(manifest_path.read_text(encoding="utf-8"))
+              ext_id = (m.get("id") or d.name).strip()
+              ext_ver = (m.get("version") or "1.0.0").strip()
+              ext_name = (m.get("title") or ext_id).strip()
+              ext_desc = (m.get("description") or "").strip()
+              zip_name = f"ext-{ext_id}.zip"
+              zip_path = dist_dir / zip_name
+              subprocess.run(
+                ["zip", "-r", "-X", str(zip_path), d.name],
+                cwd=str(tmpl_root),
+                check=True,
+              )
+              sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+              entries.append({
+                "id": ext_id,
+                "name": ext_name,
+                "version": ext_ver,
+                "zip_url": f"https://github.com/{repo}/releases/download/extensions-store/{zip_name}",
+                "sha256": sha,
+                "changelog": ext_desc,
+              })
+
+          print(json.dumps({"extensions": entries}, indent=2, ensure_ascii=False))
+          PY
+
+      - name: Publish to dedicated extensions-store release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: extensions-store
+          name: Extensions Store
+          make_latest: false
+          files: |
+            dist-ext/ext-*.zip
+            extensions-registry.json

@@ -35,20 +35,6 @@ const histConfBtn = document.getElementById("hist-conf-btn");
 const histPinBtn = document.getElementById("hist-pin-btn");
 const histDelBtn = document.getElementById("hist-del-btn");
 
-const compressView = document.getElementById("compress-view");
-const compressCard = document.getElementById("compress-card");
-const compressThumbWrap = document.getElementById("compress-thumb-wrap");
-const compressThumb = document.getElementById("compress-thumb");
-const compressJiggIcon = document.getElementById("compress-jigg-icon");
-const compressTitleEl = document.getElementById("compress-title");
-const compressSubtitleEl = document.getElementById("compress-subtitle");
-const compressDefaultActions = document.getElementById("compress-default-actions");
-const compressDoneActions = document.getElementById("compress-done-actions");
-const compressSelectBtn = document.getElementById("compress-select-btn");
-const compressSaveBesideBtn = document.getElementById("compress-save-beside-btn");
-const compressSaveAsBtn = document.getElementById("compress-save-as-btn");
-const compressAgainBtn = document.getElementById("compress-again-btn");
-
 const scratchpadView = document.getElementById("scratchpad-view");
 const scratchpadInput = document.getElementById("scratchpad-input");
 const scratchpadMeta = document.getElementById("scratchpad-meta");
@@ -73,9 +59,6 @@ const translateCopyBtn = document.getElementById("translate-copy-btn");
 let userExtensions = [];
 let pixelWaveEnabled = true;
 let activePrimarySelection = null;
-
-let activeCompression = null;
-let compressMode = "pdf"; // "pdf" | "png"
 let scratchSaveTimer = null;
 let keepWindowOpen = false;
 let imeMode =
@@ -238,7 +221,6 @@ function commitViewDom(view) {
   paletteView.classList.toggle("hidden", view !== "palette" && view !== "windows" && view !== "tabs");
   dropView.classList.toggle("hidden", view !== "drop");
   historyView.classList.toggle("hidden", view !== "history");
-  compressView.classList.toggle("hidden", view !== "compress");
   scratchpadView.classList.toggle("hidden", view !== "scratchpad");
   translateView.classList.toggle("hidden", view !== "translate");
   stickyView.classList.toggle("hidden", view !== "sticky");
@@ -299,8 +281,6 @@ function commitViewDom(view) {
   } else if (view === "drop") {
     escLabel.textContent = "Back";
     triggerJigg(dropJiggIcon);
-  } else if (view === "compress") {
-    escLabel.textContent = "Back";
   } else if (view === "settings") {
     escLabel.textContent = "Back";
     settingsAiExt.openSettings();
@@ -432,108 +412,6 @@ async function applyWindowsFilter() {
   }
   selectedIndex = Math.max(0, Math.min(selectedIndex, Math.max(0, paletteItems.length - 1)));
   renderPaletteItems();
-}
-
-function formatBytes(bytes) {
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
-
-function setCompressState(state, detail = "") {
-  compressView.dataset.state = state;
-  footerStatus.dataset.state = state;
-
-  if (state === "default") {
-    activeCompression = null;
-    compressThumb.classList.add("hidden");
-    compressJiggIcon.classList.remove("hidden");
-    compressThumbWrap.setAttribute("draggable", "false");
-    const isPdf = compressMode === "pdf";
-    compressJiggIcon.setAttribute("name", isPdf ? "file-archive" : "image");
-    compressTitleEl.textContent = isPdf ? "Compress PDF" : "Compress PNG";
-    compressSubtitleEl.textContent = isPdf
-      ? "Drop a .pdf file here or click Select file"
-      : "Drop a .png file here or click Select file";
-    compressDefaultActions.classList.remove("hidden");
-    compressDoneActions.classList.add("hidden");
-    statusText.textContent = "Ready";
-    triggerJigg(compressJiggIcon);
-  } else if (state === "loading") {
-    compressDefaultActions.classList.add("hidden");
-    compressDoneActions.classList.add("hidden");
-    compressTitleEl.textContent = "Compressing...";
-    compressSubtitleEl.textContent = detail || "Optimizing file size";
-    statusText.textContent = "Compressing...";
-  } else if (state === "done" && activeCompression) {
-    const p = activeCompression;
-    const savedPct =
-      p.before_bytes > 0 && p.after_bytes < p.before_bytes
-        ? Math.round(((p.before_bytes - p.after_bytes) / p.before_bytes) * 100)
-        : 0;
-    compressTitleEl.textContent = `Done — ${p.suggested_name}`;
-    compressSubtitleEl.textContent = `${formatBytes(p.before_bytes)} → ${formatBytes(p.after_bytes)} (-${savedPct}%) · ${p.tool_used}`;
-    if (p.thumbnail_data_url) {
-      compressThumb.src = p.thumbnail_data_url;
-      compressThumb.classList.remove("hidden");
-      compressJiggIcon.classList.add("hidden");
-    } else {
-      compressThumb.classList.add("hidden");
-      compressJiggIcon.classList.remove("hidden");
-      compressJiggIcon.setAttribute("name", "circle-check");
-      triggerJigg(compressJiggIcon);
-    }
-    compressThumbWrap.setAttribute("draggable", "true");
-    compressDefaultActions.classList.add("hidden");
-    compressDoneActions.classList.remove("hidden");
-    statusText.textContent = "Done — choose Save or drag thumbnail";
-  } else if (state === "error") {
-    compressThumb.classList.add("hidden");
-    compressJiggIcon.classList.remove("hidden");
-    compressJiggIcon.setAttribute("name", "circle-alert");
-    compressThumbWrap.setAttribute("draggable", "false");
-    compressTitleEl.textContent = "Compression Failed";
-    compressSubtitleEl.textContent = detail || "Unable to compress file";
-    compressDefaultActions.classList.remove("hidden");
-    compressDoneActions.classList.add("hidden");
-    statusText.textContent = detail || "Failed";
-    triggerJigg(compressJiggIcon);
-  }
-}
-
-function openCompressView(mode) {
-  compressMode = mode === "png" ? "png" : "pdf";
-  switchView("compress");
-  setCompressState("default");
-}
-
-function showCompressionPreview(preview) {
-  activeCompression = preview;
-  compressMode = preview.ext === "png" ? "png" : "pdf";
-  switchView("compress");
-  setCompressState("done");
-}
-
-async function runCompressionPreview(cmdName, args = {}) {
-  switchView("compress");
-  setCompressState("loading");
-  const isPicker = cmdName === "pick_and_compress_pdf" || cmdName === "pick_and_compress_png";
-  if (isPicker) pickerOpen = true;
-  try {
-    const preview = await invoke(cmdName, args);
-    showCompressionPreview(preview);
-  } catch (err) {
-    const msg = String(err);
-    if (msg === "Cancelled.") {
-      setCompressState("default");
-    } else {
-      setCompressState("error", msg);
-    }
-  } finally {
-    if (isPicker) {
-      lastOpenedAt = Date.now();
-      pickerOpen = false;
-    }
-  }
 }
 
 function fuzzyMatch(query, cmd) {
@@ -700,50 +578,6 @@ function renderPaletteItems() {
 function getSpecialDragActionsForFile(item) {
   if (!item || item.kind !== "file" || !item.path) return [];
   const lower = item.path.toLowerCase();
-  if (lower.endsWith(".png")) {
-    return [
-      {
-        icon: "file-archive",
-        label: "Compress PNG",
-        run: () => {
-          compressMode = "png";
-          runCompressionPreview("compress_file_to_preview", { path: item.path });
-        },
-      },
-      {
-        icon: "folder-open",
-        label: "Open Folder",
-        run: () => runAsyncTask("reveal_file_in_folder", { path: item.path }),
-      },
-      {
-        icon: "copy",
-        label: "Copy Path",
-        run: () => runAsyncTask("copy_plain_text", { text: item.path }),
-      },
-    ];
-  }
-  if (lower.endsWith(".pdf")) {
-    return [
-      {
-        icon: "file-archive",
-        label: "Compress PDF",
-        run: () => {
-          compressMode = "pdf";
-          runCompressionPreview("compress_file_to_preview", { path: item.path });
-        },
-      },
-      {
-        icon: "folder-open",
-        label: "Open Folder",
-        run: () => runAsyncTask("reveal_file_in_folder", { path: item.path }),
-      },
-      {
-        icon: "copy",
-        label: "Copy Path",
-        run: () => runAsyncTask("copy_plain_text", { text: item.path }),
-      },
-    ];
-  }
   if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
     return [
       {
@@ -818,13 +652,7 @@ function getQuickActionsForItem(item) {
       },
     ];
     const lower = item.path.toLowerCase();
-    if (lower.endsWith(".pdf") || lower.endsWith(".png")) {
-      actions.push({
-        icon: "file-archive",
-        title: lower.endsWith(".pdf") ? "Compress PDF" : "Compress PNG",
-        run: () => runCompressionPreview("compress_file_to_preview", { path: item.path }),
-      });
-    } else if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+    if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
       actions.push({
         icon: "clipboard-check",
         title: "Convert Markdown to Confluence",
@@ -1462,10 +1290,7 @@ function renderHistory() {
 
 async function runAsyncTask(cmdName, args = {}) {
   setStatus("loading", "Working...");
-  const isPicker =
-    cmdName === "pick_and_convert_file" ||
-    cmdName === "pick_and_compress_pdf" ||
-    cmdName === "pick_and_compress_png";
+  const isPicker = cmdName === "pick_and_convert_file";
   if (isPicker) pickerOpen = true;
   try {
     const msg = await invoke(cmdName, args);
@@ -1587,8 +1412,6 @@ async function executePaletteItem(item) {
     invoke("record_command_usage", { id: item.id }).catch(() => {});
     if (item.id === "ctx.convert_md_path") {
       await runAsyncTask("convert_markdown_file", { path: item.payload });
-    } else if (item.id === "ctx.compress_pdf" || item.id === "ctx.compress_png") {
-      await runCompressionPreview("compress_file_to_preview", { path: item.payload });
     } else if (item.id === "ctx.convert_md_text") {
       await runAsyncTask("convert_markdown_text", { text: item.payload });
     } else if (item.id === "ctx.open_url" || item.id === "ctx.open_path") {
@@ -1617,10 +1440,6 @@ async function executePaletteItem(item) {
     await runAsyncTask("convert_last_file");
   } else if (item.id === "clip.history") {
     switchView("history");
-  } else if (item.id === "util.compress_pdf") {
-    openCompressView("pdf");
-  } else if (item.id === "util.compress_png") {
-    openCompressView("png");
   } else if (item.id === "util.window_switcher") {
     switchView("windows");
   } else if (item.id === "util.browser_tabs") {
@@ -1969,7 +1788,6 @@ async function openNewStickyNote() {
   paletteView.classList.add("hidden");
   dropView.classList.add("hidden");
   historyView.classList.add("hidden");
-  compressView.classList.add("hidden");
   scratchpadView.classList.add("hidden");
   translateView.classList.add("hidden");
   stickyView.classList.remove("hidden");
@@ -2051,57 +1869,6 @@ backBtn.addEventListener("click", () => {
 
 dropSelectBtn.addEventListener("click", () => runAsyncTask("pick_and_convert_file"));
 dropClipBtn.addEventListener("click", () => runAsyncTask("convert_clipboard_now"));
-
-compressSelectBtn.addEventListener("click", () => {
-  runCompressionPreview(compressMode === "png" ? "pick_and_compress_png" : "pick_and_compress_pdf");
-});
-
-compressAgainBtn.addEventListener("click", () => {
-  setCompressState("default");
-});
-
-compressSaveBesideBtn.addEventListener("click", async () => {
-  if (!activeCompression) return;
-  await runAsyncTask("save_compressed_beside", {
-    tempPath: activeCompression.temp_output_path,
-    sourcePath: activeCompression.source_path,
-    suggestedName: activeCompression.suggested_name,
-  });
-});
-
-compressSaveAsBtn.addEventListener("click", async () => {
-  if (!activeCompression) return;
-  pickerOpen = true;
-  try {
-    const msg = await invoke("save_compressed_as", {
-      tempPath: activeCompression.temp_output_path,
-      sourcePath: activeCompression.source_path,
-      suggestedName: activeCompression.suggested_name,
-      ext: activeCompression.ext,
-    });
-    setStatus("done", msg);
-  } catch (err) {
-    setStatus("error", String(err));
-  } finally {
-    pickerOpen = false;
-  }
-});
-
-compressThumbWrap.addEventListener("dragstart", (event) => {
-  if (!activeCompression) return;
-  draggingOut = true;
-  const fileUrl = `file://${encodeURI(activeCompression.temp_output_path)}`;
-  event.dataTransfer.effectAllowed = "copyLink";
-  event.dataTransfer.setData("text/uri-list", fileUrl);
-  event.dataTransfer.setData("text/plain", activeCompression.temp_output_path);
-});
-
-compressThumbWrap.addEventListener("dragend", () => {
-  setTimeout(() => {
-    draggingOut = false;
-    invoke("hide_main_window").catch(() => {});
-  }, 150);
-});
 
 histCopyBtn.addEventListener("click", () => {
   const cur = historyItems[historySelectedIndex];
@@ -2300,14 +2067,20 @@ window.addEventListener("keydown", async (event) => {
 
 function focusSearchInput() {
   window.focus();
-  searchInput.blur();
-  searchInput.focus({ preventScroll: true });
-  requestAnimationFrame(() => {
-    window.focus();
+  if (document.activeElement !== searchInput) {
     searchInput.focus({ preventScroll: true });
+  }
+  requestAnimationFrame(() => {
+    if (document.activeElement !== searchInput) {
+      window.focus();
+      searchInput.focus({ preventScroll: true });
+    }
   });
-  setTimeout(() => searchInput.focus({ preventScroll: true }), 55);
-  setTimeout(() => searchInput.focus({ preventScroll: true }), 130);
+  setTimeout(() => {
+    if (document.activeElement !== searchInput) {
+      searchInput.focus({ preventScroll: true });
+    }
+  }, 60);
 }
 
 window.addEventListener("focus", () => {
@@ -2361,11 +2134,19 @@ if (window.__TAURI__?.event?.listen) {
     searchInput.value = "";
     // Focus immediately before async IPC so first keystroke has 0ms latency
     focusSearchInput();
-    syncSurfaceMode();
     activePrimarySelection = await invoke("take_pending_selection").catch(() => null);
     refreshCommands().then(() => {
       paletteView.scrollTop = 0;
     });
+  });
+
+  listen("primary-selection-ready", async () => {
+    const sel = await invoke("take_pending_selection").catch(() => null);
+    if (!sel) return;
+    activePrimarySelection = sel;
+    if (!paletteView.classList.contains("hidden") && !searchInput.value.trim()) {
+      refreshCommands();
+    }
   });
   listen("open-view", async (event) => {
     lastOpenedAt = Date.now();
@@ -2376,10 +2157,6 @@ if (window.__TAURI__?.event?.listen) {
       const sel = await invoke("take_pending_selection").catch(() => null);
       switchView("ai", { silent: true });
       settingsAiExt.openWithQuote(sel || "");
-    } else if (view === "compress-pdf") {
-      openCompressView("pdf");
-    } else if (view === "compress-png") {
-      openCompressView("png");
     } else if (view === "sticky-new") {
       openNewStickyNote();
     } else {
@@ -2405,34 +2182,24 @@ if (window.__TAURI__?.event?.listen) {
     if (draggingOut) return;
     const paths = event.payload?.paths || [];
     const first = (paths[0] || "").toLowerCase();
-    if (first.endsWith(".pdf") || first.endsWith(".png")) {
-      openCompressView(first.endsWith(".png") ? "png" : "pdf");
-      compressCard.classList.add("drag-over");
-    } else if (first.endsWith(".md") || first.endsWith(".markdown")) {
+    if (first.endsWith(".md") || first.endsWith(".markdown")) {
       switchView("drop");
       dropCard.classList.add("drag-over");
-    } else if (appEl.dataset.view === "compress") {
-      compressCard.classList.add("drag-over");
     } else if (appEl.dataset.view === "drop") {
       dropCard.classList.add("drag-over");
     }
   });
   listen("tauri://drag-leave", () => {
     dropCard.classList.remove("drag-over");
-    compressCard.classList.remove("drag-over");
   });
   listen("tauri://drag-drop", (event) => {
     dropCard.classList.remove("drag-over");
-    compressCard.classList.remove("drag-over");
     if (draggingOut) return;
     const paths = event.payload?.paths || [];
     if (paths.length > 0) {
       const p = paths[0];
       const lower = p.toLowerCase();
-      if (lower.endsWith(".pdf") || lower.endsWith(".png")) {
-        compressMode = lower.endsWith(".png") ? "png" : "pdf";
-        runCompressionPreview("compress_file_to_preview", { path: p });
-      } else if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+      if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
         switchView("drop");
         runAsyncTask("convert_markdown_file", { path: p });
       }

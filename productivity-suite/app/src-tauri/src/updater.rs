@@ -445,12 +445,18 @@ pub fn install_app_update_inner(app: &AppHandle, repo: &str) -> Result<String, S
 
 fn fetch_extension_registry(repo: &str) -> Result<Vec<ExtensionRegistryEntry>, String> {
     let repo = normalize_repo(repo)?;
-    let rel_url =
-        format!("https://github.com/{repo}/releases/latest/download/extensions-registry.json");
-    let text = fetch_text(&rel_url, 10).or_else(|_| {
-        let raw_url = format!("https://raw.githubusercontent.com/{repo}/main/extensions-registry.json");
-        fetch_text(&raw_url, 10)
-    })?;
+    let store_url =
+        format!("https://github.com/{repo}/releases/download/extensions-store/extensions-registry.json");
+    let text = fetch_text(&store_url, 10)
+        .or_else(|_| {
+            let rel_url =
+                format!("https://github.com/{repo}/releases/latest/download/extensions-registry.json");
+            fetch_text(&rel_url, 10)
+        })
+        .or_else(|_| {
+            let raw_url = format!("https://raw.githubusercontent.com/{repo}/main/extensions-registry.json");
+            fetch_text(&raw_url, 10)
+        })?;
     let val: Value =
         serde_json::from_str(&text).map_err(|e| format!("Invalid extensions-registry.json: {e}"))?;
     let list_val = val.get("extensions").cloned().unwrap_or(Value::Array(vec![]));
