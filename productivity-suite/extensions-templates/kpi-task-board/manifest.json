@@ -1,10 +1,10 @@
 {
   "id": "kpi-task-board",
   "title": "Personal KPI Task Board",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "keyword": "task",
   "mode": "webview",
-  "icon": "clipboard-check",
+  "icon": "icon.svg",
   "category": "Productivity",
   "author": "thuongbm",
   "description": "Single-user monthly KPI task board (CUR/NCR/OTD + iPMS Score A1-6) with Google Sheets Auto-Sync.",
