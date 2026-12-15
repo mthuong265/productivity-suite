@@ -267,6 +267,203 @@
         { id: 'retro_pro',    name: 'Retro Studio',      price: 320, min_lv: 10, col: '#e7dfd3' },
       ];
 
+      // ============================================================
+      // HỆ THỐNG TU TIÊN (LV 50+): 18 ĐẠI CẢNH GIỚI × 10 TẦNG = 180 CẤP
+      // ============================================================
+      const CULT_UNLOCK_LV = 50;
+      const CULT_REALMS_UI = [
+        { id: 'luyen_khi',   name: 'Luyện Khí',             short: 'Luyện Khí',   col: '#34d399', glow: '#10b981', icon: '🌿', base_qi: 100,  req_minor: { linh_thach: 2 }, req_major: { linh_thach: 5, linh_thao: 2, truc_co_dan: 1 }, rate_minor: 80, rate_major: 58 },
+        { id: 'truc_co',     name: 'Trúc Cơ',               short: 'Trúc Cơ',     col: '#38bdf8', glow: '#0284c7', icon: '💎', base_qi: 150,  req_minor: { linh_thach: 3, linh_thao: 1 }, req_major: { linh_thach: 8, truc_co_dan: 2, yeu_dan: 1 }, rate_minor: 76, rate_major: 54 },
+        { id: 'kim_dan',     name: 'Kim Đan',               short: 'Kim Đan',     col: '#fbbf24', glow: '#d97706', icon: '☀️', base_qi: 220,  req_minor: { linh_thach: 4, truc_co_dan: 1 }, req_major: { linh_thach: 10, truc_co_dan: 2, yeu_dan: 2 }, rate_minor: 72, rate_major: 50 },
+        { id: 'nguyen_anh',  name: 'Nguyên Anh',            short: 'Nguyên Anh',  col: '#c084fc', glow: '#9333ea', icon: '🔮', base_qi: 300,  req_minor: { linh_thao: 3, yeu_dan: 1 }, req_major: { truc_co_dan: 3, yeu_dan: 3, thien_loi_thach: 1 }, rate_minor: 68, rate_major: 46 },
+        { id: 'hoa_than',    name: 'Hóa Thần',              short: 'Hóa Thần',    col: '#fb7185', glow: '#e11d48', icon: '🔥', base_qi: 400,  req_minor: { yeu_dan: 2, linh_thao: 3 }, req_major: { yeu_dan: 4, thien_loi_thach: 2, linh_thach: 12 }, rate_minor: 64, rate_major: 42 },
+        { id: 'luyen_hu',    name: 'Luyện Hư',              short: 'Luyện Hư',    col: '#2dd4bf', glow: '#0d9488', icon: '🌀', base_qi: 520,  req_minor: { yeu_dan: 2, thien_loi_thach: 1 }, req_major: { yeu_dan: 4, thien_loi_thach: 3, phuong_hoang_vu: 1 }, rate_minor: 61, rate_major: 39 },
+        { id: 'hop_the',     name: 'Hợp Thể',               short: 'Hợp Thể',     col: '#fb923c', glow: '#ea580c', icon: '☯️', base_qi: 660,  req_minor: { thien_loi_thach: 2, truc_co_dan: 2 }, req_major: { thien_loi_thach: 4, phuong_hoang_vu: 2, yeu_dan: 4 }, rate_minor: 58, rate_major: 36 },
+        { id: 'dai_thua',    name: 'Đại Thừa',              short: 'Đại Thừa',    col: '#818cf8', glow: '#4f46e5', icon: '🌌', base_qi: 820,  req_minor: { thien_loi_thach: 2, phuong_hoang_vu: 1 }, req_major: { thien_loi_thach: 5, phuong_hoang_vu: 3, tien_ngoc: 1 }, rate_minor: 55, rate_major: 34 },
+        { id: 'do_kiep',     name: 'Độ Kiếp',               short: 'Độ Kiếp',     col: '#facc15', glow: '#ca8a04', icon: '⚡', base_qi: 1000, req_minor: { thien_loi_thach: 3, phuong_hoang_vu: 1 }, req_major: { thien_loi_thach: 6, phuong_hoang_vu: 3, tien_ngoc: 2 }, rate_minor: 52, rate_major: 30 },
+        { id: 'dia_tien',    name: 'Địa Tiên',              short: 'Địa Tiên',    col: '#4ade80', glow: '#16a34a', icon: '🪷', base_qi: 1220, req_minor: { phuong_hoang_vu: 2, tien_ngoc: 1 }, req_major: { phuong_hoang_vu: 4, tien_ngoc: 3, thien_loi_thach: 4 }, rate_minor: 50, rate_major: 29 },
+        { id: 'thien_tien',  name: 'Thiên Tiên',            short: 'Thiên Tiên',  col: '#e2e8f0', glow: '#94a3b8', icon: '☁️', base_qi: 1460, req_minor: { phuong_hoang_vu: 2, tien_ngoc: 2 }, req_major: { phuong_hoang_vu: 5, tien_ngoc: 4, hon_don_chau: 1 }, rate_minor: 48, rate_major: 28 },
+        { id: 'chan_tien',   name: 'Chân Tiên',             short: 'Chân Tiên',   col: '#22d3ee', glow: '#0891b2', icon: '✨', base_qi: 1740, req_minor: { tien_ngoc: 2, phuong_hoang_vu: 2 }, req_major: { tien_ngoc: 5, phuong_hoang_vu: 5, hon_don_chau: 2 }, rate_minor: 46, rate_major: 27 },
+        { id: 'huyen_tien',  name: 'Huyền Tiên',            short: 'Huyền Tiên',  col: '#a855f7', glow: '#7e22ce', icon: '🌙', base_qi: 2050, req_minor: { tien_ngoc: 3, hon_don_chau: 1 }, req_major: { tien_ngoc: 6, hon_don_chau: 3, phuong_hoang_vu: 4 }, rate_minor: 44, rate_major: 26 },
+        { id: 'kim_tien',    name: 'Kim Tiên',              short: 'Kim Tiên',    col: '#f59e0b', glow: '#b45309', icon: '👑', base_qi: 2400, req_minor: { tien_ngoc: 4, hon_don_chau: 1 }, req_major: { tien_ngoc: 7, hon_don_chau: 4, thien_loi_thach: 5 }, rate_minor: 42, rate_major: 25 },
+        { id: 'thai_at',     name: 'Thái Ất Kim Tiên',      short: 'Thái Ất',     col: '#f472b6', glow: '#db2777', icon: '🌸', base_qi: 2800, req_minor: { tien_ngoc: 4, hon_don_chau: 2 }, req_major: { tien_ngoc: 8, hon_don_chau: 5, phuong_hoang_vu: 5 }, rate_minor: 40, rate_major: 24 },
+        { id: 'dai_la',      name: 'Đại La Kim Tiên',       short: 'Đại La',      col: '#ec4899', glow: '#be185d', icon: '💫', base_qi: 3250, req_minor: { tien_ngoc: 5, hon_don_chau: 2 }, req_major: { tien_ngoc: 9, hon_don_chau: 6, thien_loi_thach: 6 }, rate_minor: 38, rate_major: 23 },
+        { id: 'chuan_thanh', name: 'Chuẩn Thánh',           short: 'Chuẩn Thánh', col: '#6366f1', glow: '#4338ca', icon: '🔱', base_qi: 3800, req_minor: { tien_ngoc: 6, hon_don_chau: 3 }, req_major: { tien_ngoc: 10, hon_don_chau: 8, phuong_hoang_vu: 6 }, rate_minor: 36, rate_major: 22 },
+        { id: 'thanh_nhan',  name: 'Hỗn Nguyên Thánh Nhân', short: 'Thánh Nhân',  col: '#fde047', glow: '#eab308', icon: '🌟', base_qi: 4500, req_minor: { tien_ngoc: 8, hon_don_chau: 4 }, req_major: { tien_ngoc: 12, hon_don_chau: 10, thien_loi_thach: 8 }, rate_minor: 34, rate_major: 20 },
+      ];
+      const CULT_ITEMS_UI = [
+        { id: 'linh_thach',      name: 'Linh Thạch',        icon: '💎', price: 18,  tier: 0, kind: 'mat' },
+        { id: 'linh_thao',       name: 'Cửu Diệp Thảo',     icon: '🌿', price: 26,  tier: 0, kind: 'mat' },
+        { id: 'truc_co_dan',     name: 'Trúc Cơ Đan',       icon: '💊', price: 55,  tier: 0, kind: 'mat' },
+        { id: 'yeu_dan',         name: 'Yêu Đan Ngàn Năm',  icon: '🔴', price: 85,  tier: 1, kind: 'mat' },
+        { id: 'thien_loi_thach', name: 'Thiên Lôi Thạch',   icon: '⚡', price: 120, tier: 3, kind: 'mat' },
+        { id: 'phuong_hoang_vu', name: 'Phượng Hoàng Vũ',   icon: '🪶', price: 170, tier: 5, kind: 'mat' },
+        { id: 'tien_ngoc',       name: 'Tiên Ngọc',         icon: '✨', price: 240, tier: 7, kind: 'mat' },
+        { id: 'hon_don_chau',    name: 'Hỗn Độn Châu',      icon: '🔮', price: 340, tier: 10, kind: 'mat' },
+        { id: 'ho_tam_phu',      name: 'Hộ Tâm Phù',        icon: '🧿', price: 65,  tier: 0, kind: 'boost' },
+        { id: 'van_khi_dan',     name: 'Vận Khí Đan',       icon: '🍀', price: 95,  tier: 0, kind: 'boost' },
+      ];
+      const CULT_ITEM_BY_ID = Object.fromEntries(CULT_ITEMS_UI.map(i => [i.id, i]));
+
+      function getCultStageInfoUI(stage) {
+        const st = Math.max(0, Math.floor(stage || 0));
+        const maxSt = CULT_REALMS_UI.length * 10;
+        if (st >= maxSt) {
+          return {
+            stage: st, realm_idx: CULT_REALMS_UI.length - 1, realm_name: 'Chí Tôn Vô Thượng', realm_short: 'Chí Tôn',
+            sub_layer: st - maxSt + 1, phase: 'Vô Thượng', full_title: `Chí Tôn Vô Thượng · Trọng ${st - maxSt + 1}`,
+            col: '#fde047', glow: '#f59e0b', icon: '👑', is_major: true,
+            qi_max: 5200 + (st - maxSt) * 600, req_items: { tien_ngoc: 10, hon_don_chau: 8, thien_loi_thach: 6 }, base_rate: 18,
+          };
+        }
+        const rIdx = Math.floor(st / 10);
+        const sub = (st % 10) + 1;
+        const r = CULT_REALMS_UI[rIdx];
+        const phase = sub <= 3 ? 'Sơ Kỳ' : (sub <= 6 ? 'Trung Kỳ' : (sub <= 9 ? 'Hậu Kỳ' : 'Đỉnh Phong'));
+        const is_major = sub === 10;
+        const qi_max = Math.round(r.base_qi * (1 + (sub - 1) * 0.22) * (is_major ? 1.35 : 1));
+        const req_items = { ...(is_major ? r.req_major : r.req_minor) };
+        if (!is_major && sub >= 7) {
+          Object.keys(req_items).forEach(k => { req_items[k] += 1; });
+        }
+        const base_rate = is_major ? r.rate_major : Math.max(28, r.rate_minor - (sub - 1) * 2);
+        return {
+          stage: st, realm_idx: rIdx, realm_name: r.name, realm_short: r.short, sub_layer: sub, phase,
+          full_title: is_major ? `${r.name} · Đỉnh Phong` : `${r.name} · Tầng ${sub} (${phase})`,
+          col: r.col, glow: r.glow, icon: r.icon, is_major, qi_max, req_items, base_rate,
+        };
+      }
+
+      function ensureClientCultivation(p) {
+        if (!p.cultivation) {
+          const bag = {};
+          CULT_ITEMS_UI.forEach(it => { bag[it.id] = 0; });
+          p.cultivation = {
+            unlocked: p.level >= CULT_UNLOCK_LV, unlock_lv: CULT_UNLOCK_LV, stage: Math.max(0, p.level - CULT_UNLOCK_LV),
+            total_stages: CULT_REALMS_UI.length * 10, qi: 0, qi_max: 100, pity: 0, fails: 0, successes: 0,
+            use_talisman: false, use_luck_pill: false, bag, info: getCultStageInfoUI(0),
+            effective_rate: 80, has_mats: false, can_break: false, last_event: null,
+          };
+        }
+        const c = p.cultivation;
+        if (!c.bag) { c.bag = {}; CULT_ITEMS_UI.forEach(it => { c.bag[it.id] = 0; }); }
+        if (!c.unlocked && p.level >= CULT_UNLOCK_LV) {
+          c.unlocked = true;
+          c.bag.linh_thach = (c.bag.linh_thach || 0) + 4;
+          c.bag.linh_thao = (c.bag.linh_thao || 0) + 2;
+          c.bag.ho_tam_phu = (c.bag.ho_tam_phu || 0) + 1;
+        }
+        const info = getCultStageInfoUI(c.stage || 0);
+        c.info = info;
+        c.qi_max = info.qi_max;
+        const useTal = Boolean(c.use_talisman) && (c.bag.ho_tam_phu || 0) > 0;
+        const useLuck = Boolean(c.use_luck_pill) && (c.bag.van_khi_dan || 0) > 0;
+        c.use_talisman = useTal;
+        c.use_luck_pill = useLuck;
+        c.effective_rate = Math.min(95, info.base_rate + (c.pity || 0) + (useTal ? 15 : 0) + (useLuck ? 20 : 0));
+        c.has_mats = Object.entries(info.req_items).every(([k, v]) => (c.bag[k] || 0) >= v);
+        c.can_break = Boolean(c.unlocked) && (c.qi || 0) >= info.qi_max && c.has_mats;
+        if (c.unlocked) {
+          p.level = CULT_UNLOCK_LV + (c.stage || 0);
+          p.level_title = info.is_major ? `${info.realm_short} Đỉnh` : `${info.realm_short} T${info.sub_layer}`;
+        }
+        return c;
+      }
+
+      // Live Xianxia FX timers, toggleable effects, passive idle Qi & random screen drops
+      const CULT_FX_KEY = 'pocket_pet_cult_fx_v1';
+      function loadCultFxPrefs() {
+        try {
+          const raw = JSON.parse(localStorage.getItem(CULT_FX_KEY) || '{}');
+          return {
+            bagua: raw.bagua !== false,
+            lotus: raw.lotus !== false,
+            particles: raw.particles !== false,
+          };
+        } catch (e) {
+          return { bagua: true, lotus: true, particles: true };
+        }
+      }
+      let cultFx = loadCultFxPrefs();
+      function toggleCultFx(key) {
+        cultFx[key] = !cultFx[key];
+        try { localStorage.setItem(CULT_FX_KEY, JSON.stringify(cultFx)); } catch (e) {}
+        sfx('click');
+        const names = { bagua: 'Vòng Bát Quái', lotus: 'Đài Sen Thiền', particles: 'Hạt Linh Khí & Tiên Quang' };
+        showSpeech(`${cultFx[key] ? '✨ Đã BẬT' : '🌑 Đã TẮT'} hiệu ứng ${names[key] || key}!`, 2200);
+        lastLcdDraw = 0;
+      }
+
+      let meditateFxUntil = 0;
+      let forageFxUntil = 0;
+      let charredUntil = 0;
+      let ascendUntil = 0;
+      let tribulationFx = null; // { startAt, outcome: 'ok'|'fail', isMajor, msg, resolved }
+      let lastCultEventTs = 0;
+      let cultBagPage = 0;
+      let cultRealmPage = 0;
+      let lastPassiveQiAt = 0;
+      let nextCultDropAt = 0;
+      let screenCultDrops = []; // [{ id, itemId, icon, name, x, y, col, bornAt, expiresAt }]
+      let floatingQiTexts = []; // [{ text, x, y, col, bornAt, dur }]
+
+      function spawnFloatingQi(text, x, y, col = '#fde047') {
+        floatingQiTexts.push({ text, x, y, col, bornAt: performance.now(), dur: 1500 });
+        if (floatingQiTexts.length > 8) floatingQiTexts.shift();
+      }
+
+      function pickCultDropItem(c) {
+        const reqKeys = Object.keys(c.info.req_items || {});
+        const eligible = CULT_ITEMS_UI.filter(i => i.kind === 'mat' && i.tier <= c.info.realm_idx + 1).map(i => i.id);
+        if (Math.random() < 0.14) return Math.random() < 0.62 ? 'ho_tam_phu' : 'van_khi_dan';
+        const pool = [...reqKeys, ...reqKeys, ...reqKeys, ...eligible];
+        return pool[Math.floor(Math.random() * pool.length)] || 'linh_thach';
+      }
+
+      function spawnScreenCultDrop(now) {
+        const c = ensureClientCultivation(S.pet);
+        if (!c.unlocked || screenCultDrops.length >= 2) return;
+        const itemId = pickCultDropItem(c);
+        const it = CULT_ITEM_BY_ID[itemId] || CULT_ITEMS_UI[0];
+        const leftSide = Math.random() < 0.5;
+        const x = leftSide ? (74 + Math.random() * 125) : (435 + Math.random() * 125);
+        const y = 248 + Math.random() * 70;
+        screenCultDrops.push({
+          id: 'cdrop_' + Math.floor(now) + '_' + Math.floor(Math.random() * 999),
+          itemId: it.id,
+          icon: it.icon,
+          name: it.name,
+          x: Math.round(x),
+          y: Math.round(y),
+          col: it.kind === 'boost' ? '#facc15' : (c.info ? c.info.col : '#38bdf8'),
+          bornAt: now,
+          expiresAt: now + 38000,
+        });
+      }
+
+      function triggerCultEventFx(ev) {
+        if (!ev || !ev.ts || ev.ts === lastCultEventTs) return;
+        lastCultEventTs = ev.ts;
+        const now = performance.now();
+        if (ev.kind === 'meditate') {
+          meditateFxUntil = now + 2600;
+          sfx(ev.crit ? 'win' : 'jump');
+        } else if (ev.kind === 'forage') {
+          forageFxUntil = now + 2200;
+          sfx('gift');
+        } else if (ev.kind === 'break_ok') {
+          tribulationFx = { startAt: now, outcome: 'ok', isMajor: Boolean(ev.is_major), title: ev.new_title || '', chance: ev.chance || 50 };
+          ascendUntil = now + 7200;
+          sfx('win');
+          impulseCharms(0.45);
+        } else if (ev.kind === 'break_fail') {
+          tribulationFx = { startAt: now, outcome: 'fail', isMajor: Boolean(ev.is_major), lostQi: ev.lost_qi || 0, pity: ev.pity_now || 0, chance: ev.chance || 50 };
+          charredUntil = now + 11500;
+          sfx('fail');
+          impulseCharms(0.55);
+        }
+      }
+
       const ALL_ACCESSORIES = [
         { id: 'bow', name: 'Nơ hồng' },
         { id: 'crown', name: 'Vương miện' },
@@ -913,6 +1110,20 @@
           p.xp += gxp; p.coins += pts;
           if (p['best_' + gname] !== undefined && pts > p['best_' + gname]) p['best_' + gname] = pts;
           notice = `+${pts} Xu · +${gxp} XP` + progQ('play');
+          const cPlay = ensureClientCultivation(p);
+          if (cPlay.unlocked && pts > 0) {
+            const dCnt = pts >= 25 ? 2 : 1;
+            const drops = {};
+            for (let di = 0; di < dCnt; di++) {
+              const pk = pickCultDropItem(cPlay);
+              drops[pk] = (drops[pk] || 0) + 1;
+            }
+            Object.entries(drops).forEach(([k, v]) => { cPlay.bag[k] = (cPlay.bag[k] || 0) + v; });
+            const qBonus = Math.max(8, Math.round(cPlay.qi_max * 0.05));
+            cPlay.qi = Math.min(cPlay.qi_max, (cPlay.qi || 0) + qBonus);
+            const dStr = Object.entries(drops).map(([k, v]) => `${v}×${CULT_ITEM_BY_ID[k].icon}${CULT_ITEM_BY_ID[k].name}`).join(', ');
+            notice += ` · +${qBonus} Linh Khí · Nhặt ${dStr}!`;
+          }
         } else if (cmd === 'gift') {
           const bonus = [10, 15, 20, 25][Math.floor(Math.random() * 4)];
           p.coins += bonus; p.mood = clamp(p.mood + 10);
@@ -998,7 +1209,122 @@
           notice = `${p.name} từ ${d} về nhà (+10 Xu)!`;
         }
 
+        if (cmd === 'cultivate_passive') {
+          const c = ensureClientCultivation(p);
+          if (c.unlocked && !p.sleeping && !p.traveling && c.qi < c.qi_max) {
+            const gain = Math.max(6, Math.round(c.qi_max * (0.055 + Math.random() * 0.03)));
+            const prevQi = c.qi;
+            c.qi = Math.min(c.qi_max, prevQi + gain);
+            if (prevQi < c.qi_max && c.qi >= c.qi_max) {
+              notice = `✨ Tu Vi viên mãn (${c.qi_max}/${c.qi_max})! Bấm ⚡ Đột Phá trên màn hình ngay nè!`;
+            }
+          }
+        } else if (cmd === 'cultivate_pickup') {
+          const c = ensureClientCultivation(p);
+          if (c.unlocked) {
+            const it = CULT_ITEM_BY_ID[arg] || CULT_ITEMS_UI[0];
+            c.bag[it.id] = (c.bag[it.id] || 0) + 1;
+            const qb = Math.max(5, Math.round(c.qi_max * 0.03));
+            c.qi = Math.min(c.qi_max, (c.qi || 0) + qb);
+            notice = `✨ Nhặt được ${it.icon} ${it.name} (+${qb} Linh Khí)!`;
+          }
+        } else if (cmd === 'cultivate_unlock_demo') {
+          if (p.xp < 1225) p.xp = 1225;
+          p.level = Math.max(p.level, CULT_UNLOCK_LV);
+          const c = ensureClientCultivation(p);
+          c.unlocked = true;
+          notice = '☯️ Linh Căn thức tỉnh! Mochi chính thức bước vào Luyện Khí Tầng 1!';
+        } else if (cmd === 'cultivate_meditate') {
+          const c = ensureClientCultivation(p);
+          if (!c.unlocked) notice = `Cần đạt LV ${CULT_UNLOCK_LV} mới khai mở Tu Tiên nha!`;
+          else if (p.energy < 6) notice = 'Hết Pin linh lực rồi! Cho Mochi ăn hoặc ngủ chút nha~';
+          else {
+            p.sleeping = false; p.energy = Math.max(0, p.energy - 6); p.mood = Math.min(100, p.mood + 4);
+            const crit = Math.random() < 0.2;
+            const gain = Math.max(24, Math.round(c.qi_max * (0.20 + Math.random() * 0.10) * (crit ? 1.65 : 1)));
+            c.qi = Math.min(c.qi_max, (c.qi || 0) + gain);
+            let dropTxt = '';
+            if (Math.random() < 0.34) {
+              const did = Math.random() < 0.65 ? 'linh_thach' : 'linh_thao';
+              c.bag[did] = (c.bag[did] || 0) + 1;
+              dropTxt = ` + 1 ${CULT_ITEM_BY_ID[did].icon}${CULT_ITEM_BY_ID[did].name}`;
+            }
+            c.last_event = { kind: 'meditate', crit, qi_gain: gain, ts: Date.now() / 1000 };
+            triggerCultEventFx(c.last_event);
+            notice = crit ? `✨ Đốn Ngộ! +${gain} Linh Khí${dropTxt}` : `🧘 Đả tọa tụ linh: +${gain} Linh Khí${dropTxt}`;
+          }
+        } else if (cmd === 'cultivate_forage') {
+          const c = ensureClientCultivation(p);
+          if (!c.unlocked) notice = `Cần đạt LV ${CULT_UNLOCK_LV} để vào Bí Cảnh tầm bảo!`;
+          else if (p.energy < 10) notice = 'Thiếu Pin rồi! Nghỉ xíu rồi vào Bí Cảnh nha!';
+          else if (p.coins < 15) notice = 'Cần 15 Xu lộ phí vào Bí Cảnh!';
+          else {
+            p.sleeping = false; p.energy = Math.max(0, p.energy - 10); p.coins -= 15;
+            const reqKeys = Object.keys(c.info.req_items);
+            const eligible = CULT_ITEMS_UI.filter(i => i.kind === 'mat' && i.tier <= c.info.realm_idx + 1).map(i => i.id);
+            const pool = [...reqKeys, ...reqKeys, ...reqKeys, ...eligible];
+            const drops = {};
+            const nRolls = Math.random() < 0.35 ? 3 : 2;
+            for (let i = 0; i < nRolls; i++) {
+              const pk = pool[Math.floor(Math.random() * pool.length)];
+              drops[pk] = (drops[pk] || 0) + 1;
+            }
+            if (Math.random() < 0.25) {
+              const bp = Math.random() < 0.62 ? 'ho_tam_phu' : 'van_khi_dan';
+              drops[bp] = (drops[bp] || 0) + 1;
+            }
+            Object.entries(drops).forEach(([k, v]) => { c.bag[k] = (c.bag[k] || 0) + v; });
+            c.last_event = { kind: 'forage', drops, ts: Date.now() / 1000 };
+            triggerCultEventFx(c.last_event);
+            notice = '🗺️ Bí Cảnh thu hoạch: ' + Object.entries(drops).map(([k, v]) => `${v}×${CULT_ITEM_BY_ID[k].icon}${CULT_ITEM_BY_ID[k].name}`).join(', ');
+          }
+        } else if (cmd === 'cultivate_toggle') {
+          const c = ensureClientCultivation(p);
+          if (arg === 'talisman') { c.use_talisman = !c.use_talisman; notice = c.use_talisman ? '🧿 Bật Hộ Tâm Phù (+15% & giảm tụt Tu Vi)' : 'Tắt Hộ Tâm Phù'; }
+          else if (arg === 'luck_pill') { c.use_luck_pill = !c.use_luck_pill; notice = c.use_luck_pill ? '🍀 Bật Vận Khí Đan (+20% tỷ lệ)' : 'Tắt Vận Khí Đan'; }
+        } else if (cmd === 'cultivate_buy') {
+          const c = ensureClientCultivation(p);
+          const it = CULT_ITEM_BY_ID[arg];
+          if (!it) notice = 'Không thấy linh vật này!';
+          else if (p.coins < it.price) notice = `Cần ${it.price} Xu để mua ${it.icon} ${it.name}!`;
+          else { p.coins -= it.price; c.bag[it.id] = (c.bag[it.id] || 0) + 1; notice = `🏺 Mua 1 ${it.icon} ${it.name} (-${it.price} Xu)!`; }
+        } else if (cmd === 'cultivate_break') {
+          const c = ensureClientCultivation(p);
+          if (!c.unlocked) notice = `Cần đạt LV ${CULT_UNLOCK_LV} mới Độ Kiếp được!`;
+          else if (c.qi < c.qi_max) notice = `Tu Vi chưa đầy (${c.qi}/${c.qi_max})! Hãy Đả Tọa thêm!`;
+          else if (!c.has_mats) notice = 'Thiếu linh vật đột phá! Vào Bí Cảnh hoặc Tiên Bảo Các gom thêm nha!';
+          else {
+            const useTal = c.use_talisman && (c.bag.ho_tam_phu || 0) > 0;
+            const useLuck = c.use_luck_pill && (c.bag.van_khi_dan || 0) > 0;
+            Object.entries(c.info.req_items).forEach(([k, v]) => { c.bag[k] = Math.max(0, (c.bag[k] || 0) - v); });
+            if (useTal) c.bag.ho_tam_phu = Math.max(0, c.bag.ho_tam_phu - 1);
+            if (useLuck) c.bag.van_khi_dan = Math.max(0, c.bag.van_khi_dan - 1);
+            const chance = c.effective_rate;
+            const roll = Math.floor(Math.random() * 100) + 1;
+            const wasMajor = c.info.is_major;
+            if (roll <= chance) {
+              c.stage = (c.stage || 0) + 1; c.qi = 0; c.pity = 0; c.successes = (c.successes || 0) + 1;
+              const ni = getCultStageInfoUI(c.stage);
+              const rw = wasMajor ? 80 : 30;
+              p.coins += rw; p.mood = Math.min(100, p.mood + 25);
+              c.last_event = { kind: 'break_ok', is_major: wasMajor, chance, roll, new_title: ni.full_title, ts: Date.now() / 1000 };
+              triggerCultEventFx(c.last_event);
+              notice = wasMajor ? `⚡ PHI THĂNG! Bước vào ${ni.icon} ${ni.full_title} (+${rw} Xu)!` : `✨ Đột phá lên ${ni.icon} ${ni.full_title} (+${rw} Xu)!`;
+            } else {
+              const lossRatio = useTal ? 0.14 : (wasMajor ? 0.34 : 0.25);
+              const lostQi = Math.max(15, Math.round(c.qi_max * lossRatio));
+              c.qi = Math.max(0, c.qi - lostQi);
+              c.pity = Math.min(40, (c.pity || 0) + 8);
+              c.fails = (c.fails || 0) + 1;
+              p.mood = Math.max(0, p.mood - 8);
+              c.last_event = { kind: 'break_fail', is_major: wasMajor, chance, roll, lost_qi: lostQi, pity_now: c.pity, ts: Date.now() / 1000 };
+              triggerCultEventFx(c.last_event);
+              notice = `⚡ BÙM! Sét đánh cháy lông Mochi! (-${lostQi} Tu Vi, +8% Đạo Tâm)`;
+            }
+          }
+        }
         p.level = 1 + Math.floor(p.xp / 25);
+        ensureClientCultivation(p);
         p.level_title = p.level >= 30 ? 'Thần Thú Bất Bại' : (p.level >= 25 ? 'Huyền Thoại Sống' : (p.level >= 20 ? 'Trùm Cuối Deadline' : (p.level >= 15 ? 'Bậc Thầy KPI' : (p.level >= 10 ? 'Chiến Thần Task' : (p.level >= 5 ? 'Chạy Deadline' : 'Tân Binh')))));
         if (p.xp >= 60 && (p.form === 'egg' || p.form === 'kitten')) {
           p.form = 'royal'; p.form_name = 'Mochi Hoàng Gia';
@@ -1028,6 +1354,7 @@
               }
               syncFocusFromState(S.pet);
               if (S.task_board) syncTaskBoardRoasts(S.task_board);
+              if (S.pet && S.pet.cultivation && S.pet.cultivation.last_event) triggerCultEventFx(S.pet.cultivation.last_event);
               if (S.notice) showSpeech(S.notice);
               updateHud();
               return;
@@ -2852,11 +3179,720 @@
             { title: '⏰ Nhiệm vụ giờ', right: screen === 'hourly' ? '●' : (hq.water.done ? '✓' : '💧'), badgeCol: '#38bdf8', action: () => { sfx('click'); screen = 'hourly'; } },
             { title: '💧 Đã uống nước!', right: hq.water.done ? '✓' : '+10 Xu', badgeCol: '#0ea5e9', action: () => { sfx('win'); spawnParticles(petX, 256, 'bubble', 10); runBackend('water'); } },
             { title: '⭐ Nhiệm vụ ngày', right: screen === 'quests' ? '●' : '', badgeCol: '#eab308', action: () => { sfx('click'); screen = 'quests'; } },
-            { title: '📊 Chỉ số & Album', right: screen === 'stats' ? '●' : '', badgeCol: '#a855f7', action: () => { sfx('click'); screen = screen === 'stats' ? 'dex' : 'stats'; } },
+            { title: (S.pet.cultivation && S.pet.cultivation.unlocked) ? '🏺 Túi Linh Vật & Hiệu Ứng' : `☯️ Tu Tiên (LV ${S.pet.level}/${CULT_UNLOCK_LV})`, right: (S.pet.cultivation && S.pet.cultivation.unlocked) ? '●' : '⚡', badgeCol: '#a855f7', action: () => { sfx('click'); screen = (S.pet.cultivation && S.pet.cultivation.unlocked) ? 'cult_bag' : 'cultivate'; } },
           ], info);
           drawInScreenSpeech(now);
           return;
         }
+        // --- NINTENDO GBA/TAMAGOTCHI PURE PIXEL-ART TU TIÊN UI, SPRITES & FX ---
+        function drawNinBox(x, y, w, h, fill = '#fdf8ec', border = '#2b221a', hi = '#fffdf7', shadow = 'rgba(28,22,17,0.28)') {
+          x = Math.round(x); y = Math.round(y); w = Math.round(w); h = Math.round(h);
+          // Stepped pixel drop-shadow
+          px(x + 2, y + h, w - 4, 3, shadow);
+          px(x + w, y + 4, 2, h - 6, shadow);
+          // Stepped pixel chamfered fill (2px corner cut)
+          px(x + 2, y, w - 4, h, fill);
+          px(x, y + 2, w, h - 4, fill);
+          // Top & left crisp pixel inner highlight
+          if (hi) {
+            px(x + 4, y + 2, w - 8, 2, hi);
+            px(x + 2, y + 4, 2, h - 8, hi);
+          }
+          // Stepped 2px pixel ink border
+          px(x + 2, y, w - 4, 2, border);
+          px(x + 2, y + h - 2, w - 4, 2, border);
+          px(x, y + 2, 2, h - 4, border);
+          px(x + w - 2, y + 2, 2, h - 4, border);
+          px(x + 2, y + 2, 2, 2, border);
+          px(x + w - 4, y + 2, 2, 2, border);
+          px(x + 2, y + h - 4, 2, 2, border);
+          px(x + w - 4, y + h - 4, 2, 2, border);
+        }
+
+        function drawNinBtn(x, y, w, h, fill, border = '#2b221a', hi = 'rgba(255,255,255,0.45)', lip = 'rgba(0,0,0,0.22)', hovered = false) {
+          x = Math.round(x); y = Math.round(y) + (hovered ? -2 : 0); w = Math.round(w); h = Math.round(h);
+          px(x + 2, y + h, w - 4, hovered ? 4 : 2, 'rgba(22,18,14,0.32)');
+          px(x + 2, y, w - 4, h, fill);
+          px(x, y + 2, w, h - 4, fill);
+          // Pixel bottom bevel & top specular bar
+          px(x + 2, y + h - 6, w - 4, 4, lip);
+          px(x + 4, y + 2, w - 8, 3, hi);
+          // Stepped 2px ink border
+          px(x + 2, y, w - 4, 2, border);
+          px(x + 2, y + h - 2, w - 4, 2, border);
+          px(x, y + 2, 2, h - 4, border);
+          px(x + w - 2, y + 2, 2, h - 4, border);
+          px(x + 2, y + 2, 2, 2, border);
+          px(x + w - 4, y + 2, 2, 2, border);
+          px(x + 2, y + h - 4, 2, 2, border);
+          px(x + w - 4, y + h - 4, 2, 2, border);
+        }
+
+        function drawNinSwitch(x, y, on) {
+          x = Math.round(x); y = Math.round(y);
+          const w = 36, h = 18;
+          px(x + 2, y, w - 4, h, on ? '#16a34a' : '#bfb5a2');
+          px(x, y + 2, w, h - 4, on ? '#16a34a' : '#bfb5a2');
+          px(x + 2, y, w - 4, 2, '#2b221a');
+          px(x + 2, y + h - 2, w - 4, 2, '#2b221a');
+          px(x, y + 2, 2, h - 4, '#2b221a');
+          px(x + w - 2, y + 2, 2, h - 4, '#2b221a');
+          const kx = on ? (x + w - 16) : (x + 2);
+          px(kx, y + 2, 14, 14, '#2b221a');
+          px(kx + 2, y + 4, 10, 10, '#fffdf7');
+          px(kx + 2, y + 4, 10, 3, '#ffffff');
+          px(kx + 2, y + 11, 10, 3, '#e7dcc6');
+        }
+
+        function drawNinGauge(x, y, w, h, pct, fillCol, hiCol = 'rgba(255,255,255,0.48)') {
+          x = Math.round(x); y = Math.round(y); w = Math.round(w); h = Math.round(h);
+          px(x, y, w, h, '#2b221a');
+          px(x + 2, y + 2, w - 4, h - 4, '#473c32');
+          const innerW = w - 4;
+          const segW = 8, gap = 2, step = segW + gap;
+          const totalSegs = Math.max(4, Math.floor((innerW + gap) / step));
+          const filled = Math.round(Math.max(0, Math.min(1, pct)) * totalSegs);
+          const actualSegW = Math.max(4, Math.floor((innerW - gap * (totalSegs - 1)) / totalSegs));
+          for (let i = 0; i < totalSegs; i++) {
+            const sx = x + 2 + i * (actualSegW + gap);
+            if (i < filled) {
+              px(sx, y + 2, actualSegW, h - 4, fillCol);
+              px(sx, y + 2, actualSegW, Math.max(2, Math.floor((h - 4) * 0.35)), hiCol);
+            } else {
+              px(sx, y + 2, actualSegW, h - 4, 'rgba(255,255,255,0.08)');
+            }
+          }
+        }
+
+        function drawNinStar(cx, cy, r, col = '#fde047') {
+          const s = Math.max(2, Math.round(r * 0.45));
+          cx = Math.round(cx); cy = Math.round(cy);
+          px(cx - s, cy - s * 2, s * 2, s * 4, col);
+          px(cx - s * 2, cy - s, s * 4, s * 2, col);
+          px(cx - Math.floor(s / 2), cy - Math.floor(s / 2), s, s, '#ffffff');
+        }
+
+        // Authentic 9x9 Pixel-Art Sprite Matrix Renderer (Zero smooth vectors!)
+        const CULT_SPRITES = {
+          linh_thach: {
+            pal: { K: '#2b221a', C: '#22d3ee', H: '#cffafe', D: '#0891b2' },
+            map: [
+              '....K....',
+              '...KHK...',
+              '..KHHCK..',
+              '.KHCCCDK.',
+              '.KCCCDDK.',
+              '..KCDDK..',
+              '..KCDDK..',
+              '...KDK...',
+              '....K....',
+            ]
+          },
+          linh_thao: {
+            pal: { K: '#2b221a', G: '#22c55e', H: '#86efac', D: '#15803d', Y: '#fde047' },
+            map: [
+              '...KYK...',
+              '...KYK...',
+              '.KK.K.KK.',
+              'KHGK.KGHK',
+              'KGGKKKGGK',
+              '.KKKDK.K.',
+              '...KDK...',
+              '...KDK...',
+              '...KKK...',
+            ]
+          },
+          truc_co_dan: {
+            pal: { K: '#2b221a', B: '#f59e0b', H: '#fef08a', D: '#b45309' },
+            map: [
+              '..KKKKK..',
+              '.KHHBBBK.',
+              'KHHBBBBBK',
+              'KHBBBBBDK',
+              'KBBBBBDDK',
+              'KBBBBDDDK',
+              '.KDDDDDK.',
+              '..KKKKK..',
+              '.........',
+            ]
+          },
+          yeu_dan: {
+            pal: { K: '#2b221a', R: '#ef4444', H: '#fecaca', D: '#991b1b', Y: '#fde047' },
+            map: [
+              '..KKKKK..',
+              '.KHRRRRK.',
+              'KHRRYRRRK',
+              'KRRYYYRDK',
+              'KRRRYRDDK',
+              'KRRRRDDDK',
+              '.KDDDDDK.',
+              '..KKKKK..',
+              '.........',
+            ]
+          },
+          thien_loi_thach: {
+            pal: { K: '#2b221a', Y: '#facc15', H: '#ffffff', D: '#ca8a04' },
+            map: [
+              '....KKK..',
+              '...KHYK..',
+              '..KHYK...',
+              '.KHYYKKK.',
+              '.KYYYYYK.',
+              '...KKDYK.',
+              '..KDYK...',
+              '.KDYK....',
+              '.KKK.....',
+            ]
+          },
+          phuong_hoang_vu: {
+            pal: { K: '#2b221a', O: '#f97316', Y: '#fde047', R: '#dc2626' },
+            map: [
+              '.....KKK.',
+              '....KOYK.',
+              '...KOYOK.',
+              '..KROOK..',
+              '..KROK...',
+              '.KROK....',
+              '.KDK.....',
+              'KDK......',
+              'KK.......',
+            ]
+          },
+          tien_ngoc: {
+            pal: { K: '#2b221a', G: '#10b981', H: '#a7f3d0', D: '#047857' },
+            map: [
+              '..KKKKK..',
+              '.KHGGGGK.',
+              'KHGKKKGGK',
+              'KGGK.KGDK',
+              'KGGK.KGDK',
+              'KGGKKKDDK',
+              '.KGDDDDK.',
+              '..KKKKK..',
+              '.........',
+            ]
+          },
+          hon_don_chau: {
+            pal: { K: '#2b221a', P: '#8b5cf6', H: '#ddd6fe', Y: '#fde047', D: '#5b21b6' },
+            map: [
+              '..KKKKK..',
+              '.KHPPPPK.',
+              'KHPPPYYYK',
+              'KPPYYPPDK',
+              'KYYPPPDDK',
+              'KPPPDDDDK',
+              '.KDDDDDK.',
+              '..KKKKK..',
+              '.........',
+            ]
+          },
+          ho_tam_phu: {
+            pal: { K: '#2b221a', Y: '#fde047', H: '#fef9c3', R: '#dc2626' },
+            map: [
+              '.KKKKKKK.',
+              '.KHHHHHK.',
+              '.KYRRRYK.',
+              '.KYYRYYK.',
+              '.KYRRRYK.',
+              '.KYYRYYK.',
+              '.KYYYYYK.',
+              '.KYYYYYK.',
+              '.KKKKKKK.',
+            ]
+          },
+          van_khi_dan: {
+            pal: { K: '#2b221a', G: '#22c55e', H: '#bbf7d0', Y: '#fde047' },
+            map: [
+              '.KK...KK.',
+              'KHGK.KHGK',
+              'KGGKKKGGK',
+              '.KKYYYKK.',
+              'KGGYYYGGK',
+              'KGGKKKGGK',
+              '.KK.K.KK.',
+              '....K....',
+              '.........',
+            ]
+          },
+          bag: {
+            pal: { K: '#2b221a', B: '#d97706', H: '#fbbf24', Y: '#fde047', D: '#92400e' },
+            map: [
+              '..KKKKK..',
+              '...KHK...',
+              '..KYYYK..',
+              '.KHHBBBK.',
+              'KHBBBBBDK',
+              'KBBBBBDDK',
+              'KBBBBDDDK',
+              '.KDDDDDK.',
+              '..KKKKK..',
+            ]
+          },
+          bolt: {
+            pal: { K: '#2b221a', Y: '#facc15', H: '#ffffff', D: '#ca8a04' },
+            map: [
+              '....KKK..',
+              '...KHYK..',
+              '..KHYK...',
+              '.KHYYKKK.',
+              '.KYYYYYK.',
+              '...KKDYK.',
+              '..KDYK...',
+              '.KDYK....',
+              '.KKK.....',
+            ]
+          },
+          scroll: {
+            pal: { K: '#2b221a', P: '#fde68a', W: '#fffdf7', B: '#b45309' },
+            map: [
+              'KKKKKKKKK',
+              'KBPWWWPBK',
+              'KBPPPPPBT',
+              'KBPWWWPBK',
+              'KBPPPPPBK',
+              'KBPWWWPBK',
+              'KBPPPPPBK',
+              'KKKKKKKKK',
+              '.........',
+            ]
+          },
+          bagua: {
+            pal: { K: '#2b221a', W: '#fef3c7', D: '#1f2937' },
+            map: [
+              '..KKKKK..',
+              '.KWWDDDK.',
+              'KWWDDDDDK',
+              'KWWDWDDDK',
+              'KWWWWDDDK',
+              'KWWKWDDDK',
+              '.KWWWWWK.',
+              '..KKKKK..',
+              '.........',
+            ]
+          },
+          lotus: {
+            pal: { K: '#2b221a', P: '#f472b6', H: '#fbcfe8', Y: '#fde047' },
+            map: [
+              '....K....',
+              '...KHK...',
+              '.KKKHPKK.',
+              'KHPKHPKPK',
+              'KPPKHPPPK',
+              '.KPPYPPK.',
+              '..KKKKK..',
+              '.........',
+              '.........',
+            ]
+          },
+        };
+
+        function drawCultIcon(id, cx, cy, s = 1) {
+          const sp = CULT_SPRITES[id];
+          if (!sp) { drawNinStar(cx, cy, 8 * s, '#facc15'); return; }
+          const p = Math.max(2, Math.round(2 * s));
+          const ox = Math.round(cx - (9 * p) / 2);
+          const oy = Math.round(cy - (9 * p) / 2);
+          for (let r = 0; r < sp.map.length; r++) {
+            const row = sp.map[r];
+            for (let c = 0; c < row.length; c++) {
+              const col = sp.pal[row[c]];
+              if (col) px(ox + c * p, oy + r * p, p, p, col);
+            }
+          }
+        }
+
+        // Pure Pixel-Art Bagua Halo (4px stepped pixel ring + pixel beads!)
+        function drawBaguaFormation(cx, cy, r, col, now, speedMul = 1) {
+          cx = Math.round(cx); cy = Math.round(cy);
+          const rot = now * 0.00075 * speedMul;
+          const pts = 24;
+          for (let i = 0; i < pts; i++) {
+            const a = rot + (i / pts) * Math.PI * 2;
+            const bx = Math.round((cx + Math.cos(a) * r) / 4) * 4;
+            const by = Math.round((cy + Math.sin(a) * r) / 4) * 4;
+            px(bx - 2, by - 2, 4, 4, i % 3 === 0 ? '#fffbeb' : col);
+          }
+          // 8 Trigram pixel bars around inner ring
+          for (let i = 0; i < 8; i++) {
+            const a = rot + (i / 8) * Math.PI * 2;
+            const bx = Math.round((cx + Math.cos(a) * (r * 0.78)) / 4) * 4;
+            const by = Math.round((cy + Math.sin(a) * (r * 0.78)) / 4) * 4;
+            px(bx - 4, by - 2, 8, 4, '#2b221a');
+            px(bx - 2, by - 2, 4, 4, col);
+          }
+          // 4 Orbiting pixel spirit beads
+          for (let i = 0; i < 4; i++) {
+            const a = -rot * 2.0 + (i * Math.PI) / 2;
+            const bx = Math.round((cx + Math.cos(a) * (r + 8)) / 2) * 2;
+            const by = Math.round((cy + Math.sin(a) * (r + 8)) / 2) * 2;
+            px(bx - 5, by - 5, 10, 10, '#2b221a');
+            px(bx - 3, by - 3, 6, 6, i % 2 === 0 ? '#fde047' : col);
+            px(bx - 3, by - 3, 2, 2, '#ffffff');
+          }
+        }
+
+        // Pure Pixel-Art Lotus Pedestal (matching Mochi's 4px retro grid!)
+        function drawLotusThrone(cx, cy, col, now) {
+          const bob = Math.round(Math.sin(now * 0.004) * 2) * 2;
+          cx = Math.round(cx); cy = Math.round(cy) + bob;
+          // Stepped pixel ground shadow
+          px(cx - 44, cy + 12, 88, 6, 'rgba(43,34,26,0.20)');
+          px(cx - 32, cy + 18, 64, 4, 'rgba(43,34,26,0.14)');
+          // Outer lotus petals (pixel stepped)
+          px(cx - 52, cy - 2, 104, 12, '#2b221a');
+          px(cx - 48, cy, 96, 8, col);
+          px(cx - 44, cy - 6, 88, 6, '#2b221a');
+          px(cx - 40, cy - 4, 80, 8, '#fef3c7');
+          // Center golden lotus crown petals
+          px(cx - 24, cy - 10, 48, 12, '#2b221a');
+          px(cx - 20, cy - 8, 40, 10, '#fde047');
+          px(cx - 16, cy - 8, 32, 4, '#fffbeb');
+          // Petal divider ticks
+          px(cx - 22, cy - 4, 4, 12, '#2b221a');
+          px(cx + 18, cy - 4, 4, 12, '#2b221a');
+        }
+
+        // Pure Pixel-Art Lightning Bolt (stepped 4px blocks)
+        function drawLightningBolt(x1, y1, x2, y2, seed) {
+          const segs = 9;
+          let lx = x1, ly = y1;
+          for (let i = 1; i <= segs; i++) {
+            const u = i / segs;
+            const nx = Math.round((x1 + (x2 - x1) * u + (i < segs ? Math.sin(seed * 19.7 + i * 7.3) * 26 : 0)) / 4) * 4;
+            const ny = Math.round((y1 + (y2 - y1) * u) / 4) * 4;
+            const steps = 5;
+            for (let s = 0; s <= steps; s++) {
+              const bx = Math.round((lx + (nx - lx) * (s / steps)) / 4) * 4;
+              const by = Math.round((ly + (ny - ly) * (s / steps)) / 4) * 4;
+              px(bx - 6, by - 4, 12, 8, '#2b221a');
+              px(bx - 4, by - 2, 8, 6, '#facc15');
+              px(bx - 2, by - 2, 4, 4, '#ffffff');
+            }
+            lx = nx; ly = ny;
+          }
+        }
+
+        // Pure Pixel-Art Charred Smoke
+        function drawCharredOverlay(cx, cy, now) {
+          cx = Math.round(cx); cy = Math.round(cy);
+          px(cx - 32, cy - 52, 64, 44, 'rgba(30,24,20,0.48)');
+          for (let i = 0; i < 4; i++) {
+            const t = ((now * 0.0018 + i * 0.25) % 1);
+            const sx = Math.round((cx - 24 + i * 16 + Math.sin(now * 0.006 + i) * 6) / 4) * 4;
+            const sy = Math.round((cy - 60 - t * 44) / 4) * 4;
+            const sz = t > 0.5 ? 12 : 8;
+            px(sx, sy, sz, sz, `rgba(120,113,108,${(1 - t) * 0.78})`);
+          }
+        }
+
+        // Pure Pixel-Art Ascension Pillar
+        function drawAscensionBeam(cx, cy, col, now) {
+          cx = Math.round(cx); cy = Math.round(cy);
+          const blink = Math.floor(now / 120) % 2 === 0;
+          px(cx - 52, 0, 104, cy + 28, 'rgba(254,240,138,0.22)');
+          px(cx - 32, 0, 64, cy + 28, blink ? 'rgba(254,240,138,0.42)' : 'rgba(255,255,255,0.34)');
+          px(cx - 12, 0, 24, cy + 28, 'rgba(255,255,255,0.55)');
+          for (let i = 0; i < 6; i++) {
+            const t = ((now * 0.002 + i * 0.16) % 1);
+            const sx = cx + Math.round(Math.sin(i * 2.1) * 44);
+            const sy = Math.round(cy + 16 - t * 220);
+            drawNinStar(sx, sy, 6, i % 2 === 0 ? '#fde047' : col);
+          }
+        }
+
+        // --- NINTENDO GBA PIXEL-ART OVERLAY SCREENS (cult_bag / cultivate / cult_realms) ---
+        if (screen === 'cultivate' || screen === 'cult_bag' || screen === 'cult_realms') {
+          const c = ensureClientCultivation(S.pet);
+          const info = c.info;
+
+          // Deep Celadon-Jade Pixel Bezel + Stepped Cream Parchment Panel
+          px(0, 0, W, H, '#1d4d42');
+          // Subtle pixel checkerboard edge accent
+          for (let bx = 0; bx < W; bx += 16) px(bx, 0, 8, 6, '#153a31');
+          drawNinBox(10, 48, W - 20, H - 58, '#f7efdc', '#2b221a', '#fffdf7', 'rgba(0,0,0,0.30)');
+
+          // Crisp 2px pixel dot-grid texture inside parchment
+          for (let gx = 28; gx < W - 20; gx += 20) {
+            for (let gy = 68; gy < H - 20; gy += 20) {
+              px(gx, gy, 2, 2, 'rgba(139,115,85,0.14)');
+            }
+          }
+
+          // Top Physical Pixel Folder Tabs
+          const navTabs = [
+            { id: 'cult_bag', lbl: 'TÚI & HIỆU ỨNG', icon: 'bag', x: 18, w: 184 },
+            { id: 'cultivate', lbl: 'ĐỘT PHÁ', icon: 'bolt', x: 208, w: 138 },
+            { id: 'cult_realms', lbl: '18 CẢNH GIỚI', icon: 'scroll', x: 352, w: 174 },
+          ];
+          navTabs.forEach((tb) => {
+            const on = screen === tb.id;
+            const ty = on ? 10 : 16;
+            const th = on ? 42 : 34;
+            drawNinBox(tb.x, ty, tb.w, th, on ? '#f7efdc' : '#2d6a5c', '#2b221a', on ? '#fffdf7' : 'rgba(255,255,255,0.2)', 'rgba(0,0,0,0.18)');
+            if (on) px(tb.x + 2, 46, tb.w - 4, 8, '#f7efdc');
+            drawCultIcon(tb.icon, tb.x + 22, ty + 20, 1);
+            ctx.fillStyle = on ? '#2b221a' : '#e6f4f1';
+            ctx.font = `800 13px ${SANS}`;
+            ctx.fillText(tb.lbl, tb.x + 38, ty + 24);
+            touchHotspots.push({ id: 'tab_' + tb.id, x: tb.x, y: ty, w: tb.w, h: th, action: () => { sfx('click'); screen = tb.id; lastLcdDraw = 0; } });
+          });
+
+          // Chunky Pixel Vermilion Close Button
+          drawNinBtn(W - 56, 10, 44, 34, '#e1493e', '#2b221a', 'rgba(255,255,255,0.42)', 'rgba(0,0,0,0.22)', hoveredHotspotId === 'cult_close');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 18px ${SANS}`;
+          ctx.fillText('✕', W - 41, 33);
+          touchHotspots.push({ id: 'cult_close', x: W - 56, y: 10, w: 44, h: 34, action: () => { sfx('click'); screen = 'main'; lastLcdDraw = 0; } });
+
+          // === TAB 3: 18 CẢNH GIỚI (Pixel Medal Grid) ===
+          if (screen === 'cult_realms') {
+            const perPage = 6;
+            const totalPages = Math.ceil(CULT_REALMS_UI.length / perPage);
+            const slice = CULT_REALMS_UI.slice(cultRealmPage * perPage, (cultRealmPage + 1) * perPage);
+            ctx.fillStyle = '#5c4b3b'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText('18 ĐẠI CẢNH GIỚI · 180 TẦNG TU LUYỆN', 28, 74);
+            ctx.fillStyle = '#1f7a63'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText(`TRANG ${cultRealmPage + 1} / ${totalPages}`, W - 118, 74);
+
+            slice.forEach((r, idx) => {
+              const gIdx = cultRealmPage * perPage + idx;
+              const colIdx = idx % 2;
+              const rowIdx = Math.floor(idx / 2);
+              const cx = 24 + colIdx * 298;
+              const cy = 88 + rowIdx * 90;
+              const isCur = c.unlocked && info.realm_idx === gIdx;
+              const isDone = c.unlocked && info.realm_idx > gIdx;
+              drawNinBox(cx, cy, 288, 78, isCur ? '#fff7d6' : '#fffdf7', isCur ? '#d97706' : '#2b221a');
+              // Pixel color ribbon
+              px(cx + 8, cy + 10, 12, 58, '#2b221a');
+              px(cx + 10, cy + 12, 8, 54, r.col);
+              ctx.fillStyle = '#8b7355'; ctx.font = `800 11px ${SANS}`;
+              ctx.fillText(`CẢNH ${String(gIdx + 1).padStart(2, '0')} · LV ${50 + gIdx * 10}–${59 + gIdx * 10}`, cx + 28, cy + 28);
+              ctx.fillStyle = '#2b221a'; ctx.font = `800 17px ${SANS}`;
+              ctx.fillText(r.name, cx + 28, cy + 52);
+              // Pixel status stamp
+              const stCol = isCur ? '#f59e0b' : (isDone ? '#16a34a' : '#d6cbb8');
+              const stTxt = isCur ? `TẦNG ${info.sub_layer}` : (isDone ? 'ĐÃ QUA' : 'CHƯA MỞ');
+              px(cx + 194, cy + 26, 82, 24, '#2b221a');
+              px(cx + 196, cy + 28, 78, 20, stCol);
+              ctx.fillStyle = (isCur || isDone) ? '#ffffff' : '#5c4b3b';
+              ctx.font = `800 11px ${SANS}`;
+              ctx.fillText(stTxt, cx + 235 - ctx.measureText(stTxt).width / 2, cy + 42);
+            });
+
+            drawNinBtn(24, H - 56, 138, 36, '#e7dcc6', '#2b221a', '#fffdf7', 'rgba(0,0,0,0.14)', hoveredHotspotId === 'rlm_prev');
+            ctx.fillStyle = '#2b221a'; ctx.font = `800 13px ${SANS}`; ctx.fillText('◀ TRANG TRƯỚC', 38, H - 33);
+            touchHotspots.push({ id: 'rlm_prev', x: 24, y: H - 56, w: 138, h: 36, action: () => { sfx('click'); cultRealmPage = (cultRealmPage - 1 + totalPages) % totalPages; } });
+
+            drawNinBtn(W - 162, H - 56, 138, 36, '#e7dcc6', '#2b221a', '#fffdf7', 'rgba(0,0,0,0.14)', hoveredHotspotId === 'rlm_next');
+            ctx.fillStyle = '#2b221a'; ctx.font = `800 13px ${SANS}`; ctx.fillText('TRANG SAU ▶', W - 140, H - 33);
+            touchHotspots.push({ id: 'rlm_next', x: W - 162, y: H - 56, w: 138, h: 36, action: () => { sfx('click'); cultRealmPage = (cultRealmPage + 1) % totalPages; } });
+            drawInScreenSpeech(now);
+            return;
+          }
+
+          // === TAB 1: TÚI LINH VẬT, PHÙ & BẬT/TẮT HIỆU ỨNG ===
+          if (screen === 'cult_bag') {
+            const fxItems = [
+              { k: 'bagua', lbl: 'Bát Quái', icon: 'bagua' },
+              { k: 'lotus', lbl: 'Đài Sen', icon: 'lotus' },
+              { k: 'particles', lbl: 'Linh Khí', icon: 'spark' },
+            ];
+            const fw = 192;
+            fxItems.forEach((fx, idx) => {
+              const bx = 24 + idx * (fw + 8);
+              const on = !!cultFx[fx.k];
+              drawNinBox(bx, 60, fw, 42, on ? '#e9f9f0' : '#efe7d6', '#2b221a');
+              drawCultIcon(fx.icon, bx + 22, 81, 1);
+              ctx.fillStyle = '#2b221a'; ctx.font = `800 14px ${SANS}`;
+              ctx.fillText(fx.lbl, bx + 40, 86);
+              drawNinSwitch(bx + fw - 46, 72, on);
+              touchHotspots.push({ id: 'fx_' + fx.k, x: bx, y: 60, w: fw, h: 42, action: () => toggleCultFx(fx.k) });
+            });
+
+            const talCnt = c.bag.ho_tam_phu || 0;
+            const luckCnt = c.bag.van_khi_dan || 0;
+            drawNinBox(24, 110, 292, 46, c.use_talisman ? '#fef9c3' : '#fffdf7', '#2b221a');
+            drawCultIcon('ho_tam_phu', 46, 133, 1);
+            ctx.fillStyle = '#2b221a'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText(`Hộ Tâm Phù (x${talCnt})`, 66, 129);
+            ctx.fillStyle = '#6b5b49'; ctx.font = `700 11px ${SANS}`;
+            ctx.fillText('+15% tỷ lệ & giảm tụt Tu Vi', 66, 145);
+            drawNinSwitch(270, 124, !!c.use_talisman);
+            touchHotspots.push({ id: 'tog_tal', x: 24, y: 110, w: 292, h: 46, action: () => { sfx('click'); runBackend('cultivate_toggle talisman'); } });
+
+            drawNinBox(324, 110, 292, 46, c.use_luck_pill ? '#dcfce7' : '#fffdf7', '#2b221a');
+            drawCultIcon('van_khi_dan', 346, 133, 1);
+            ctx.fillStyle = '#2b221a'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText(`Vận Khí Đan (x${luckCnt})`, 366, 129);
+            ctx.fillStyle = '#6b5b49'; ctx.font = `700 11px ${SANS}`;
+            ctx.fillText('+20% tỷ lệ đột phá kế tiếp', 366, 145);
+            drawNinSwitch(570, 124, !!c.use_luck_pill);
+            touchHotspots.push({ id: 'tog_luck', x: 324, y: 110, w: 292, h: 46, action: () => { sfx('click'); runBackend('cultivate_toggle luck_pill'); } });
+
+            const per = 4;
+            const tPages = Math.ceil(CULT_ITEMS_UI.length / per);
+            if (cultBagPage >= tPages) cultBagPage = 0;
+            const slice = CULT_ITEMS_UI.slice(cultBagPage * per, (cultBagPage + 1) * per);
+            ctx.fillStyle = '#5c4b3b'; ctx.font = `800 12px ${SANS}`;
+            ctx.fillText('TIÊN BẢO CÁC · TÚI LINH VẬT', 26, 174);
+            ctx.fillStyle = '#b45309'; ctx.font = `800 13px ${SANS}`;
+            const coinLbl = `XU HIỆN CÓ: ${S.pet.coins}`;
+            ctx.fillText(coinLbl, W - 26 - ctx.measureText(coinLbl).width, 174);
+
+            slice.forEach((it, idx) => {
+              const colI = idx % 2;
+              const rowI = Math.floor(idx / 2);
+              const ix = 24 + colI * 300;
+              const iy = 184 + rowI * 90;
+              const owned = c.bag[it.id] || 0;
+              const canBuy = S.pet.coins >= it.price;
+              drawNinBox(ix, iy, 292, 80, '#fffdf7', '#2b221a');
+              // Pixel item slot box
+              px(ix + 10, iy + 14, 50, 50, '#2b221a');
+              px(ix + 12, iy + 16, 46, 46, '#f3ead7');
+              px(ix + 12, iy + 16, 46, 4, '#e5d8bd');
+              drawCultIcon(it.id, ix + 35, iy + 39, 1.5);
+              ctx.fillStyle = '#2b221a'; ctx.font = `800 15px ${SANS}`;
+              ctx.fillText(it.name, ix + 70, iy + 33);
+              ctx.fillStyle = owned > 0 ? '#15803d' : '#8b7355';
+              ctx.font = `800 12px ${SANS}`;
+              ctx.fillText(`Đang có: x${owned}`, ix + 70, iy + 55);
+              const bid = 'buy_' + it.id;
+              drawNinBtn(ix + 188, iy + 22, 92, 36, canBuy ? '#f5b82e' : '#d6cbb8', '#2b221a', 'rgba(255,255,255,0.5)', 'rgba(0,0,0,0.16)', hoveredHotspotId === bid);
+              ctx.fillStyle = canBuy ? '#2b221a' : '#786b5c';
+              ctx.font = `800 13px ${SANS}`;
+              const pTxt = `${it.price} Xu`;
+              ctx.fillText(pTxt, ix + 234 - ctx.measureText(pTxt).width / 2, iy + 45);
+              touchHotspots.push({ id: bid, x: ix + 188, y: iy + 22, w: 92, h: 36, action: () => { sfx(canBuy ? 'win' : 'fail'); runBackend(`cultivate_buy ${it.id}`); } });
+            });
+
+            drawNinBtn(24, H - 56, 152, 36, '#e7dcc6', '#2b221a', '#fffdf7', 'rgba(0,0,0,0.14)', hoveredHotspotId === 'bag_pg');
+            ctx.fillStyle = '#2b221a'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText(`TRANG ${cultBagPage + 1} / ${tPages} ▶`, 44, H - 33);
+            touchHotspots.push({ id: 'bag_pg', x: 24, y: H - 56, w: 152, h: 36, action: () => { sfx('click'); cultBagPage = (cultBagPage + 1) % tPages; } });
+
+            drawNinBtn(W - 184, H - 56, 160, 36, '#1f9d76', '#2b221a', 'rgba(255,255,255,0.35)', 'rgba(0,0,0,0.2)', hoveredHotspotId === 'bag_home');
+            ctx.fillStyle = '#ffffff'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText('VỀ MÀN HÌNH CHÍNH', W - 168, H - 33);
+            touchHotspots.push({ id: 'bag_home', x: W - 184, y: H - 56, w: 160, h: 36, action: () => { sfx('click'); screen = 'main'; } });
+            drawInScreenSpeech(now);
+            return;
+          }
+
+          // === TAB 2: ĐỘT PHÁ / ĐỘ KIẾP ===
+          if (!c.unlocked) {
+            drawNinBox(34, 72, W - 68, 266, '#fffdf7', '#2b221a');
+            drawBaguaFormation(W / 2, 166, 62, '#1f9d76', now, 0.7);
+            drawMochi(W / 2, 184, now, false, null);
+            ctx.fillStyle = '#2b221a'; ctx.font = `900 18px ${SANS}`;
+            const lTitle = `KHAI MỞ TU TIÊN TẠI LV ${CULT_UNLOCK_LV}`;
+            ctx.fillText(lTitle, W / 2 - ctx.measureText(lTitle).width / 2, 266);
+            drawNinGauge(100, 282, W - 200, 18, Math.min(1, S.pet.level / CULT_UNLOCK_LV), '#1f9d76');
+            ctx.fillStyle = '#6b5b49'; ctx.font = `700 13px ${SANS}`;
+            const lSub = `Hiện tại: LV ${S.pet.level} / ${CULT_UNLOCK_LV}`;
+            ctx.fillText(lSub, W / 2 - ctx.measureText(lSub).width / 2, 322);
+
+            drawNinBtn(56, 354, 244, 46, '#e7dcc6', '#2b221a', '#fffdf7', 'rgba(0,0,0,0.14)', hoveredHotspotId === 'lk_rlm');
+            ctx.fillStyle = '#2b221a'; ctx.font = `800 14px ${SANS}`; ctx.fillText('XEM 18 CẢNH GIỚI', 108, 382);
+            touchHotspots.push({ id: 'lk_rlm', x: 56, y: 354, w: 244, h: 46, action: () => { sfx('click'); screen = 'cult_realms'; } });
+
+            drawNinBtn(332, 354, 252, 46, '#f5b82e', '#2b221a', 'rgba(255,255,255,0.5)', 'rgba(0,0,0,0.18)', hoveredHotspotId === 'lk_go');
+            ctx.fillStyle = '#2b221a'; ctx.font = `900 14px ${SANS}`; ctx.fillText('KHAI MỞ NGAY (LV 50)', 378, 382);
+            touchHotspots.push({ id: 'lk_go', x: 332, y: 354, w: 252, h: 46, action: () => { sfx('win'); runBackend('cultivate_unlock_demo'); } });
+            drawInScreenSpeech(now);
+            return;
+          }
+
+          const tribAge = tribulationFx ? (now - tribulationFx.startAt) : 99999;
+          const inTribCharge = tribulationFx && tribAge < 1200;
+          const inTribResult = tribulationFx && tribAge >= 1200 && tribAge < 3000;
+          if (tribulationFx && tribAge >= 3000) tribulationFx = null;
+
+          ctx.save();
+          if (inTribResult && tribulationFx.outcome === 'fail') {
+            ctx.translate((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 10);
+          }
+
+          // Left Pixel Shrine Stage Card
+          drawNinBox(24, 62, 244, 276, '#e8f4ee', '#2b221a', '#ffffff');
+          const mx = 146, my = 204;
+          if (cultFx.bagua) drawBaguaFormation(mx, my - 22, 60, inTribCharge ? '#f59e0b' : info.col, now, inTribCharge ? 6.0 : 1.0);
+          if (cultFx.lotus) drawLotusThrone(mx, my + 12, info.col, now);
+          if (cultFx.particles && inTribResult && tribulationFx.outcome === 'ok') drawAscensionBeam(mx, my, info.col, now);
+          const floatY = Math.round(Math.sin(now * 0.0045) * 3) * 2;
+          drawMochi(mx, my - 8 + floatY, now, inTribResult && tribulationFx.outcome === 'ok', null);
+          if ((inTribResult && tribulationFx.outcome === 'fail') || now < charredUntil) drawCharredOverlay(mx, my - 8 + floatY, now);
+          if (inTribCharge || (inTribResult && tribulationFx.outcome === 'fail')) {
+            px(mx - 68, 76, 136, 20, '#334155');
+            px(mx - 52, 70, 104, 12, '#1e293b');
+            if (inTribResult && tribulationFx.outcome === 'fail') {
+              drawLightningBolt(mx - 8, 92, mx, my - 24, Math.floor(now / 60));
+            }
+          }
+          // Stepped pixel realm banner
+          px(38, 300, 216, 26, '#2b221a');
+          px(40, 302, 212, 22, '#3b3128');
+          ctx.fillStyle = '#fde047'; ctx.font = `800 12px ${SANS}`;
+          ctx.fillText(info.full_title.toUpperCase(), 146 - ctx.measureText(info.full_title.toUpperCase()).width / 2, 317);
+
+          // Right Parchment Status Card
+          const rx = 280, rw = W - rx - 24;
+          drawNinBox(rx, 62, rw, 276, '#fffdf7', '#2b221a');
+          ctx.fillStyle = '#1f7a63'; ctx.font = `800 12px ${SANS}`;
+          ctx.fillText(`CẤP ${S.pet.level} · THÀNH CÔNG ${c.successes} · THẤT BẠI ${c.fails}`, rx + 16, 86);
+
+          const qiPct = Math.min(1, (c.qi || 0) / Math.max(1, c.qi_max));
+          ctx.fillStyle = '#2b221a'; ctx.font = `800 14px ${SANS}`;
+          ctx.fillText('Tu Vi (Linh Khí)', rx + 16, 114);
+          ctx.fillStyle = '#5c4b3b'; ctx.font = `800 13px ${SANS}`;
+          const qStr = `${c.qi} / ${c.qi_max}`;
+          ctx.fillText(qStr, rx + rw - 16 - ctx.measureText(qStr).width, 114);
+          drawNinGauge(rx + 16, 122, rw - 32, 18, qiPct, qiPct >= 1 ? '#f5b82e' : info.col);
+
+          ctx.fillStyle = '#5c4b3b'; ctx.font = `800 12px ${SANS}`;
+          ctx.fillText(info.is_major ? 'LINH VẬT ĐỘ KIẾP ĐẠI CẢNH GIỚI' : 'LINH VẬT ĐỘT PHÁ TẦNG', rx + 16, 162);
+          Object.entries(info.req_items).forEach(([k, v], idx) => {
+            const it = CULT_ITEM_BY_ID[k];
+            const own = c.bag[k] || 0;
+            const ok = own >= v;
+            const myY = 172 + idx * 32;
+            px(rx + 16, myY, rw - 32, 26, ok ? '#16a34a' : '#ef4444');
+            px(rx + 18, myY + 2, rw - 36, 22, ok ? '#ecfdf5' : '#fef2f2');
+            drawCultIcon(k, rx + 32, myY + 13, 1);
+            ctx.fillStyle = '#2b221a'; ctx.font = `700 13px ${SANS}`;
+            ctx.fillText(it ? it.name : k, rx + 48, myY + 17);
+            ctx.fillStyle = ok ? '#15803d' : '#dc2626'; ctx.font = `800 13px ${SANS}`;
+            const cntStr = `${own}/${v} ${ok ? '✓' : '✗'}`;
+            ctx.fillText(cntStr, rx + rw - 24 - ctx.measureText(cntStr).width, myY + 17);
+          });
+
+          const rateFill = c.effective_rate >= 70 ? '#dcfce7' : (c.effective_rate >= 45 ? '#fef9c3' : '#fee2e2');
+          px(rx + 16, 276, rw - 32, 46, '#2b221a');
+          px(rx + 18, 278, rw - 36, 42, rateFill);
+          ctx.fillStyle = '#5c4b3b'; ctx.font = `800 11px ${SANS}`;
+          ctx.fillText('TỶ LỆ ĐỘT PHÁ', rx + 28, 294);
+          ctx.fillStyle = '#2b221a'; ctx.font = `900 18px ${SANS}`;
+          ctx.fillText(`${c.effective_rate}%`, rx + 28, 315);
+          ctx.fillStyle = '#1f7a63'; ctx.font = `800 12px ${SANS}`;
+          const rightInfo = c.pity > 0 ? `Đạo Tâm +${c.pity}%` : `Xu: ${S.pet.coins} · Pin: ${S.pet.energy}%`;
+          ctx.fillText(rightInfo, rx + rw - 26 - ctx.measureText(rightInfo).width, 306);
+
+          const btnY = H - 68, btnH = 48;
+          const b1 = { id: 'c_forage', x: 24, w: 184, fill: '#6366f1', fg: '#ffffff', lbl: 'TẦM BẢO (15 XU)', fn: () => runBackend('cultivate_forage') };
+          const b2 = { id: 'c_break', x: 218, w: 224, fill: c.can_break ? '#f5b82e' : '#d6cbb8', fg: c.can_break ? '#2b221a' : '#786b5c', lbl: info.is_major ? `ĐỘ KIẾP (${c.effective_rate}%)` : `ĐỘT PHÁ (${c.effective_rate}%)`, fn: () => runBackend('cultivate_break') };
+          const b3 = { id: 'c_med', x: 452, w: 164, fill: '#1f9d76', fg: '#ffffff', lbl: 'THIỀN NHANH', fn: () => runBackend('cultivate_meditate') };
+          [b1, b2, b3].forEach((b) => {
+            drawNinBtn(b.x, btnY, b.w, btnH, b.fill, '#2b221a', 'rgba(255,255,255,0.42)', 'rgba(0,0,0,0.2)', hoveredHotspotId === b.id);
+            ctx.fillStyle = b.fg; ctx.font = `900 14px ${SANS}`;
+            ctx.fillText(b.lbl, b.x + (b.w - ctx.measureText(b.lbl).width) / 2, btnY + 29);
+            touchHotspots.push({ id: b.id, x: b.x, y: btnY, w: b.w, h: btnH, action: b.fn });
+          });
+
+          ctx.restore();
+          drawInScreenSpeech(now);
+          return;
+        }
+
         if (screen === 'guess') {
           px(28, 60, 276, 42, 'rgba(11,18,28,0.86)');
           ctx.fillStyle = '#fef08a'; ctx.font = 'bold 20px monospace';
@@ -3053,7 +4089,74 @@
           }
           ctx.restore();
         } else {
-          drawMochi(petX, GROUND_Y - 24, now, false, activeMood);
+          const mainCult = ensureClientCultivation(S.pet);
+          const isIdleMeditating = mainCult && mainCult.unlocked && !S.pet.sleeping && !S.pet.traveling && !mischief && !idleAntic && screen === 'main';
+          const tribAgeM = tribulationFx ? (now - tribulationFx.startAt) : 99999;
+          const inTribChargeM = tribulationFx && tribAgeM < 1200;
+          const inTribResultM = tribulationFx && tribAgeM >= 1200 && tribAgeM < 3000;
+          if (tribulationFx && tribAgeM >= 3000) tribulationFx = null;
+
+          // Passive idle Qi gain every 10s simply by keeping the window open!
+          if (isIdleMeditating) {
+            if (!lastPassiveQiAt) lastPassiveQiAt = now - 6000;
+            if (now - lastPassiveQiAt >= 10000) {
+              lastPassiveQiAt = now;
+              if (mainCult.qi < mainCult.qi_max) {
+                const estGain = Math.max(6, Math.round(mainCult.qi_max * 0.068));
+                spawnFloatingQi(`+${estGain} Linh Khí`, petX, GROUND_Y - 96, mainCult.info.col);
+                runBackend('cultivate_passive');
+              }
+            }
+            // Periodically spawn clickable glowing Linh Thạch / Linh Vật right on the main screen!
+            if (!nextCultDropAt) nextCultDropAt = now + 9000;
+            if (now >= nextCultDropAt) {
+              nextCultDropAt = now + 16000 + Math.random() * 12000;
+              spawnScreenCultDrop(now);
+            }
+          }
+
+          ctx.save();
+          if (inTribResultM && tribulationFx.outcome === 'fail') {
+            ctx.translate((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 10);
+          }
+          if (mainCult && mainCult.unlocked && mainCult.info) {
+            const cCol = inTribChargeM ? '#facc15' : mainCult.info.col;
+            if (cultFx.bagua) {
+              drawBaguaFormation(petX, GROUND_Y - 46, 56, cCol, now, inTribChargeM ? 6.0 : (isIdleMeditating ? 1.05 : 0.55));
+            }
+            if (cultFx.lotus && (isIdleMeditating || now < meditateFxUntil)) {
+              drawLotusThrone(petX, GROUND_Y - 8, cCol, now);
+            }
+            if (cultFx.particles && (now < ascendUntil || (inTribResultM && tribulationFx.outcome === 'ok'))) {
+              drawAscensionBeam(petX, GROUND_Y - 24, cCol, now);
+            }
+            if (cultFx.particles && (isIdleMeditating || inTribChargeM)) {
+              const cnt = inTribChargeM ? 10 : 5;
+              for (let k = 0; k < cnt; k++) {
+                const p = ((now * 0.0014 + k * (1 / cnt)) % 1);
+                const ang = k * 1.25 + p * 3.8;
+                const rad = (1 - p) * 76;
+                ctx.fillStyle = k % 2 === 0 ? '#fde047' : cCol;
+                ctx.globalAlpha = 0.78 * (1 - Math.abs(p - 0.5) * 1.6);
+                ctx.fillRect(petX + Math.cos(ang) * rad - 2.5, GROUND_Y - 42 + Math.sin(ang) * rad * 0.65 - 2.5, 5, 5);
+              }
+              ctx.globalAlpha = 1;
+            }
+          }
+          const medFloat = isIdleMeditating ? (7 + Math.sin(now * 0.0042) * 4) : (now < meditateFxUntil ? 8 + Math.sin(now * 0.005) * 4 : 0);
+          drawMochi(petX, GROUND_Y - 24 - medFloat, now, now < ascendUntil || (inTribResultM && tribulationFx.outcome === 'ok'), activeMood);
+          if ((inTribResultM && tribulationFx.outcome === 'fail') || now < charredUntil) {
+            drawCharredOverlay(petX, GROUND_Y - 24 - medFloat, now);
+          }
+          if (inTribChargeM || (inTribResultM && tribulationFx.outcome === 'fail')) {
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+            ctx.beginPath(); ctx.ellipse(petX, 74, 96, 22, 0, 0, Math.PI * 2); ctx.fill();
+            if (inTribResultM && tribulationFx.outcome === 'fail') {
+              drawLightningBolt(petX - 14, 72, petX, GROUND_Y - 48, Math.floor(now / 55));
+              drawLightningBolt(petX + 20, 72, petX + 6, GROUND_Y - 40, Math.floor(now / 42) + 2);
+            }
+          }
+          ctx.restore();
         }
 
         // Mischief visual props (stolen coin or work prank prop)
@@ -3118,6 +4221,120 @@
           px(480, GROUND_Y - 8, 40, 20, '#78350f');
           px(488, GROUND_Y - 22, 24, 14, '#92400e');
           px(496, GROUND_Y - 32, 8, 10, '#b45309');
+        }
+
+        // Render Pure Pixel-Art Collectible Drops on Main Screen
+        if (screen === 'main' && screenCultDrops.length) {
+          for (let i = screenCultDrops.length - 1; i >= 0; i--) {
+            const dr = screenCultDrops[i];
+            if (now > dr.expiresAt) { screenCultDrops.splice(i, 1); continue; }
+            const bob = Math.round(Math.sin(now * 0.0055 + i * 2) * 2) * 2;
+            const dy = dr.y + bob;
+            // Stepped pixel ground shadow
+            px(dr.x - 14, dr.y + 18, 28, 4, 'rgba(43,34,26,0.24)');
+            px(dr.x - 10, dr.y + 22, 20, 2, 'rgba(43,34,26,0.14)');
+            // Stepped pixel sticker frame
+            drawNinBox(dr.x - 18, dy - 18, 36, 36, '#fffdf7', '#2b221a', '#ffffff', 'rgba(43,34,26,0.18)');
+            drawCultIcon(dr.itemId, dr.x, dy, 1.4);
+            // 2-frame pixel sparkle twinkle
+            if (Math.floor(now / 260 + i) % 2 === 0) {
+              drawNinStar(dr.x + 15, dy - 15, 5, '#fde047');
+            }
+            touchHotspots.push({
+              id: dr.id,
+              x: dr.x - 24,
+              y: dy - 24,
+              w: 48,
+              h: 48,
+              action: () => {
+                const idx = screenCultDrops.findIndex(x => x.id === dr.id);
+                if (idx >= 0) screenCultDrops.splice(idx, 1);
+                sfx('gift');
+                spawnParticles(dr.x, dy, 'spark', 12);
+                spawnFloatingQi(`+1 ${dr.name}`, dr.x, dy - 16, '#15803d');
+                runBackend(`cultivate_pickup ${dr.itemId}`);
+              }
+            });
+          }
+        }
+
+        // Render Stepped Pixel Floating Tags ("+7 Linh Khí", "+1 Linh Thạch")
+        if (floatingQiTexts.length) {
+          for (let i = floatingQiTexts.length - 1; i >= 0; i--) {
+            const ft = floatingQiTexts[i];
+            const age = now - ft.bornAt;
+            if (age > ft.dur) { floatingQiTexts.splice(i, 1); continue; }
+            const t = age / ft.dur;
+            ctx.save();
+            ctx.globalAlpha = Math.max(0, 1 - t * t);
+            ctx.font = `800 13px ${SANS}`;
+            const tw = Math.ceil(ctx.measureText(ft.text).width);
+            const fy = Math.round((ft.y - t * 34) / 2) * 2;
+            const bx = Math.round(ft.x - tw / 2 - 8);
+            px(bx, fy - 16, tw + 16, 22, '#2b221a');
+            px(bx + 2, fy - 14, tw + 12, 18, '#fffdf7');
+            ctx.fillStyle = '#2b221a';
+            ctx.fillText(ft.text, Math.round(ft.x - tw / 2), fy - 1);
+            ctx.restore();
+          }
+        }
+
+        // Compact Pixel-Art Cartridge Cultivation Dock on main screen (LV 50+ only)
+        if (screen === 'main' && S.pet.cultivation && S.pet.cultivation.unlocked) {
+          const mc = ensureClientCultivation(S.pet);
+          const mi = mc.info;
+          const barY = H - 42;
+          const hasBreakBtn = mc.can_break || (mc.qi >= mc.qi_max);
+          const mainW = hasBreakBtn ? (W - 188) : (W - 28);
+          const barHover = hoveredHotspotId === 'main_cult_bar';
+          drawNinBox(14, barY, mainW, 34, barHover ? '#fffdf7' : '#fdf8ec', '#2b221a', '#ffffff');
+
+          // Stepped Pixel Realm Tier Badge
+          px(22, barY + 6, 22, 22, '#2b221a');
+          px(24, barY + 8, 18, 18, mi.col);
+          px(24, barY + 8, 18, 4, 'rgba(255,255,255,0.35)');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 11px ${SANS}`;
+          const tNum = String(mi.sub_layer);
+          ctx.fillText(tNum, 33 - ctx.measureText(tNum).width / 2, barY + 21);
+
+          // Realm short title
+          ctx.fillStyle = '#2b221a'; ctx.font = `800 13px ${SANS}`;
+          ctx.fillText(mi.realm_name, 52, barY + 21);
+
+          // Segmented Pixel Qi Gauge
+          const qx = 166;
+          const qw = Math.max(76, mainW - 260);
+          const qPct = Math.min(1, (mc.qi || 0) / Math.max(1, mc.qi_max));
+          drawNinGauge(qx, barY + 10, qw, 14, qPct, qPct >= 1 ? '#f5b82e' : mi.col);
+          ctx.fillStyle = '#5c4b3b'; ctx.font = `800 12px ${SANS}`;
+          ctx.fillText(`${mc.qi}/${mc.qi_max}`, qx + qw + 8, barY + 21);
+
+          // Pixel Pouch icon on right edge
+          drawCultIcon('bag', 14 + mainW - 22, barY + 17, 1);
+          touchHotspots.push({
+            id: 'main_cult_bar',
+            x: 14, y: barY, w: mainW, h: 34,
+            action: () => { sfx('click'); screen = 'cult_bag'; lastLcdDraw = 0; }
+          });
+
+          if (hasBreakBtn) {
+            const bx = W - 166, bw = 152;
+            const bounce = mc.can_break ? (Math.floor(now / 320) % 2 === 0 ? -2 : 0) : 0;
+            drawNinBtn(bx, barY + bounce, bw, 34, mc.can_break ? '#f5b82e' : '#e7dcc6', '#2b221a', 'rgba(255,255,255,0.55)', 'rgba(0,0,0,0.18)', hoveredHotspotId === 'main_cult_break');
+            if (mc.can_break) drawCultIcon('bolt', bx + 18, barY + 17 + bounce, 1);
+            ctx.fillStyle = '#2b221a'; ctx.font = `900 13px ${SANS}`;
+            const bLbl = mc.can_break ? `ĐỘT PHÁ ${mc.effective_rate}%` : 'THIẾU LINH VẬT';
+            ctx.fillText(bLbl, mc.can_break ? bx + 32 : bx + (bw - ctx.measureText(bLbl).width) / 2, barY + 21 + bounce);
+            if (mc.can_break && Math.floor(now / 260) % 2 === 0) drawNinStar(bx + bw - 10, barY + 4 + bounce, 4, '#fffbeb');
+            touchHotspots.push({
+              id: 'main_cult_break',
+              x: bx, y: barY, w: bw, h: 34,
+              action: () => {
+                if (mc.can_break) { runBackend('cultivate_break'); }
+                else { sfx('click'); screen = 'cult_bag'; lastLcdDraw = 0; }
+              }
+            });
+          }
         }
 
         drawInScreenSpeech(now);
@@ -3621,7 +4838,7 @@
           if (screen === 'hourly') screen = 'quests';
           else if (screen === 'quests') screen = 'stats';
           else if (screen === 'stats') screen = 'dex';
-          else if (screen === 'dex') screen = 'main';
+          else if (screen === 'dex' || screen === 'cultivate' || screen === 'cult_bag' || screen === 'cult_realms') screen = 'main';
           else screen = 'hourly';
         }
         else if (id === 9) {
