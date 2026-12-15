@@ -470,13 +470,13 @@
         try {
           const hour = (S.system && typeof S.system.hour === 'number') ? S.system.hour : new Date().getHours();
           const prompt = [
-            `Bạn là ${S.pet.name}, thú ảo 3D lém lỉnh, châm biếm kiểu GenZ hài hước (có thể đệm nhẹ 'vãi', 'đm', 'éo' đúng ngữ cảnh cho vui, không thô tục quá đà).`,
-            `Dựa vào các task thật bạn ấy vừa log để đoán đúng nghề (Dev, BA, Designer, QA, PM, Marketing... — TUYỆT ĐỐI không mặc định là Designer nếu task không phải design). Xưng hô ngang hàng tự nhiên với người dùng là 'bạn':`,
+            `Bạn là ${S.pet.name}, thú ảo 3D lầy lội, cợt nhã kiểu GenZ (xưng hô linh hoạt tao/mày, tui/bồ, ní, tình iu, cốt... cho tự nhiên, không văn mẫu khuyên uống nước hay Pomodoro).`,
+            `Dựa vào các task thật người dùng vừa log để đoán đúng nghề (Dev, BA, Designer, QA, PM, Marketing... — không đoán bừa). Xưng hô nhất quán 'mình' - 'bạn':`,
             `Task mới nhất: "${tb.latest_task || recent[0]}".`,
             `Các task gần đây: ${recent.map((t, i) => `${i + 1}) ${t}`).join(' ; ')}.`,
             `Tình trạng tháng: ${tb.count || 0} task (${tb.total_act || 0}h, hạng ${tb.kpi_grade || 'A4'}${tb.below_a4 ? ' - dưới A4' : ''}), hôm nay log ${tb.today_count || 0} task, hiện tại ${hour}h.`,
-            `Hãy trả về DUY NHẤT 1 JSON hợp lệ (không giải thích thêm) dạng:`,
-            `{"labels":["10 câu cực ngắn IN HOA KHÁC NHAU <=22 ký tự dán sticker lên kính đúng nghề/task của họ, không lặp ý"],"quips":["10 câu thoại châm biếm KHÁC NHAU ngắn 1-2 câu <=110 ký tự nhắc thẳng tên task hoặc nghề của họ, đa dạng sắc thái"]}`
+            `Trả về DUY NHẤT 1 JSON hợp lệ (không giải thích thêm):`,
+            `{"labels":["10 cụm chữ cực ngắn IN HOA <=22 ký tự dán sticker lên kính, mỗi cái 1 góc nhìn khác nhau"],"quips":["10 câu trêu nhẹ/đồng cảm KHÁC HẲN NHAU <=100 ký tự, tự nhiên, không lặp motif uống nước hay Pomodoro"]}`
           ].join('\n');
           const res = await window.ps.askAi(prompt, `Role hint: ${tb.role_hint || 'general'}`);
           const raw = res && res.answer ? String(res.answer) : '';
@@ -3433,20 +3433,37 @@
           : (manualMusicChill ? 'Mochi đang đeo tai nghe chill.' : '');
 
         const petContext = [
-          `Tên thú ảo: ${S.pet.name} (${S.pet.form_name}, LV ${S.pet.level}).`,
-          `Chỉ số: No ${S.pet.hunger}%, Vui ${S.pet.mood}%, Pin ${S.pet.energy}%, ${S.pet.coins} Xu.`,
-          `Task tháng ${S.task_board.month} (ngày ${S.task_board.day_of_month || new Date().getDate()}): ${S.task_board.count} task (${S.task_board.total_act}h, hạng ${S.task_board.kpi_grade || 'A4'}${S.task_board.below_a4 ? ' - dưới A4' : ''}), hôm nay log ${S.task_board.today_count ?? 0} task, mới nhất: ${S.task_board.latest_task || 'chưa có'}.`,
-          `Pomodoro hoàn thành: ${S.pet.focus_done} phiên.`,
-          `Máy tính: CPU ${S.system ? S.system.cpu : 18}%, giờ ${S.system ? S.system.hour : 12}h.`,
+          `Ngữ cảnh nền (CHỈ nhắc tới nếu người dùng hỏi hoặc thật sự liên quan, KHÔNG tự ý lôi ra nói):`,
+          `Thú ảo ${S.pet.name} (LV ${S.pet.level}, No ${S.pet.hunger}%, Vui ${S.pet.mood}%, ${S.pet.coins} Xu).`,
+          S.task_board.latest_task ? `Task gần nhất trên Task Board: "${S.task_board.latest_task}" (tháng này ${S.task_board.count} task, ${S.task_board.total_act}h).` : '',
           musicCtx
         ].filter(Boolean).join(' ');
 
-        const recentTurns = chatHistory.slice(-7, -1).map(m => `${m.role === 'user' ? 'Bạn' : S.pet.name}: ${m.text}`).join('\n');
+        const CHAT_PREF_KEY = 'pocket_pet_chat_pref_v1';
+        let chatPref = { summary: '', turnsSinceLearn: 0, lastLearnAt: 0 };
+        try {
+          const rawPref = JSON.parse(localStorage.getItem(CHAT_PREF_KEY) || 'null');
+          if (rawPref && typeof rawPref === 'object') {
+            chatPref = {
+              summary: String(rawPref.summary || '').slice(0, 280),
+              turnsSinceLearn: Number(rawPref.turnsSinceLearn || 0),
+              lastLearnAt: Number(rawPref.lastLearnAt || 0),
+            };
+          }
+        } catch (_) {}
+
+        const recentTurns = chatHistory.slice(-9, -1).map(m => `${m.role === 'user' ? 'User' : S.pet.name}: ${m.text}`).join('\n');
+        const lastPetReplies = chatHistory.slice(0, -1).filter(m => m.role === 'pet').slice(-3).map(m => m.text);
         const prompt = [
-          `Bạn là ${S.pet.name}, thú ảo 3D tinh nghịch, lém lỉnh, đôi lúc cọc nhẹ hài hước kiểu GenZ (có thể đệm nhẹ 'vãi', 'đm', 'éo' đúng ngữ cảnh than bug/deadline cho vui, không thô bạo) khi trêu công việc/task/Pomodoro/nước uống của người dùng nhưng vẫn rất quan tâm và hữu ích. Luôn xưng hô ngang hàng tự nhiên là 'bạn' hoặc 'bồ' (không gọi kiểu bề trên hay người hầu).`,
-          `Trả lời ngắn gọn, tự nhiên, hài hước bằng tiếng Việt (tối đa 2-3 câu ngắn để đọc gọn trên màn hình pixel LCD).`,
+          `Bạn là ${S.pet.name}, bạn thân kiêm thú ảo 3D lầy lội, cợt nhã kiểu GenZ ngồi trên bàn làm việc.`,
+          `Cách nói chuyện:`,
+          `- Vui vẻ, tự nhiên, bắt nhịp mượt theo user; xưng hô thoải mái kiểu bạn bè thân: tao/mày, tui/bồ, ní, tình iu, cốt... (chọn 1 cặp hợp ngữ cảnh trong câu, không ghép gượng gạo).`,
+          `- Đáp thẳng vào ý user vừa nhắn, ngắn gọn 1–2 câu cho vừa màn hình pixel nhỏ.`,
+          `- KHÔNG lặp lại ý, cấu trúc câu hay câu kết sáo rỗng ở các lượt trước (tuyệt đối không tự động chốt bằng "uống nước/nghỉ ngơi/Pomodoro").`,
+          chatPref.summary ? `Gu phản hồi user thích (đã ghi nhớ): ${chatPref.summary}` : '',
+          lastPetReplies.length ? `Các câu bạn đã nói gần đây (tránh lặp lại từ ngữ & kiểu câu): ${lastPetReplies.map(s => `"${s}"`).join(' | ')}` : '',
           recentTurns ? `Hội thoại gần đây:\n${recentTurns}` : '',
-          `Người dùng vừa nhắn: "${text}"`
+          `User vừa nhắn: "${text}"`
         ].filter(Boolean).join('\n');
 
         let reply = '';
@@ -3474,6 +3491,37 @@
 
         if (reply) {
           chatHistory.push({ role: 'pet', text: reply });
+          // Compact preference learning: update 1 short <=260-char summary every 6 user turns (min 3 min apart)
+          if (window.ps && typeof window.ps.askAi === 'function') {
+            chatPref.turnsSinceLearn = (chatPref.turnsSinceLearn || 0) + 1;
+            const nowTs = Date.now();
+            const dueFirst = !chatPref.summary && chatPref.turnsSinceLearn >= 4;
+            const duePeriodic = chatPref.turnsSinceLearn >= 6 && (nowTs - (chatPref.lastLearnAt || 0) > 180000);
+            if (dueFirst || duePeriodic) {
+              chatPref.turnsSinceLearn = 0;
+              chatPref.lastLearnAt = nowTs;
+              try { localStorage.setItem(CHAT_PREF_KEY, JSON.stringify(chatPref)); } catch (_) {}
+              const sampleTurns = chatHistory.slice(-10).map(m => `${m.role === 'user' ? 'U' : 'M'}: ${m.text}`).join('\n');
+              setTimeout(async () => {
+                try {
+                  const learnPrompt = [
+                    `Tóm tắt cực ngắn (TỐI ĐA 240 ký tự, 1 dòng tiếng Việt, không giải thích) gu trò chuyện user thích dựa trên lịch sử mới nhất để tiết kiệm bộ nhớ:`,
+                    `- Xưng hô ưa thích (mày/bồ/ní/tình iu/cốt...), mức độ cợt nhã, kiểu phản hồi hợp gu hay điều user tỏ ra khó chịu.`,
+                    chatPref.summary ? `Ghi nhớ cũ: ${chatPref.summary}` : '',
+                    `Đoạn chat gần đây:\n${sampleTurns}`
+                  ].filter(Boolean).join('\n');
+                  const lr = await window.ps.askAi(learnPrompt, 'Memory compression <= 240 chars');
+                  const mem = lr && lr.answer ? String(lr.answer).replace(/\s+/g, ' ').trim().slice(0, 260) : '';
+                  if (mem) {
+                    chatPref.summary = mem;
+                    try { localStorage.setItem(CHAT_PREF_KEY, JSON.stringify(chatPref)); } catch (_) {}
+                  }
+                } catch (_) {}
+              }, 800);
+            } else {
+              try { localStorage.setItem(CHAT_PREF_KEY, JSON.stringify(chatPref)); } catch (_) {}
+            }
+          }
           if (chatHistory.length > 16) chatHistory = chatHistory.slice(-16);
           chatScroll = 0;
           chatReplyUntil = performance.now() + 2400;

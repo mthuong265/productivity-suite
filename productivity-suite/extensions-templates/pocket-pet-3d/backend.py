@@ -769,6 +769,7 @@ def main():
         print(json.dumps({"ok": ok}))
         return
 
+
     pet = apply_time_decay(load_pet())
     sys_info = read_system_stats()
     tb_info = read_task_board_snapshot()
