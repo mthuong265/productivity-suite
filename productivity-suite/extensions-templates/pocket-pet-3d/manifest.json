@@ -1,21 +1,22 @@
 {
   "title": "Pocket Pet 3D — Mochi",
-  "version": "1.0.0",
+  "version": "2.6.5",
   "keyword": "pet3d",
   "mode": "webview",
-  "icon": "sparkles",
-  "description": "Three.js 3D glossy virtual pet handheld with dangling charms, pixel-art LCD, Task Board coin sync, branching evolution, 4 mini-games, persistent Pomodoro (5-25m), Gacha & AI Talk",
+  "icon": "icon.svg",
+  "description": "Three.js 3D glossy virtual pet handheld with dangling charms, pixel-art LCD, Pixel AI Chat, 8-form Pet Customizer (unlockable by level), 12 funny themes, Ubuntu music-chill headphones & Task Board sync",
   "entry": "ui.html",
   "backend": "backend.py",
+  "ai_hint": [
+    "Manage user's 3D Pocket Pet (Mochi). Commands via `query`: status | feed [onigiri|sushi|coffee] | pet | play <guess|dino|catch|pop> <score> | focus_set <5..25> | focus_start [5..25] | focus_cancel | focus_done [5..25] | sleep | gacha | equip <item|none> | equip_bg <pastel|beach|meadow|space> | gift | recall | travel | rename <new_name>"
+  ],
   "floating": {
     "enabled": true,
-    "width": 480,
+    "width": 440,
     "height": 340,
     "always_on_top": true,
     "transparent": true,
-    "border": false
-  },
-  "ai_hint": [
-    "Manage user's 3D Pocket Pet (Mochi). Commands via `query`: status | feed [onigiri|sushi|coffee] | pet | play <guess|dino|catch|pop> <score> | focus_set <5..25> | focus_start [5..25] | focus_cancel | focus_done [5..25] | sleep | gacha | equip <item|none> | equip_bg <pastel|beach|meadow|space> | gift | recall | travel | rename <new_name>"
-  ]
+    "border": false,
+    "background": "transparent"
+  }
 }
