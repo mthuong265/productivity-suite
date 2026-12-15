@@ -1108,6 +1108,7 @@ async fn list_open_windows(query: String, state: State<'_, AppState>) -> Result<
 
             if app_class.eq_ignore_ascii_case("productivity-suite")
                 || app_class.eq_ignore_ascii_case("productivity-suite-app")
+                || app_class.eq_ignore_ascii_case("productivity-suite-pip")
             {
                 continue;
             }
@@ -2732,6 +2733,56 @@ fn grab_gtk_webview_focus(win: &tauri::WebviewWindow) {
     });
 }
 
+/// Isolate floating PiP windows from the main launcher so GNOME / Blur My Shell
+/// does not apply the launcher's frosted-glass blur to transparent PiP widgets.
+#[cfg(target_os = "linux")]
+fn configure_pip_linux_window(win: &tauri::WebviewWindow) {
+    use gtk::prelude::{GtkWindowExt, WidgetExt};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, PropMode};
+    use x11rb::wrapper::ConnectionExt as _;
+
+    if let Ok(gtk_win) = win.gtk_window() {
+        gtk_win.set_type_hint(gtk::gdk::WindowTypeHint::Utility);
+        gtk_win.set_role("productivity-suite-pip");
+        if !gtk_win.is_realized() {
+            gtk_win.realize();
+        }
+    }
+
+    if let Some(xid) = get_x11_window_id(win) {
+        if let Ok((conn, _)) = x11rb::connect(None) {
+            let _ = conn.change_property8(
+                PropMode::REPLACE,
+                xid,
+                AtomEnum::WM_CLASS,
+                AtomEnum::STRING,
+                b"productivity-suite-pip\0Productivity-Suite-PiP\0",
+            );
+            if let (Ok(wt), Ok(util)) = (
+                conn.intern_atom(false, b"_NET_WM_WINDOW_TYPE"),
+                conn.intern_atom(false, b"_NET_WM_WINDOW_TYPE_UTILITY"),
+            ) {
+                if let (Ok(wt_r), Ok(util_r)) = (wt.reply(), util.reply()) {
+                    let _ = conn.change_property32(
+                        PropMode::REPLACE,
+                        xid,
+                        wt_r.atom,
+                        AtomEnum::ATOM,
+                        &[util_r.atom],
+                    );
+                }
+            }
+            if let Ok(app_id_atom) = conn.intern_atom(false, b"_GTK_APPLICATION_ID") {
+                if let Ok(r) = app_id_atom.reply() {
+                    let _ = conn.delete_property(xid, r.atom);
+                }
+            }
+            let _ = conn.flush();
+        }
+    }
+}
+
 /// Obtain the true current X11 server timestamp (ICCCM-compliant, identical to
 /// `gdk_x11_get_server_time`) via a zero-cost temporary InputOnly window PropertyNotify.
 #[cfg(target_os = "linux")]
@@ -3605,6 +3656,162 @@ async fn ps_pick_folder(
     Ok(folder)
 }
 
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+struct FloatingBounds {
+    x: i32,
+    y: i32,
+    width: f64,
+    height: f64,
+}
+
+fn floating_bounds_path() -> PathBuf {
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".config/productivity-suite/floating-bounds.json");
+    }
+    PathBuf::from("/tmp/productivity-suite-floating-bounds.json")
+}
+
+fn load_floating_bounds() -> HashMap<String, FloatingBounds> {
+    let path = floating_bounds_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_floating_bounds_entry(label: &str, bounds: FloatingBounds) {
+    let path = floating_bounds_path();
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut map = load_floating_bounds();
+    map.insert(label.to_string(), bounds);
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = fs::write(&path, json);
+    }
+}
+
+fn sanitize_window_label(raw: &str) -> String {
+    let clean: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = clean.trim_matches('-');
+    if trimmed.is_empty() {
+        "ext".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[tauri::command]
+async fn open_floating_extension(ext_id: String, app: AppHandle) -> Result<String, String> {
+    let list = tauri::async_runtime::spawn_blocking(extensions::list_extensions)
+        .await
+        .map_err(|e| format!("Failed to list extensions: {e}"))?;
+
+    let ext = list
+        .into_iter()
+        .find(|e| e.id == ext_id || e.manifest_id == ext_id)
+        .ok_or_else(|| format!("Extension '{ext_id}' not found."))?;
+
+    if ext.mode != "webview" {
+        return Err("Only Level 2 Webview extensions support floating PiP mode.".to_string());
+    }
+    if !ext.floating.enabled {
+        return Err("Floating mode is disabled by this extension's manifest.".to_string());
+    }
+
+    let label = format!("ext-float-{}", sanitize_window_label(&ext.id));
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        if let Some(main_win) = app.get_webview_window("main") {
+            hide_main_window_clean(&app, &main_win);
+        }
+        return Ok("Focused floating window".to_string());
+    }
+
+    let float_count = app
+        .webview_windows()
+        .keys()
+        .filter(|k| k.starts_with("ext-float-"))
+        .count();
+    if float_count >= 3 {
+        return Err("Maximum 3 floating windows open. Close one first.".to_string());
+    }
+
+    let saved = load_floating_bounds().remove(&label);
+    let width = saved
+        .as_ref()
+        .map(|b| b.width)
+        .or(ext.floating.width)
+        .unwrap_or(420.0)
+        .clamp(260.0, 1200.0);
+    let height = saved
+        .as_ref()
+        .map(|b| b.height)
+        .or(ext.floating.height)
+        .unwrap_or(520.0)
+        .clamp(240.0, 900.0);
+
+    let encoded = percent_encode_query(&ext.id);
+    let bg_raw = ext.floating.background.as_deref().map(str::trim).unwrap_or("");
+    let is_transparent = ext.floating.transparent
+        || bg_raw.eq_ignore_ascii_case("transparent")
+        || bg_raw.eq_ignore_ascii_case("none");
+    let show_border = ext.floating.border.unwrap_or(!is_transparent);
+    let trans_flag = if is_transparent { "1" } else { "0" };
+    let border_flag = if show_border { "1" } else { "0" };
+    let mut query_str = format!("float.html?id={encoded}&transparent={trans_flag}&border={border_flag}");
+    if !bg_raw.is_empty() && !is_transparent {
+        query_str.push_str("&bg=");
+        query_str.push_str(&percent_encode_query(bg_raw));
+    }
+    let url = tauri::WebviewUrl::App(query_str.into());
+
+    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
+        .title(&ext.title)
+        .visible(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(ext.floating.always_on_top)
+        .skip_taskbar(true)
+        .resizable(true)
+        .inner_size(width, height)
+        .min_inner_size(260.0, 240.0)
+        .visible_on_all_workspaces(true);
+
+    if let Some(b) = saved {
+        builder = builder.position(b.x as f64, b.y as f64);
+    } else {
+        builder = builder.center();
+    }
+
+    let pip_win = builder
+        .build()
+        .map_err(|e| format!("Failed to create floating window: {e}"))?;
+
+    #[cfg(target_os = "linux")]
+    configure_pip_linux_window(&pip_win);
+
+    let _ = pip_win.show();
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        hide_main_window_clean(&app, &main_win);
+    }
+
+    Ok(format!("Opened floating PiP for {}", ext.title))
+}
+
 #[tauri::command]
 async fn check_app_update() -> Result<AppUpdateInfo, String> {
     tauri::async_runtime::spawn_blocking(|| {
@@ -3730,7 +3937,26 @@ pub fn run() {
             start_notion_auto_sync(app.handle().clone(), notion_sticky);
             Ok(())
         })
-        .on_window_event(|window, event| match event {
+        .on_window_event(|window, event| {
+            let label = window.label().to_string();
+            if label != "main" {
+                if let WindowEvent::CloseRequested { .. } = event {
+                    if label.starts_with("ext-float-") {
+                        let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                        if let (Ok(pos), Ok(size)) = (window.outer_position(), window.inner_size()) {
+                            let bounds = FloatingBounds {
+                                x: (pos.x as f64 / scale).round() as i32,
+                                y: (pos.y as f64 / scale).round() as i32,
+                                width: (size.width as f64 / scale).clamp(260.0, 1200.0),
+                                height: (size.height as f64 / scale).clamp(240.0, 900.0),
+                            };
+                            save_floating_bounds_entry(&label, bounds);
+                        }
+                    }
+                }
+                return;
+            }
+            match event {
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 if let Some(w) = window.app_handle().get_webview_window("main") {
@@ -3789,6 +4015,7 @@ pub fn run() {
                 }
             }
             _ => {}
+        }
         })
         .invoke_handler(tauri::generate_handler![
             list_commands,
@@ -3853,6 +4080,7 @@ pub fn run() {
             hide_main_window,
             ps_pick_files,
             ps_pick_folder,
+            open_floating_extension,
             check_app_update,
             install_app_update,
             check_extension_updates,

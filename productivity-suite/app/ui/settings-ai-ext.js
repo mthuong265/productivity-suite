@@ -329,6 +329,8 @@ export function createSettingsAiExt({
   // Extension View DOM
   const extTitleEl = document.getElementById("ext-view-title");
   const extMetaEl = document.getElementById("ext-view-meta");
+  const extPinBtn = document.getElementById("ext-view-pin-btn");
+  const extFloatBtn = document.getElementById("ext-view-float-btn");
   const extCopyBtn = document.getElementById("ext-view-copy-btn");
   const extDetailEl = document.getElementById("ext-detail-output");
   const extResultListEl = document.getElementById("ext-result-list");
@@ -336,13 +338,27 @@ export function createSettingsAiExt({
   const extTableActionsEl = document.getElementById("ext-table-actions");
   const extWebviewFrameEl = document.getElementById("ext-webview-frame");
 
+  let activeExtId = null;
   let activeWebviewExtId = null;
   let activeWebviewToken = null;
+
+  function syncExtPinButton() {
+    if (!extPinBtn) return;
+    if (!activeExtId) {
+      extPinBtn.classList.add("hidden");
+      return;
+    }
+    const pinned = Boolean(window.__psPinnedExt?.isPinned(activeExtId));
+    extPinBtn.classList.remove("hidden");
+    extPinBtn.classList.toggle("accent", pinned);
+    extPinBtn.textContent = pinned ? "Pinned" : "Pin";
+    extPinBtn.title = pinned ? "Unpin from Home" : "Pin to Home";
+  }
 
   function buildWebviewSrcdoc(rawHtml, token) {
     const closeScript = "</" + "script>";
     const chevronSvg = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")";
-    const bridge = `<style id="ps-theme-vars">:root{color-scheme:dark;--ps-bg:transparent;--ps-surface:rgba(255,255,255,0.045);--ps-surface-2:rgba(255,255,255,0.08);--ps-border:rgba(255,255,255,0.11);--ps-text:#f4f4f5;--ps-muted:#a1a1aa;--ps-dim:#71717a;--ps-ok:#34d399;--ps-error:#f87171;}*{box-sizing:border-box;}html,body{margin:0;padding:0;background:transparent;color:var(--ps-text);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px;}select{appearance:none!important;-webkit-appearance:none!important;background-color:rgba(22,24,30,0.88)!important;background-image:${chevronSvg}!important;background-repeat:no-repeat!important;background-position:right 7px center!important;background-size:12px 12px!important;padding-right:24px!important;color:var(--ps-text)!important;border:1px solid var(--ps-border);border-radius:6px;cursor:pointer;}select:hover{border-color:rgba(255,255,255,0.24);background-color:rgba(32,34,42,0.95)!important;}select:focus{outline:none;border-color:rgba(244,244,245,0.45);}select option{background-color:#18191e;color:#f4f4f5;}input[type="number"]::-webkit-inner-spin-button,input[type="number"]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}input[type="number"]{-moz-appearance:textfield;appearance:textfield;}::-webkit-scrollbar{width:5px;height:5px;}::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.16);border-radius:99px;}</style><script>(function(){const TOKEN=${JSON.stringify(token)};let seq=0;const pending=new Map();window.addEventListener("message",function(e){const d=e.data;if(!d||d.__ps_reply!==TOKEN)return;const p=pending.get(d.id);if(!p)return;pending.delete(d.id);if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"Bridge error"));});function call(method,args){return new Promise(function(resolve,reject){const id=++seq;pending.set(id,{resolve,reject});window.parent.postMessage({__ps_bridge:TOKEN,id,method,args},"*");});}window.ps={run:function(query){return call("run",{query:query==null?"":String(query)});},askAi:function(prompt,context){return call("askAi",{prompt:String(prompt||""),context:context==null?null:String(context)});},copy:function(text){return call("copy",{text:String(text||"")});},openUrl:function(url){return call("openUrl",{url:String(url||"")});},toast:function(message,state){return call("toast",{message:String(message||""),state:state||"done"});},setMeta:function(text){return call("setMeta",{text:String(text||"")});},pickFiles:function(opts){const o=opts||{};return call("pickFiles",{multiple:Boolean(o.multiple),title:o.title==null?null:String(o.title),extensions:Array.isArray(o.extensions)?o.extensions.map(String):null});},pickFolder:function(opts){const o=opts||{};return call("pickFolder",{title:o.title==null?null:String(o.title)});},close:function(){return call("close",{});}};window.addEventListener("keydown",function(e){if(e.key==="Escape"&&!e.defaultPrevented){const t=document.activeElement;if(!t||(t.tagName!=="INPUT"&&t.tagName!=="TEXTAREA"&&t.tagName!=="SELECT")){window.ps.close();}}});})();${closeScript}`;
+    const bridge = `<style id="ps-theme-vars">:root{color-scheme:dark;--ps-bg:transparent;--ps-surface:rgba(255,255,255,0.045);--ps-surface-2:rgba(255,255,255,0.08);--ps-border:rgba(255,255,255,0.11);--ps-text:#f4f4f5;--ps-muted:#a1a1aa;--ps-dim:#71717a;--ps-ok:#34d399;--ps-error:#f87171;}*{box-sizing:border-box;}html,body{margin:0;padding:0;background:transparent;color:var(--ps-text);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px;}select{appearance:none!important;-webkit-appearance:none!important;background-color:rgba(22,24,30,0.88)!important;background-image:${chevronSvg}!important;background-repeat:no-repeat!important;background-position:right 7px center!important;background-size:12px 12px!important;padding-right:24px!important;color:var(--ps-text)!important;border:1px solid var(--ps-border);border-radius:6px;cursor:pointer;}select:hover{border-color:rgba(255,255,255,0.24);background-color:rgba(32,34,42,0.95)!important;}select:focus{outline:none;border-color:rgba(244,244,245,0.45);}select option{background-color:#18191e;color:#f4f4f5;}input[type="number"]::-webkit-inner-spin-button,input[type="number"]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}input[type="number"]{-moz-appearance:textfield;appearance:textfield;}::-webkit-scrollbar{width:5px;height:5px;}::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.16);border-radius:99px;}</style><script>(function(){const TOKEN=${JSON.stringify(token)};let seq=0;const pending=new Map();window.addEventListener("message",function(e){const d=e.data;if(!d||d.__ps_reply!==TOKEN)return;const p=pending.get(d.id);if(!p)return;pending.delete(d.id);if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"Bridge error"));});function call(method,args){return new Promise(function(resolve,reject){const id=++seq;pending.set(id,{resolve,reject});window.parent.postMessage({__ps_bridge:TOKEN,id,method,args},"*");});}window.ps={run:function(query){return call("run",{query:query==null?"":String(query)});},askAi:function(prompt,context){return call("askAi",{prompt:String(prompt||""),context:context==null?null:String(context)});},copy:function(text){return call("copy",{text:String(text||"")});},openUrl:function(url){return call("openUrl",{url:String(url||"")});},toast:function(message,state){return call("toast",{message:String(message||""),state:state||"done"});},setMeta:function(text){return call("setMeta",{text:String(text||"")});},pickFiles:function(opts){const o=opts||{};return call("pickFiles",{multiple:Boolean(o.multiple),title:o.title==null?null:String(o.title),extensions:Array.isArray(o.extensions)?o.extensions.map(String):null});},pickFolder:function(opts){const o=opts||{};return call("pickFolder",{title:o.title==null?null:String(o.title)});},setSurface:function(){return Promise.resolve(true);},close:function(){return call("close",{});}};window.addEventListener("keydown",function(e){if(e.key==="Escape"&&!e.defaultPrevented){const t=document.activeElement;if(!t||(t.tagName!=="INPUT"&&t.tagName!=="TEXTAREA"&&t.tagName!=="SELECT")){window.ps.close();}}});})();${closeScript}`;
     const src = String(rawHtml || "");
     if (/<\/head>/i.test(src)) {
       return src.replace(/<\/head>/i, bridge + "</head>");
@@ -356,10 +372,48 @@ export function createSettingsAiExt({
   function clearExtensionWebview() {
     activeWebviewExtId = null;
     activeWebviewToken = null;
+    if (extPinBtn) {
+    extPinBtn.addEventListener("click", () => {
+      if (!activeExtId || !window.__psPinnedExt) return;
+      const nowPinned = window.__psPinnedExt.toggle(activeExtId);
+      syncExtPinButton();
+      refreshExtensionsList();
+      if (window.__psRefreshPalette) window.__psRefreshPalette();
+      setStatus("done", nowPinned ? "Pinned extension to Home." : "Unpinned extension.");
+    });
+  }
+
+  if (extFloatBtn) {
+      extFloatBtn.classList.add("hidden");
+    }
     if (extWebviewFrameEl) {
       extWebviewFrameEl.srcdoc = "";
       extWebviewFrameEl.classList.add("hidden");
     }
+  }
+
+  if (extPinBtn) {
+    extPinBtn.addEventListener("click", () => {
+      if (!activeExtId || !window.__psPinnedExt) return;
+      const nowPinned = window.__psPinnedExt.toggle(activeExtId);
+      syncExtPinButton();
+      refreshExtensionsList();
+      if (window.__psRefreshPalette) window.__psRefreshPalette();
+      setStatus("done", nowPinned ? "Pinned extension to Home." : "Unpinned extension.");
+    });
+  }
+
+  if (extFloatBtn) {
+    extFloatBtn.addEventListener("click", async () => {
+      if (!activeWebviewExtId) return;
+      try {
+        await invoke("open_floating_extension", { extId: activeWebviewExtId });
+        clearExtensionWebview();
+        if (onNavigateView) onNavigateView("palette");
+      } catch (err) {
+        setStatus("error", String(err));
+      }
+    });
   }
 
   window.addEventListener("message", async (event) => {
@@ -569,15 +623,33 @@ export function createSettingsAiExt({
             ext.version && ext.version !== "0.0.0"
               ? `<span class="cfg-ext-badge">v${escapeHtml(ext.version)}</span>`
               : "";
+          const iconHtml = ext.icon_data_url
+            ? `<img class="cfg-ext-icon" src="${ext.icon_data_url}" alt="" />`
+            : `<span class="cfg-ext-icon-fallback"><lucide-icon name="${escapeHtml(ext.icon || "terminal")}" size="14"></lucide-icon></span>`;
+          const pinned = Boolean(window.__psPinnedExt?.isPinned(ext.id));
           const row = document.createElement("div");
           row.className = "cfg-ext-item";
           row.innerHTML = `
+            ${iconHtml}
             <div class="cfg-ext-info">
               <span class="cfg-ext-name">${escapeHtml(ext.title)} ${verTag}</span>
               <span class="cfg-ext-sub">${escapeHtml(ext.description || ext.path)}</span>
             </div>
-            <span class="cfg-ext-badge">${escapeHtml(ext.mode)}</span>
+            <div class="cfg-ext-actions">
+              <button class="mini-btn cfg-ext-pin-btn ${pinned ? "accent" : ""}" type="button" title="${pinned ? "Unpin from Home" : "Pin to Home"}">${pinned ? "Pinned" : "Pin"}</button>
+              <span class="cfg-ext-badge">${escapeHtml(ext.mode)}</span>
+            </div>
           `;
+          const pinBtn = row.querySelector(".cfg-ext-pin-btn");
+          if (pinBtn) {
+            pinBtn.addEventListener("click", () => {
+              if (!window.__psPinnedExt) return;
+              window.__psPinnedExt.toggle(ext.id);
+              refreshExtensionsList();
+              syncExtPinButton();
+              if (window.__psRefreshPalette) window.__psRefreshPalette();
+            });
+          }
           extListEl.appendChild(row);
         }
       }
@@ -1284,6 +1356,8 @@ export function createSettingsAiExt({
   }
 
   function renderExtensionResult(res) {
+    activeExtId = res.ext_id || null;
+    syncExtPinButton();
     extTitleEl.textContent = res.title || "Extension";
     extDetailEl.classList.add("hidden");
     extResultListEl.classList.add("hidden");
@@ -1295,6 +1369,7 @@ export function createSettingsAiExt({
 
     if (res.kind === "webview" && typeof res.html === "string") {
       extCopyBtn.classList.add("hidden");
+      if (extFloatBtn) extFloatBtn.classList.remove("hidden");
       extMetaEl.textContent = res.text || "Mini-App";
       activeWebviewExtId = res.ext_id || null;
       activeWebviewToken = `ps_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;

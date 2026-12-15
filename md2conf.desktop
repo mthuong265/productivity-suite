@@ -1,9 +1,0 @@
-[Desktop Entry]
-Version=1.0
-Type=Application
-Name=MD2Confluence
-Comment=Chuyển Markdown sang Confluence Rich Text Clipboard
-Exec=python3 /home/thuongbm/Documents/ClipboardClipboard/md2conf_gui.py
-Icon=/home/thuongbm/Documents/ClipboardClipboard/assets/md2conf.svg
-Terminal=false
-Categories=Utility;Office;

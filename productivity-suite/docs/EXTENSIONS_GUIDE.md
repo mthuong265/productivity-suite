@@ -251,17 +251,48 @@ Khi cần giao diện tương tác phức tạp hơn bảng/danh sách (như **K
 | `await ps.setMeta(text)` | `true` | Cập nhật dòng tóm tắt nhỏ ở góc phải thanh tiêu đề Extension. |
 | `await ps.pickFiles(opts?)` | `string[]` | Mở File Manager chọn file an toàn (không bị auto-hide). `opts`: `{ multiple, title, extensions }`. |
 | `await ps.pickFolder(opts?)` | `string \| null` | Mở File Manager chọn thư mục an toàn. `opts`: `{ title }`. |
-| `await ps.close()` | `true` | Đóng Mini-App quay về Command Palette (nhấn `Esc` ngoài ô input cũng tự đóng). |
+| `await ps.setSurface(opts)` | `true` | (PiP Floating) Đổi nền & viền cửa sổ nổi lúc chạy: `{ transparent?: boolean, border?: boolean, background?: string }`. |
+| `ps.isFloating` | `boolean` | `true` nếu Mini-App đang chạy ở chế độ cửa sổ nổi PiP. |
+| `await ps.close()` | `true` | Đóng Mini-App (hoặc đóng hẳn cửa sổ PiP để giải phóng RAM). |
 
 ### Biến CSS đồng bộ Theme tự động
 Mọi Webview Mini-App tự động nhận các biến CSS sẵn trong `:root`:
 `--ps-surface`, `--ps-surface-2`, `--ps-border`, `--ps-text`, `--ps-muted`, `--ps-dim`, `--ps-ok`, `--ps-error`.
 
+### Custom Icon cho Extension
+Bạn có thể dùng icon ảnh riêng thay cho tên icon Lucide mặc định (hiển thị trên Command Palette, Pinned Home và Settings):
+- **Tự động nhận diện:** Đặt file `icon.svg`, `icon.png` hoặc `icon.webp` (tối đa 256 KB) ngay trong thư mục extension và bỏ trống `"icon"` trong `manifest.json`.
+- **Chỉ định rõ trong `manifest.json`:** Dùng đường dẫn tương đối (`"icon": "assets/logo.png"`) hoặc Data URL (`"icon": "data:image/png;base64,..."`). Không hỗ trợ `../` ra ngoài thư mục extension.
+
+### Floating PiP Window (Cửa sổ nổi không titlebar)
+Mọi Webview Mini-App có thể tách thành cửa sổ nổi kiểu Picture-in-Picture (bấm nút **Float** ở góc trên phải hoặc quick-action trên Palette; hover vào cửa sổ nổi để hiện nút kéo, ghim Always-on-Top và đóng `×`).
+
+Tùy chỉnh mặc định trong `manifest.json`:
+```json
+{
+  "floating": {
+    "enabled": true,
+    "width": 420,
+    "height": 520,
+    "always_on_top": true,
+    "transparent": false,
+    "border": true,
+    "background": "#121318"
+  }
+}
+```
+- Để extension **không có nền và không có viền** (ví dụ nhân vật 3D / widget trong suốt): đặt `"transparent": true, "border": false` (hoặc `"background": "transparent"`).
+- Để đổi nền/viền động bằng JS khi đang nổi: gọi `await window.ps.setSurface({ transparent: true, border: false })` hoặc `await window.ps.setSurface({ transparent: false, border: true, background: "#181920" })`.
+- Khi bấm đóng (`×`), cửa sổ nổi lưu vị trí/kích thước vào `~/.config/productivity-suite/floating-bounds.json` và hủy hoàn toàn WebKit process để không tốn RAM ngầm (giới hạn tối đa 3 cửa sổ PiP cùng lúc).
+
 > Tham khảo mẫu Mini-App hoàn chỉnh (kéo-thả + lưu JSON + nút AI Focus): `productivity-suite/extensions-templates/04-kanban-board/`.
 
 ---
 
-## 5. Cách chạy Extension
+## 5. Cách chạy & Pin Extension ra Trang Chính
 1. **Gõ trực tiếp tên / keyword** trong Command Palette (`Alt+Space`).
 2. **Gõ `/ext`** để liệt kê toàn bộ extension đã cài (cả Cấp 1 lẫn Cấp 2).
-3. **Nhờ AI chạy hộ (`/ai`):** Ví dụ gõ `/ai giải mã JWT trong clipboard giúp tôi` hoặc `/ai thêm thẻ "Review PR" vào cột todo trên Kanban board` → AI tự nhìn thấy extension và gọi backend trực tiếp!
+3. **Pin ra Trang Chính (Home):**
+   - Bấm nút **Pin** trong **Settings → Extensions**, nút **Pin** trên thanh tiêu đề Extension, hoặc icon **Pin** (quick action) trên dòng extension ở Command Palette.
+   - Các extension đã pin sẽ xuất hiện ngay ở nhóm **Pinned Extensions** mỗi khi mở launcher (`Alt+Space`).
+4. **Nhờ AI chạy hộ (`/ai`):** Ví dụ gõ `/ai giải mã JWT trong clipboard giúp tôi` hoặc `/ai thêm thẻ "Review PR" vào cột todo trên Kanban board` → AI tự nhìn thấy extension và gọi backend trực tiếp!

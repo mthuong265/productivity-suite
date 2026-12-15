@@ -1,8 +1,8 @@
 [package]
 name = "productivity-suite-app"
-version = "2.11.0"
+version = "2.13.2"
 edition = "2021"
-description = "Modular Rust + Tauri v2 Productivity Suite with MD2Confluence as its first module."
+description = "Modular Rust + Tauri v2 Productivity Suite for Linux."
 
 [lib]
 name = "productivity_suite_app_lib"

@@ -9,6 +9,42 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionFloatingConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub width: Option<f64>,
+    #[serde(default)]
+    pub height: Option<f64>,
+    #[serde(default = "default_true")]
+    pub always_on_top: bool,
+    #[serde(default)]
+    pub transparent: bool,
+    #[serde(default)]
+    pub border: Option<bool>,
+    #[serde(default)]
+    pub background: Option<String>,
+}
+
+impl Default for ExtensionFloatingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            width: None,
+            height: None,
+            always_on_top: true,
+            transparent: false,
+            border: None,
+            background: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UserExtension {
     pub id: String,
@@ -18,10 +54,94 @@ pub struct UserExtension {
     pub keyword: String,
     pub mode: String, // "no-view" | "clipboard" | "detail" | "list" | "table" | "webview"
     pub icon: String,
+    pub icon_data_url: Option<String>,
     pub description: String,
     pub ai_hint: String,
     pub path: String,
     pub backend_path: Option<String>,
+    pub floating: ExtensionFloatingConfig,
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        out.push(TABLE[(b0 >> 2) & 0x3f] as char);
+        out.push(TABLE[((b0 & 0x03) << 4) | ((b1 >> 4) & 0x0f)] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((b1 & 0x0f) << 2) | ((b2 >> 6) & 0x03)] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[b2 & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn resolve_extension_icon_data_url(icon_spec: &str, base_dir: Option<&Path>) -> Option<String> {
+    let trimmed = icon_spec.trim();
+    if trimmed.starts_with("data:image/") {
+        if trimmed.len() <= 350_000 {
+            return Some(trimmed.to_string());
+        }
+        return None;
+    }
+
+    let dir = base_dir?;
+    let lower = trimmed.to_lowercase();
+    let is_image_spec = lower.ends_with(".svg")
+        || lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".ico")
+        || trimmed.contains('/');
+
+    let candidates: Vec<&str> = if is_image_spec {
+        vec![trimmed]
+    } else if trimmed.is_empty() {
+        vec!["icon.svg", "icon.png", "icon.webp"]
+    } else {
+        return None;
+    };
+
+    for rel in candidates {
+        if rel.is_empty() || rel.contains("..") || Path::new(rel).is_absolute() {
+            continue;
+        }
+        let path = dir.join(rel);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&path) else {
+            continue;
+        };
+        if bytes.is_empty() || bytes.len() > 256 * 1024 {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let mime = match ext.as_str() {
+            "svg" => "image/svg+xml",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "ico" => "image/x-icon",
+            _ => continue,
+        };
+        return Some(format!("data:{mime};base64,{}", encode_base64(&bytes)));
+    }
+    None
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -244,6 +364,8 @@ pub fn parse_extension_metadata(path: &Path) -> Option<UserExtension> {
         .map(|s| s.to_string_lossy().to_string())
         .unwrap_or_else(|| fname.clone());
 
+    let icon_data_url = resolve_extension_icon_data_url(&icon, path.parent());
+
     Some(UserExtension {
         id: format!("ext:{fname}"),
         manifest_id,
@@ -252,10 +374,12 @@ pub fn parse_extension_metadata(path: &Path) -> Option<UserExtension> {
         keyword,
         mode,
         icon,
+        icon_data_url,
         description,
         ai_hint: ai_hints.join(" "),
         path: path.to_string_lossy().to_string(),
         backend_path: None,
+        floating: ExtensionFloatingConfig::default(),
     })
 }
 
@@ -281,6 +405,8 @@ struct FolderExtensionManifest {
     entry: String,
     #[serde(default)]
     backend: String,
+    #[serde(default)]
+    floating: ExtensionFloatingConfig,
 }
 
 pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
@@ -326,7 +452,7 @@ pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
         })
         .map(|p| p.to_string_lossy().to_string());
 
-    let (manifest_id, version, title, keyword, mode, icon, description, ai_hint) = if let Some(m) = manifest {
+    let (manifest_id, version, title, keyword, mode, icon, description, ai_hint, floating) = if let Some(m) = manifest {
         let hint = match m.ai_hint {
             serde_json::Value::String(s) => s.trim().to_string(),
             serde_json::Value::Array(arr) => arr
@@ -370,6 +496,7 @@ pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
             },
             m.description.trim().to_string(),
             hint,
+            m.floating,
         )
     } else {
         (
@@ -381,7 +508,18 @@ pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
             "app-window".to_string(),
             String::new(),
             String::new(),
+            ExtensionFloatingConfig::default(),
         )
+    };
+
+    let icon_data_url = resolve_extension_icon_data_url(
+        if icon == "app-window" { "" } else { &icon },
+        Some(dir),
+    );
+    let fallback_icon = if icon.trim().is_empty() || icon.contains('/') || icon.contains('.') {
+        "app-window".to_string()
+    } else {
+        icon
     };
 
     Some(UserExtension {
@@ -391,11 +529,13 @@ pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
         title,
         keyword,
         mode,
-        icon,
+        icon: fallback_icon,
+        icon_data_url,
         description,
         ai_hint,
         path: entry_path.to_string_lossy().to_string(),
         backend_path,
+        floating,
     })
 }
 
@@ -717,6 +857,84 @@ mod tests {
         let html_meta = parse_extension_metadata(&html_file).unwrap();
         assert_eq!(html_meta.title, "Mini Calc");
         assert_eq!(html_meta.mode, "webview");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_floating_manifest_defaults_and_overrides() {
+        let root = env::temp_dir().join("ps_ext_floating_test");
+        let _ = fs::remove_dir_all(&root);
+        let def_dir = root.join("default-ext");
+        let custom_dir = root.join("custom-ext");
+        fs::create_dir_all(&def_dir).unwrap();
+        fs::create_dir_all(&custom_dir).unwrap();
+
+        fs::write(def_dir.join("manifest.json"), r#"{"title":"Default"}"#).unwrap();
+        fs::write(def_dir.join("ui.html"), "<div>ok</div>").unwrap();
+        let def_meta = parse_folder_extension(&def_dir).unwrap();
+        assert!(def_meta.floating.enabled);
+        assert!(def_meta.floating.always_on_top);
+        assert!(!def_meta.floating.transparent);
+        assert!(def_meta.floating.width.is_none());
+        assert!(def_meta.floating.height.is_none());
+
+        fs::write(
+            custom_dir.join("manifest.json"),
+            r#"{"title":"Custom","floating":{"enabled":true,"width":360,"height":480,"always_on_top":false,"transparent":true,"border":false,"background":"transparent"}}"#,
+        )
+        .unwrap();
+        fs::write(custom_dir.join("ui.html"), "<div>ok</div>").unwrap();
+        let custom_meta = parse_folder_extension(&custom_dir).unwrap();
+        assert!(custom_meta.floating.enabled);
+        assert_eq!(custom_meta.floating.width, Some(360.0));
+        assert_eq!(custom_meta.floating.height, Some(480.0));
+        assert!(!custom_meta.floating.always_on_top);
+        assert!(custom_meta.floating.transparent);
+        assert_eq!(custom_meta.floating.border, Some(false));
+        assert_eq!(custom_meta.floating.background.as_deref(), Some("transparent"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_custom_extension_icons_and_blocks_traversal() {
+        let root = env::temp_dir().join("ps_ext_icon_test");
+        let _ = fs::remove_dir_all(&root);
+        let app_dir = root.join("icon-ext");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("ui.html"), "<div>ok</div>").unwrap();
+        fs::write(app_dir.join("icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>").unwrap();
+
+        // Auto-detected icon.svg when manifest omits icon
+        fs::write(app_dir.join("manifest.json"), r#"{"title":"Auto Icon"}"#).unwrap();
+        let auto_meta = parse_folder_extension(&app_dir).unwrap();
+        assert!(auto_meta
+            .icon_data_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("data:image/svg+xml;base64,"));
+
+        // Explicit data:image URL
+        fs::write(
+            app_dir.join("manifest.json"),
+            r#"{"title":"Data Icon","icon":"data:image/png;base64,iVBORw0KGgo="}"#,
+        )
+        .unwrap();
+        let data_meta = parse_folder_extension(&app_dir).unwrap();
+        assert_eq!(
+            data_meta.icon_data_url.as_deref(),
+            Some("data:image/png;base64,iVBORw0KGgo=")
+        );
+
+        // Path traversal rejected
+        fs::write(
+            app_dir.join("manifest.json"),
+            r#"{"title":"Bad Icon","icon":"../secret.png"}"#,
+        )
+        .unwrap();
+        let bad_meta = parse_folder_extension(&app_dir).unwrap();
+        assert!(bad_meta.icon_data_url.is_none());
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Floating Extension</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      color: #f4f4f5;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+      user-select: none;
+    }
+
+    .pip-shell {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: 14px;
+      overflow: hidden;
+      background: #121318;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+    }
+
+    body.pip-transparent .pip-shell {
+      background: transparent;
+      box-shadow: none;
+    }
+
+    body.pip-no-border .pip-shell {
+      border: 0;
+      box-shadow: none;
+    }
+
+    #pip-frame {
+      width: 100%;
+      height: 100%;
+      border: 0;
+      display: block;
+      background: transparent;
+    }
+
+    .pip-drag-strip {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 92px;
+      height: 10px;
+      z-index: 9998;
+      cursor: grab;
+    }
+    .pip-drag-strip:active {
+      cursor: grabbing;
+    }
+
+    .pip-controls {
+      position: fixed;
+      top: 8px;
+      right: 8px;
+      z-index: 9999;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(18, 19, 24, 0.86);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 140ms ease;
+    }
+
+    body:hover .pip-controls,
+    body.pip-hovered .pip-controls,
+    .pip-controls:focus-within {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .pip-btn {
+      width: 24px;
+      height: 24px;
+      border: 0;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: transparent;
+      color: #a1a1aa;
+      cursor: pointer;
+      padding: 0;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .pip-btn:hover {
+      background: rgba(255, 255, 255, 0.12);
+      color: #f4f4f5;
+    }
+
+    #pip-drag-btn {
+      cursor: grab;
+    }
+    #pip-drag-btn:active {
+      cursor: grabbing;
+    }
+
+    #pip-pin-btn.active {
+      color: #60a5fa;
+      background: rgba(96, 165, 250, 0.16);
+    }
+
+    #pip-close-btn:hover {
+      background: rgba(248, 113, 113, 0.24);
+      color: #fca5a5;
+    }
+
+    .pip-resize-grip {
+      position: fixed;
+      right: 3px;
+      bottom: 3px;
+      width: 14px;
+      height: 14px;
+      z-index: 9998;
+      cursor: nwse-resize;
+      opacity: 0;
+      transition: opacity 140ms ease;
+      display: flex;
+      align-items: flex-end;
+      justify-content: flex-end;
+      color: rgba(255, 255, 255, 0.55);
+      pointer-events: none;
+    }
+
+    body:hover .pip-resize-grip,
+    body.pip-hovered .pip-resize-grip {
+      opacity: 0.55;
+      pointer-events: auto;
+    }
+
+    .pip-resize-grip:hover {
+      opacity: 1 !important;
+    }
+
+    .pip-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 10px;
+      transform: translateX(-50%) translateY(8px);
+      z-index: 9999;
+      max-width: calc(100% - 28px);
+      padding: 5px 11px;
+      border-radius: 999px;
+      background: rgba(18, 19, 24, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #e4e4e7;
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 140ms ease, transform 140ms ease;
+    }
+
+    .pip-toast.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .pip-toast.error {
+      border-color: rgba(248, 113, 113, 0.45);
+      color: #fca5a5;
+    }
+
+    .pip-error-box {
+      display: none;
+      padding: 24px 18px;
+      font-size: 13px;
+      color: #fca5a5;
+      text-align: center;
+    }
+
+    .pip-error-box.visible {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <div class="pip-shell">
+    <div class="pip-drag-strip" id="pip-drag-strip" title="Drag PiP window"></div>
+
+    <div class="pip-controls" id="pip-controls">
+      <button class="pip-btn" id="pip-drag-btn" type="button" title="Drag window" aria-label="Drag window">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor">
+          <circle cx="9" cy="6" r="1.5"></circle>
+          <circle cx="15" cy="6" r="1.5"></circle>
+          <circle cx="9" cy="12" r="1.5"></circle>
+          <circle cx="15" cy="12" r="1.5"></circle>
+          <circle cx="9" cy="18" r="1.5"></circle>
+          <circle cx="15" cy="18" r="1.5"></circle>
+        </svg>
+      </button>
+      <button class="pip-btn active" id="pip-pin-btn" type="button" title="Toggle Always on Top" aria-label="Toggle Always on Top">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 17v5"></path>
+          <path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"></path>
+        </svg>
+      </button>
+      <button class="pip-btn" id="pip-close-btn" type="button" title="Close PiP" aria-label="Close PiP">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 6 6 18"></path>
+          <path d="m6 6 12 12"></path>
+        </svg>
+      </button>
+    </div>
+
+    <div class="pip-error-box" id="pip-error"></div>
+
+    <iframe
+      id="pip-frame"
+      sandbox="allow-scripts allow-forms"
+      referrerpolicy="no-referrer"
+    ></iframe>
+
+    <div class="pip-resize-grip" id="pip-resize-grip" title="Resize">
+      <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="M11 5L5 11"></path>
+        <path d="M11 9L9 11"></path>
+      </svg>
+    </div>
+
+    <div class="pip-toast" id="pip-toast"></div>
+  </div>
+
+  <script src="float.js"></script>
+</body>
+</html>

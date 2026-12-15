@@ -57,6 +57,48 @@ const translateEntriesEl = document.getElementById("translate-entries");
 const translateCopyBtn = document.getElementById("translate-copy-btn");
 
 let userExtensions = [];
+
+const PINNED_EXTENSIONS_KEY = "ps_pinned_extensions_v1";
+
+function getPinnedExtensionIds() {
+  try {
+    const raw = localStorage.getItem(PINNED_EXTENSIONS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function isExtensionPinned(extId) {
+  if (!extId) return false;
+  return getPinnedExtensionIds().includes(extId);
+}
+
+function togglePinExtension(extId) {
+  if (!extId) return false;
+  const list = getPinnedExtensionIds();
+  const idx = list.indexOf(extId);
+  let nowPinned = false;
+  if (idx >= 0) {
+    list.splice(idx, 1);
+  } else {
+    list.push(extId);
+    nowPinned = true;
+  }
+  try {
+    localStorage.setItem(PINNED_EXTENSIONS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore
+  }
+  return nowPinned;
+}
+
+window.__psPinnedExt = {
+  getIds: getPinnedExtensionIds,
+  isPinned: isExtensionPinned,
+  toggle: togglePinExtension,
+};
 let pixelWaveEnabled = true;
 let activePrimarySelection = null;
 let scratchSaveTimer = null;
@@ -670,6 +712,28 @@ function getQuickActionsForItem(item) {
       },
     ];
   }
+  if (item.kind === "extension" && item.id) {
+    const pinned = isExtensionPinned(item.id);
+    const actions = [
+      {
+        icon: "pin",
+        title: pinned ? "Unpin from Home" : "Pin to Home",
+        run: () => {
+          const nowPinned = togglePinExtension(item.id);
+          setStatus("done", nowPinned ? `Pinned "${item.title}" to Home` : `Unpinned "${item.title}"`);
+          applyPaletteFilter();
+        },
+      },
+    ];
+    if (item.tag === "webview") {
+      actions.push({
+        icon: "external-link",
+        title: "Float as PiP window",
+        run: () => runAsyncTask("open_floating_extension", { extId: item.id }),
+      });
+    }
+    return actions;
+  }
   return [];
 }
 
@@ -910,6 +974,7 @@ async function applyPaletteFilter() {
           query: sub,
           category: "Extensions",
           icon: e.icon || "terminal",
+          iconDataUrl: e.icon_data_url || null,
           tag: e.mode,
           enabled: true,
         }));
@@ -1088,6 +1153,22 @@ async function applyPaletteFilter() {
       }))
     : [];
 
+  const pinnedExts = !q
+    ? userExtensions
+        .filter((e) => isExtensionPinned(e.id))
+        .map((e) => ({
+          kind: "extension",
+          id: e.id,
+          title: e.title,
+          query: "",
+          category: "Pinned Extensions",
+          icon: e.icon || "terminal",
+          iconDataUrl: e.icon_data_url || null,
+          tag: e.mode,
+          enabled: true,
+        }))
+    : [];
+
   const matchedExts = userExtensions
     .filter((e) => {
       if (!q) return false;
@@ -1101,11 +1182,12 @@ async function applyPaletteFilter() {
       query: "",
       category: "Extensions",
       icon: e.icon || "terminal",
+      iconDataUrl: e.icon_data_url || null,
       tag: e.mode,
       enabled: true,
     }));
 
-  paletteItems = [...contextItems, ...matchedTabs, ...matchedWindows, ...matchedApps, ...matchedCmds, ...matchedExts, ...matchedFiles];
+  paletteItems = [...contextItems, ...pinnedExts, ...matchedTabs, ...matchedWindows, ...matchedApps, ...matchedCmds, ...matchedExts, ...matchedFiles];
 
   // 6. Web & Dictionary actions (always available alongside Search Google when typing >= 2 chars)
   if (q.length >= 2 && !activeCalc) {
@@ -1830,6 +1912,8 @@ const settingsAiExt = createSettingsAiExt({
     switchView(targetView);
   },
 });
+
+window.__psRefreshPalette = applyPaletteFilter;
 
 const imageEditor = createImageEditor({
   invoke,
