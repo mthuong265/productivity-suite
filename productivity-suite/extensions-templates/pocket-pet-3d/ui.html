@@ -3638,7 +3638,7 @@
       renderer.shadowMap.type = THREE.PCFSoftShadowMap;
       stageEl.appendChild(renderer.domElement);
 
-      // Office HDRI Environment Map
+      // Office HDRI Environment Map (bright vibrant shell, paired with anti-glare LCD glass!)
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envScene = new THREE.Scene();
       envScene.background = new THREE.Color(0x2d323b);
@@ -3649,18 +3649,14 @@
         );
         m.position.set(...pos); m.rotation.set(...rot); envScene.add(m);
       };
-      // Gentle Office HDRI (calm straight-on, soft ambient window reflections when tilted)
       addHdrPanel(10, 7, 2.2, 2.45, 2.85, [-9.5, 4.2, 6.2], [0, Math.PI / 3.1, 0]);
       for (let i = -2; i <= 2; i++) addHdrPanel(10.2, 0.28, 0.30, 0.33, 0.37, [-9.2, 4.2 + i * 1.25, 6.1], [0, Math.PI / 3.1, 0]);
-      // Soft upper-left window + blinds angled so straight-on view has zero harsh glare
       addHdrPanel(5.8, 4.2, 1.35, 1.48, 1.68, [-5.6, 4.6, 9.8], [0.22, 0.44, 0]);
       for (let i = -2; i <= 2; i++) addHdrPanel(6.0, 0.24, 0.16, 0.18, 0.22, [-5.5, 4.6 + i * 0.80, 9.6], [0.22, 0.44, 0]);
-      // Warm diffused office ceiling light strips
       addHdrPanel(9, 2.2, 2.2, 2.12, 1.95, [-2.5, 9.5, 3.0], [Math.PI / 2, 0, 0]);
       addHdrPanel(9, 2.2, 2.0, 1.94, 1.82, [5.5, 9.5, -1.0], [Math.PI / 2, 0, 0]);
       addHdrPanel(6.5, 0.9, 1.25, 1.22, 1.15, [4.2, 5.8, 9.4], [0.42, -0.32, -0.18]);
       addHdrPanel(7, 5, 0.95, 1.05, 1.25, [10.0, 1.5, 4.5], [0, -Math.PI / 2.4, 0]);
-      // Very gentle front room bounce (keeps chrome silver without glaring straight into eyes)
       addHdrPanel(12, 4.5, 0.46, 0.49, 0.54, [0.0, 1.2, 12.2], [0, 0, 0]);
       addHdrPanel(12, 2.5, 0.36, 0.39, 0.42, [2.0, -4.2, 10.5], [0, 0, 0]);
       addHdrPanel(24, 24, 0.48, 0.40, 0.32, [0, -8.5, 0], [-Math.PI / 2, 0, 0]);
@@ -3897,16 +3893,16 @@
         new THREE.MeshPhysicalMaterial({
           color: 0x000000,
           transparent: true,
-          opacity: 1.0,
+          opacity: 0.48,
           blending: THREE.AdditiveBlending,
           alphaMap: glassMaskTex,
-          roughness: 0.055,
-          metalness: 0.06,
+          roughness: 0.10,
+          metalness: 0.04,
           ior: 1.50,
-          reflectivity: 0.85,
-          clearcoat: 0.88,
-          clearcoatRoughness: 0.045,
-          envMapIntensity: 0.72,
+          reflectivity: 0.62,
+          clearcoat: 0.58,
+          clearcoatRoughness: 0.08,
+          envMapIntensity: 0.42,
           depthWrite: false,
         })
       );
@@ -3933,6 +3929,7 @@
         new THREE.MeshBasicMaterial({
           map: new THREE.CanvasTexture(glintCanvas),
           transparent: true,
+          opacity: 0.65,
           blending: THREE.AdditiveBlending,
           depthWrite: false,
         })
