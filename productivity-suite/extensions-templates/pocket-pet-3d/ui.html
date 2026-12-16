@@ -425,8 +425,8 @@
         if (!c.unlocked || screenCultDrops.length >= 2) return;
         const itemId = pickCultDropItem(c);
         const it = CULT_ITEM_BY_ID[itemId] || CULT_ITEMS_UI[0];
-        const leftSide = Math.random() < 0.5;
-        const x = leftSide ? (74 + Math.random() * 125) : (435 + Math.random() * 125);
+        const leftSide = !showMusicDeck() && Math.random() < 0.5;
+        const x = leftSide ? (74 + Math.random() * 125) : (360 + Math.random() * 200);
         const y = 248 + Math.random() * 70;
         screenCultDrops.push({
           id: 'cdrop_' + Math.floor(now) + '_' + Math.floor(Math.random() * 999),
@@ -606,12 +606,250 @@
       let isImeComposing = false;
       let telexEnabled = true;
       let imeCompText = '';
-      let musicState = { playing: false, player: '', title: '', artist: '' };
+      const DEMO_PLAYLIST = [
+        { title: 'Lạ Lùng (Lo-Fi Ver.)', artist: 'Vũ.', genre: 'lo-fi chill', bpm: 82, dance_style: 'chill', energy: 0.44, length: 224 },
+        { title: 'Chạy Ngay Đi (City Pop)', artist: 'Sơn Tùng M-TP', genre: 'city pop', bpm: 116, dance_style: 'bounce', energy: 0.74, length: 248 },
+        { title: 'Lối Nhỏ (Boom Bap)', artist: 'Đen Vâu', genre: 'hip-hop rap', bpm: 94, dance_style: 'headbang', energy: 0.78, length: 252 },
+        { title: 'Waiting For You (Remix)', artist: 'MONO', genre: 'vinahouse edm', bpm: 138, dance_style: 'rave', energy: 0.94, length: 215 },
+      ];
+      let demoTrackIdx = 1;
+      let musicState = { playing: false, paused: false, player: '', title: '', artist: '', genre: '', position: 0, length: 0, bpm: 108, dance_style: 'bounce', energy: 0.7 };
+      let musicSyncAt = performance.now();
       let manualMusicChill = false;
       let musicPollBusy = false;
-      function isChillingMusic() {
-        return (Boolean(musicState && musicState.playing) || manualMusicChill)
+      let musicStyleOverride = 'auto'; // 'auto' | 'chill' | 'bounce' | 'headbang' | 'rave'
+      let tapTempoTimes = [];
+      let tapBpm = 0;
+      let beatOriginAt = performance.now();
+      let albumArtImg = null;
+      let albumArtSrc = '';
+      let albumArtReady = false;
+      function syncAlbumArt(url) {
+        const clean = (url || '').trim();
+        if (clean === albumArtSrc) return;
+        albumArtSrc = clean;
+        albumArtReady = false;
+        albumArtImg = null;
+        if (!clean) return;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          if (albumArtSrc === clean && img.naturalWidth > 0) {
+            albumArtImg = img;
+            albumArtReady = true;
+            lastLcdDraw = 0;
+          }
+        };
+        img.onerror = () => { if (albumArtSrc === clean) albumArtReady = false; };
+        img.src = clean;
+      }
+
+      let musicQuipText = '';
+      let musicQuipUntil = 0;
+      let musicQuipBusy = false;
+      let lastMusicQuips = [];
+
+      function showMusicQuip(msg, ms = 4200) {
+        if (!msg) return;
+        musicQuipText = String(msg).replace(/\s+/g, ' ').trim().slice(0, 110);
+        musicQuipUntil = performance.now() + ms;
+        lastLcdDraw = 0;
+      }
+
+      async function triggerMusicTapQuip() {
+        sfx('jump');
+        spawnParticles(484, 286, 'spark', 8);
+        if (musicQuipBusy) return;
+        const mb = getMusicBeatInfo(performance.now());
+        const title = (musicState && musicState.title) ? musicState.title : 'bài này';
+        const artist = (musicState && musicState.artist) ? musicState.artist : '';
+        const songLabel = artist ? `"${title}" của ${artist}` : `"${title}"`;
+
+        const fallbackPool = {
+          chill: [
+            `Nghe ${title} xong tao muốn bỏ làm đi ngủ luôn má ơi~`,
+            `Nhạc này chill vãi chưởng, đúng gu mấy đứa lười chạy deadline!`,
+            `Bài ${title} sâu lắng ghê, làm tao nhớ người yêu cũ dù chưa có bồ.`,
+            `Tắt máy đi ngủ đi ní, nghe ${title} sao làm việc nổi nữa!`,
+          ],
+          bounce: [
+            `Bài ${title} cuốn vãi ò, nhún muốn rớt cái tai nghe luôn!`,
+            `Đỉnh vãi ní ơi! Mở ${title} lên là hết thấy mệt với sếp liền!`,
+            `Nhạc gì nghe yêu đời vãi đạn, cho tao xin thêm đĩa nữa cốt ơi!`,
+            `Tay thì gõ phím mà mông tao tự giật theo ${title} luôn rồi nè!`,
+          ],
+          headbang: [
+            `Bass bài ${title} đập rớt não luôn má ơi, gắt vãi chưởng!`,
+            `Gật muốn trật cổ với ${title} rồi nè, chất chơi quá tình iu!`,
+            `Mở ${title} cỡ này thì KPI cũng phải né sang một bên nha mày!`,
+            `Nhạc căng đét, tao đang rap nhẩm theo mà thiếu hơi quá cốt ơi!`,
+          ],
+          rave: [
+            `Quẩy ${title} muốn tụt quần luôn ní ơi!! Hết nước chấm!!`,
+            `Lên nóc nhà là lên nóc nhà! Bài này đập banh cái máy tao mất!`,
+            `Ê mày mở ${title} giờ này là tính cho tao bay màu khỏi bàn làm việc hả?!`,
+            `Quẩy căng vãi đạn!! Ai cản được Mochi lúc này nữa!!`,
+          ],
+        };
+        const pickFallback = () => {
+          const list = fallbackPool[mb.style] || fallbackPool.bounce;
+          const fresh = list.filter(q => !lastMusicQuips.includes(q));
+          const pool = fresh.length ? fresh : list;
+          const picked = pool[Math.floor(Math.random() * pool.length)];
+          lastMusicQuips.push(picked);
+          if (lastMusicQuips.length > 4) lastMusicQuips.shift();
+          return picked;
+        };
+
+        if (window.ps && typeof window.ps.askAi === 'function') {
+          musicQuipBusy = true;
+          showMusicQuip('Đang phiêu...', 1800);
+          try {
+            const recent = lastMusicQuips.slice(-3).map(s => `"${s}"`).join(' | ');
+            const prompt = [
+              `Bạn là ${S.pet.name}, thú ảo GenZ siêu lầy lội, cợt nhã đang đeo tai nghe nhảy theo bài hát ${songLabel} (vibe: ${mb.style}).`,
+              `User vừa chọc vào người bạn trên sàn nhảy.`,
+              `Hãy nói ĐÚNG 1 câu ngắn (tối đa 16 từ tiếng Việt) thật vui, lầy, cà khịa/tục nhẹ kiểu GenZ thân thiết (tao/mày, ní, bồ, cốt, vãi chưởng, má ơi...) bình luận trực tiếp về bài hát này hoặc tâm trạng đang nghe bài này.`,
+              `KHÔNG mở đầu rào đón, KHÔNG giải thích, KHÔNG lặp lại câu cũ.`,
+              recent ? `Tránh lặp lại: ${recent}` : '',
+            ].filter(Boolean).join('\n');
+            const res = await window.ps.askAi(prompt, `Bài đang phát: ${songLabel}`);
+            const ans = res && res.answer ? String(res.answer).replace(/^["'\s]+|["'\s]+$/g, '').trim() : '';
+            if (ans) {
+              lastMusicQuips.push(ans);
+              if (lastMusicQuips.length > 4) lastMusicQuips.shift();
+              showMusicQuip(ans, 4500);
+            } else {
+              showMusicQuip(pickFallback(), 4200);
+            }
+          } catch (_) {
+            showMusicQuip(pickFallback(), 4200);
+          } finally {
+            musicQuipBusy = false;
+          }
+        } else {
+          showMusicQuip(pickFallback(), 4200);
+        }
+      }
+
+      let musicMinimized = false;
+      function hasActiveMusic() {
+        return (Boolean(musicState && (musicState.playing || musicState.paused)) || manualMusicChill)
           && !S.pet.sleeping && !S.pet.traveling && screen === 'main';
+      }
+      function showMusicDeck() {
+        return !musicMinimized && hasActiveMusic();
+      }
+      function isChillingMusic() {
+        return (Boolean(musicState && musicState.playing) || (manualMusicChill && !musicState.paused))
+          && !S.pet.sleeping && !S.pet.traveling && screen === 'main';
+      }
+      function getMusicBeatInfo(now) {
+        const playing = isChillingMusic();
+        const rawBpm = tapBpm > 0 ? tapBpm : (Number(musicState && musicState.bpm) || 108);
+        const bpm = Math.max(60, Math.min(180, Math.round(rawBpm)));
+        const autoStyle = (musicState && musicState.dance_style) || (bpm >= 126 ? 'rave' : (bpm <= 92 ? 'chill' : 'bounce'));
+        const style = musicStyleOverride === 'auto' ? autoStyle : musicStyleOverride;
+        const beatMs = 60000 / bpm;
+        const elapsed = Math.max(0, now - beatOriginAt);
+        const beatFloat = elapsed / beatMs;
+        const beatIdx = Math.floor(beatFloat);
+        const beatPhase = beatFloat - beatIdx; // 0..1
+        const beatKick = playing ? Math.pow(1 - beatPhase, 3) : 0;
+        return { playing, bpm, style, beatPhase, beatKick, beatIdx, beatFloat };
+      }
+      function tapMusicTempo() {
+        const now = performance.now();
+        sfx('click');
+        tapTempoTimes = tapTempoTimes.filter(t => now - t < 2400);
+        tapTempoTimes.push(now);
+        beatOriginAt = now;
+        if (tapTempoTimes.length >= 2) {
+          let sum = 0;
+          for (let i = 1; i < tapTempoTimes.length; i++) sum += (tapTempoTimes[i] - tapTempoTimes[i - 1]);
+          const avgMs = sum / (tapTempoTimes.length - 1);
+          if (avgMs > 300 && avgMs < 1100) {
+            tapBpm = Math.max(60, Math.min(180, Math.round(60000 / avgMs)));
+            showSpeech(`Nhịp bắt được: ${tapBpm} BPM!`, 1800);
+          }
+        }
+        lastLcdDraw = 0;
+      }
+      function cycleDanceStyle() {
+        const order = ['auto', 'chill', 'bounce', 'headbang', 'rave'];
+        const next = order[(order.indexOf(musicStyleOverride) + 1) % order.length];
+        musicStyleOverride = next;
+        sfx('click');
+        const names = { auto: 'Tự động theo nhạc', chill: 'Chill Lắc Lư', bounce: 'Bounce Nhún Nhảy', headbang: 'Headbang Cực Cháy', rave: 'Rave Quẩy Tới Bến' };
+        showSpeech(`Điệu nhảy: ${names[next]}!`, 2000);
+        lastLcdDraw = 0;
+      }
+      function syncMusicShellUI() {
+        const playBtn = document.getElementById('mPlayBtn');
+        if (!playBtn) return;
+        const active = isChillingMusic();
+        playBtn.textContent = active ? '❚❚' : '▶';
+        playBtn.classList.toggle('playing', active);
+      }
+      function loadDemoTrack(idx, autoPlay = true) {
+        demoTrackIdx = (idx + DEMO_PLAYLIST.length) % DEMO_PLAYLIST.length;
+        const tr = DEMO_PLAYLIST[demoTrackIdx];
+        manualMusicChill = true;
+        tapBpm = 0;
+        musicState = {
+          playing: autoPlay,
+          paused: !autoPlay,
+          player: 'Pocket Hi-Fi',
+          title: tr.title,
+          artist: tr.artist,
+          genre: tr.genre,
+          position: 18,
+          length: tr.length,
+          bpm: tr.bpm,
+          dance_style: tr.dance_style,
+          energy: tr.energy,
+        };
+        musicSyncAt = performance.now();
+        beatOriginAt = performance.now();
+        syncMusicShellUI();
+        lastLcdDraw = 0;
+      }
+      async function controlMusic(action) {
+        sfx('click');
+        S.pet.sleeping = false;
+        musicMinimized = false;
+        if (window.ps && typeof window.ps.run === 'function' && !manualMusicChill) {
+          try {
+            const res = await window.ps.run(`music_ctrl ${action}`);
+            if (res && res.json && res.json.music && (res.json.music.playing || res.json.music.paused || res.json.music.title)) {
+              musicState = res.json.music;
+              syncAlbumArt(musicState.art_url || "");
+              musicSyncAt = performance.now();
+              tapBpm = 0;
+              syncMusicShellUI();
+              lastLcdDraw = 0;
+              return;
+            }
+          } catch (e) {}
+        }
+        // Fallback / Demo Pocket Hi-Fi mode when no desktop player is running or in preview
+        if (action === 'next') {
+          loadDemoTrack(demoTrackIdx + 1, true);
+        } else if (action === 'previous') {
+          loadDemoTrack(demoTrackIdx - 1, true);
+        } else {
+          if (!manualMusicChill && !musicState.playing && !musicState.paused) {
+            loadDemoTrack(demoTrackIdx, true);
+          } else {
+            const willPlay = !musicState.playing;
+            musicState.playing = willPlay;
+            musicState.paused = !willPlay;
+            musicSyncAt = performance.now();
+            beatOriginAt = performance.now();
+            syncMusicShellUI();
+            lastLcdDraw = 0;
+          }
+        }
       }
       function showSpeech(msg, ms = 4000) {
         if (!msg) return;
@@ -1929,11 +2167,31 @@
         const form = S.pet.form || 'kitten';
         const sleeping = S.pet.sleeping && !happy;
         const chilling = !sleeping && !happy && isChillingMusic();
-        const beat = now * 0.0112;
+        const mBeat = getMusicBeatInfo(now);
+        const beat = mBeat.beatFloat * Math.PI * 2;
+        let danceBob = 0;
+        let chillSwayX = 0;
+        if (chilling) {
+          const ph = mBeat.beatPhase;
+          const kick = mBeat.beatKick;
+          const side = (mBeat.beatIdx % 2 === 0) ? 1 : -1;
+          if (mBeat.style === 'chill') {
+            danceBob = Math.sin(mBeat.beatFloat * Math.PI) * 3.5;
+            chillSwayX = Math.sin(mBeat.beatFloat * Math.PI * 0.5) * 6.5;
+          } else if (mBeat.style === 'bounce') {
+            danceBob = -Math.sin(ph * Math.PI) * 11.0;
+            chillSwayX = side * Math.sin(ph * Math.PI) * 9.0;
+          } else if (mBeat.style === 'headbang') {
+            danceBob = kick * 11.5 - 3.0;
+            chillSwayX = Math.sin(mBeat.beatFloat * Math.PI) * 4.5;
+          } else { // rave
+            danceBob = -Math.abs(Math.sin(ph * Math.PI * 2)) * 15.0;
+            chillSwayX = side * Math.sin(ph * Math.PI) * 14.0;
+          }
+        }
         const bob = sleeping
           ? Math.sin(now * 0.0024) * 2.8
-          : (chilling ? -Math.abs(Math.sin(beat)) * 7.2 : Math.sin(now * 0.0065) * 5.2);
-        const chillSwayX = chilling ? Math.sin(beat * 0.5) * 5.0 : 0;
+          : (chilling ? danceBob : Math.sin(now * 0.0065) * 5.2);
         const walkHop = petMoving && !sleeping && !happy && !chilling ? -Math.abs(Math.sin(now * 0.016)) * 10 : 0;
         const jump = happy ? -Math.abs(Math.sin(now * 0.015)) * 28 : 0;
         const x = Math.round(cx + chillSwayX);
@@ -2258,25 +2516,36 @@
           px(x + 49, y - 25, 4, 14, pulse);
         }
 
-        // Floating pixel music notes rising from Mochi while chilling
+        // Beat-synced pixel music notes & strobe sparkles rising from Mochi
         if (chilling) {
+          const speed = mBeat.bpm / 180000;
           const notes = [
             { sym: '♪', dx: -68, phase: 0.0, col: '#fde047' },
-            { sym: '♫', dx:  56, phase: 1.9, col: '#38bdf8' },
-            { sym: '♪', dx:  22, phase: 3.6, col: '#f472b6' },
+            { sym: '♫', dx:  56, phase: 0.35, col: '#38bdf8' },
+            { sym: '♪', dx:  22, phase: 0.68, col: '#f472b6' },
           ];
           ctx.save();
           ctx.font = '800 22px "Inter", "Segoe UI", system-ui, sans-serif';
           notes.forEach((n) => {
-            const prog = ((now * 0.00055 + n.phase) % 1);
-            const nx = x + n.dx + Math.sin(prog * Math.PI * 2 + n.phase) * 10;
-            const ny = y - 48 - prog * 68;
+            const prog = ((now * speed + n.phase) % 1);
+            const nx = Math.round(x + n.dx + Math.sin(prog * Math.PI * 2 + n.phase * 6) * 10);
+            const ny = Math.round(y - 48 - prog * 66);
             ctx.globalAlpha = Math.sin(prog * Math.PI) * 0.95;
             ctx.fillStyle = '#161e2e';
             ctx.fillText(n.sym, nx + 2, ny + 2);
             ctx.fillStyle = n.col;
             ctx.fillText(n.sym, nx, ny);
           });
+          // Extra pixel beat-pulse rings/sparkles on Rave or Headbang downbeats!
+          if (mBeat.beatKick > 0.45 && (mBeat.style === 'rave' || mBeat.style === 'headbang')) {
+            const c1 = mBeat.style === 'rave' ? '#f472b6' : '#facc15';
+            px(x - 74, y - 22, 6, 6, c1);
+            px(x + 68, y - 22, 6, 6, '#38bdf8');
+            if (mBeat.style === 'rave') {
+              px(x - 44, y - 76, 6, 6, '#fde047');
+              px(x + 40, y - 76, 6, 6, '#4ade80');
+            }
+          }
           ctx.restore();
         }
       }
@@ -2870,38 +3139,465 @@
         ctx.fillText(sendLbl, sendX + Math.round((sendW - ctx.measureText(sendLbl).width) / 2), inY + 27);
       }
 
-      // Subtle Pixel Music Equalizer & Now-Playing pill at bottom of LCD when chilling
-      function drawMusicChillBar(now) {
-        if (!isChillingMusic()) return;
-        const label = (musicState.title && musicState.artist)
-          ? `${musicState.title} — ${musicState.artist}`
-          : (musicState.title || (musicState.player ? `Đang phát (${musicState.player})` : 'Lo-Fi Chill Mode'));
-        ctx.save();
-        ctx.font = `700 16px ${SANS}`;
-        const clipped = label.length > 34 ? label.slice(0, 33) + '…' : label;
-        const tw = ctx.measureText(clipped).width;
-        const bw = Math.min(W - 44, Math.ceil(tw) + 66);
-        const bh = 30;
-        const bx = Math.round((W - bw) / 2);
-        const by = H - 38;
+      // 4 Bespoke Pure Pixel-Art Dance Stage Backgrounds (Right Half x=326..640)
+      function drawMusicStageBg(style, now, mb) {
+        const sx = 326, sw = W - sx;
+        const beat = mb.beatFloat;
+        const kick = mb.beatKick;
 
-        px(bx - 2, by, bw + 4, bh, '#0b111d');
-        px(bx, by - 2, bw, bh + 4, '#0b111d');
-        px(bx, by, bw, bh, 'rgba(15, 23, 42, 0.86)');
-
-        // 4 pixel equalizer bars dancing to the groove
-        const beat = now * 0.0112;
-        const eqCols = ['#2dd4bf', '#38bdf8', '#f472b6', '#fde047'];
-        for (let i = 0; i < 4; i++) {
-          const h = 5 + Math.round(Math.abs(Math.sin(beat * (1.2 + i * 0.35) + i * 1.3)) * 13);
-          px(bx + 12 + i * 7, by + bh - 6 - h, 5, h, eqCols[i]);
+        if (style === 'chill') {
+          // 1. CHILL: Lo-Fi Twilight Pastel Sky + Drifting Pixel Clouds + Meadow Flowers
+          px(sx, 0, sw, 96, '#c4b5fd');
+          px(sx, 96, sw, 86, '#ddd6fe');
+          px(sx, 182, sw, 78, '#fbcfe8');
+          px(sx, 260, sw, 68, '#fed7aa');
+          // Soft twinkling pixel stars
+          [[360, 38], [412, 64], [520, 32], [588, 58], [472, 82], [608, 108]].forEach(([x, y], i) => {
+            const on = Math.floor(now / 420 + i) % 2 === 0;
+            px(x, y, 4, 4, on ? '#fffbeb' : '#ede9fe');
+          });
+          // Slow drifting pixel clouds
+          const cShift = Math.floor((now * 0.008) % 90);
+          const drawCloud = (cx, cy) => {
+            px(cx, cy + 8, 52, 12, 'rgba(255,255,255,0.75)');
+            px(cx + 8, cy, 34, 12, 'rgba(255,255,255,0.85)');
+            px(cx + 16, cy - 6, 18, 8, 'rgba(255,255,255,0.9)');
+          };
+          drawCloud(sx + 20 + (cShift % 60), 124);
+          drawCloud(sx + 186 - (cShift % 50), 156);
+          // Warm twilight meadow floor
+          px(sx, 324, sw, 10, '#86efac');
+          px(sx, 334, sw, H - 334, '#4ade80');
+          px(sx, 368, sw, H - 368, '#22c55e');
+          // Tiny swaying pixel flowers
+          const sway = Math.round(Math.sin(beat * Math.PI * 0.5)) * 2;
+          [[358, 354, '#f472b6'], [392, 384, '#fde047'], [440, 366, '#fb7185'], [534, 352, '#fef08a']].forEach(([fx, fy, col]) => {
+            px(fx + 2, fy + 6, 4, 10, '#15803d');
+            px(fx + sway, fy, 8, 8, col);
+            px(fx + 2 + sway, fy + 2, 4, 4, '#ffffff');
+          });
+        } else if (style === 'bounce') {
+          // 2. BOUNCE: City Pop Sunlit Beach + Retro Striped Sun + Shimmering Ocean
+          px(sx, 0, sw, 110, '#38bdf8');
+          px(sx, 110, sw, 90, '#7dd3fc');
+          px(sx, 200, sw, 68, '#bae6fd');
+          // Retro Pixel Striped Sun
+          const sunX = 484, sunY = 186;
+          px(sunX - 44, sunY - 26, 88, 52, '#fde047');
+          px(sunX - 28, sunY - 42, 56, 84, '#fde047');
+          px(sunX - 38, sunY - 34, 76, 68, '#facc15');
+          // Sunset scanline stripes across lower half of sun
+          px(sunX - 44, sunY + 4, 88, 4, '#fb923c');
+          px(sunX - 42, sunY + 14, 84, 5, '#f97316');
+          px(sunX - 36, sunY + 24, 72, 6, '#bae6fd');
+          // Shimmering ocean band
+          px(sx, 266, sw, 56, '#0284c7');
+          px(sx, 272, sw, 4, '#38bdf8');
+          const waveShift = Math.floor(beat * 16) % 24;
+          for (let wx = sx + 12; wx < W - 16; wx += 44) {
+            px(wx + (waveShift % 12), 286, 20, 4, '#7dd3fc');
+            px(wx + 16 - (waveShift % 12), 302, 16, 4, '#bae6fd');
+          }
+          // Golden sunlit boardwalk / beach floor
+          px(sx, 322, sw, 12, '#fde68a');
+          px(sx, 334, sw, H - 334, '#f59e0b');
+          px(sx, 366, sw, H - 366, '#d97706');
+          // Bouncing pixel stars on downbeat
+          if (kick > 0.35) {
+            px(358, 52, 6, 6, '#fffbeb');
+            px(604, 74, 6, 6, '#fde047');
+          }
+        } else if (style === 'headbang') {
+          // 3. HEADBANG: Underground Rooftop Night Skyline + Neon Bass Wall
+          px(sx, 0, sw, 150, '#0f172a');
+          px(sx, 150, sw, 110, '#1e1b4b');
+          px(sx, 260, sw, 64, '#312e81');
+          // Pixel city skyline buildings
+          const bldgs = [
+            [334, 156, 48, 168], [386, 124, 54, 200], [446, 174, 42, 150],
+            [494, 112, 58, 212], [558, 146, 44, 178], [604, 168, 36, 156]
+          ];
+          bldgs.forEach(([bx, by, bw, bh], bi) => {
+            px(bx, by, bw, bh, '#0b1120');
+            // Glowing pixel apartment windows
+            for (let wy = by + 12; wy < 306; wy += 18) {
+              for (let wx = bx + 8; wx < bx + bw - 10; wx += 14) {
+                if ((wx + wy + bi * 7) % 3 !== 0) {
+                  px(wx, wy, 6, 8, (wx + bi) % 2 === 0 ? '#facc15' : '#38bdf8');
+                }
+              }
+            }
+          });
+          // Bass-reactive pixel skyline glow strip along rooftop ledge
+          const bassH = 6 + Math.round(kick * 18);
+          for (let i = 0; i < 12; i++) {
+            const h = Math.max(4, Math.round(bassH * (0.5 + 0.5 * Math.abs(Math.sin(beat * 2 + i)))));
+            px(sx + 8 + i * 26, 324 - h, 20, h, i % 2 === 0 ? '#f59e0b' : '#fb7185');
+          }
+          // Concrete rooftop floor
+          px(sx, 324, sw, 8, '#64748b');
+          px(sx, 332, sw, H - 332, '#334155');
+          px(sx, 366, sw, H - 366, '#1e293b');
+        } else {
+          // 4. RAVE: Cyber Club + Sweeping Pixel Spotlights + Lit Checkered Dance Floor!
+          px(sx, 0, sw, 324, '#09071a');
+          px(sx, 140, sw, 184, '#1b0b38');
+          // Sweeping pixel spotlight beams from top corners
+          const sweep = Math.round(Math.sin(beat * Math.PI) * 56);
+          for (let step = 0; step < 12; step++) {
+            const y = step * 26;
+            const w = 16 + step * 8;
+            px(344 + step * 10 + Math.round(sweep * (step / 12)), y, w, 24, 'rgba(244,114,182,0.16)');
+            px(612 - step * 10 - w - Math.round(sweep * (step / 12)), y, w, 24, 'rgba(45,212,191,0.16)');
+          }
+          // Background pixel speaker towers
+          px(sx + 10, 210, 44, 114, '#111827');
+          px(W - 54, 210, 44, 114, '#111827');
+          [sx + 18, W - 46].forEach((tx) => {
+            px(tx, 224, 28, 28, kick > 0.35 ? '#f472b6' : '#312e81');
+            px(tx + 6, 230, 16, 16, '#09071a');
+            px(tx, 266, 28, 36, kick > 0.35 ? '#2dd4bf' : '#1e1b4b');
+            px(tx + 6, 274, 16, 20, '#09071a');
+          });
+          // Lit Checkered Pixel Dance Floor Tiles!
+          const tileCols = ['#f472b6', '#2dd4bf', '#facc15', '#a855f7'];
+          const beatShift = mb.beatIdx % 4;
+          for (let r = 0; r < 4; r++) {
+            for (let c = 0; c < 8; c++) {
+              const tx = sx + c * 40;
+              const ty = 324 + r * 28;
+              const lit = (r + c + beatShift) % 2 === 0;
+              const col = tileCols[(c + r + beatShift) % tileCols.length];
+              px(tx, ty, 38, 26, lit ? col : '#1e1b4b');
+              if (lit) px(tx + 4, ty + 4, 30, 6, 'rgba(255,255,255,0.35)');
+            }
+          }
         }
-
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(clipped, bx + 48, by + 21);
-        ctx.restore();
       }
 
+      // Pure Pixel-Art Split-Screen Turntable Music Player (Clean Minimal Left Deck + Right Mochi Stage)
+      function drawPixelAlbumCover(x, y, size, style) {
+        px(x - 2, y - 2, size + 4, size + 4, '#0b111d');
+        if (albumArtReady && albumArtImg && albumArtImg.naturalWidth > 0) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          const iw = albumArtImg.naturalWidth, ih = albumArtImg.naturalHeight;
+          const side = Math.min(iw, ih);
+          const sx = Math.floor((iw - side) / 2);
+          const sy = Math.floor((ih - side) / 2);
+          ctx.drawImage(albumArtImg, sx, sy, side, side, x, y, size, size);
+          ctx.restore();
+          return;
+        }
+        // Default cute pixel-art cover when track has no thumbnail
+        const palettes = {
+          chill:    { sky: '#fbcfe8', mid: '#f9a8d4', ground: '#bef264', acc: '#f472b6', tree: '#ec4899' },
+          bounce:   { sky: '#bae6fd', mid: '#7dd3fc', ground: '#fde68a', acc: '#fb923c', tree: '#f59e0b' },
+          headbang: { sky: '#312e81', mid: '#4338ca', ground: '#1e1b4b', acc: '#facc15', tree: '#a855f7' },
+          rave:     { sky: '#1e1b4b', mid: '#701a75', ground: '#0f172a', acc: '#2dd4bf', tree: '#f43f5e' },
+        };
+        const pal = palettes[style] || palettes.chill;
+        px(x, y, size, Math.round(size * 0.46), pal.sky);
+        px(x, y + Math.round(size * 0.46), size, Math.round(size * 0.28), pal.mid);
+        px(x, y + Math.round(size * 0.74), size, size - Math.round(size * 0.74), pal.ground);
+        // Pixel tree on left
+        px(x + 16, y + 58, 10, 44, '#78350f');
+        px(x + 6, y + 36, 30, 24, pal.tree);
+        px(x + 10, y + 28, 22, 10, pal.acc);
+        // Mini pixel Mochi on right
+        const mx = x + 76, my = y + 70;
+        px(mx - 2, my - 2, 34, 30, '#161e2e');
+        px(mx, my, 30, 26, '#ffffff');
+        px(mx + 5, my + 8, 4, 4, '#161e2e');
+        px(mx + 21, my + 8, 4, 4, '#161e2e');
+        px(mx + 12, my + 14, 6, 4, '#f43f5e');
+        // Minimal pixel clouds/sparkles
+        px(x + 12, y + 12, 26, 8, 'rgba(255,255,255,0.72)');
+        px(x + size - 22, y + 24, 6, 6, '#fef08a');
+        px(x + 48, y + 32, 4, 4, '#ffffff');
+      }
+
+      function drawPixelBoombox(x, y, beatKick) {
+        px(x + 12, y - 8, 36, 4, '#161e2e');
+        px(x + 12, y - 4, 4, 6, '#161e2e');
+        px(x + 44, y - 4, 4, 6, '#161e2e');
+        px(x, y, 60, 34, '#161e2e');
+        px(x + 2, y + 2, 56, 30, '#cbd5e1');
+        px(x + 2, y + 2, 56, 4, '#f8fafc');
+        px(x + 2, y + 28, 56, 4, '#94a3b8');
+        px(x + 22, y + 8, 16, 12, '#1e293b');
+        px(x + 25, y + 12, 4, 4, '#fde047');
+        px(x + 31, y + 12, 4, 4, '#fde047');
+        const pulse = beatKick > 0.35 ? 2 : 0;
+        [x + 6, x + 40].forEach((sx) => {
+          px(sx, y + 10, 14, 16, '#1e293b');
+          px(sx + 2 - Math.floor(pulse / 2), y + 12 - Math.floor(pulse / 2), 10 + pulse, 12 + pulse, '#475569');
+          px(sx + 5, y + 15, 4, 6, beatKick > 0.4 ? '#38bdf8' : '#0f172a');
+        });
+      }
+
+      function drawMusicChillBar(now) {
+        // When user closed the turntable panel while music is still active, show a small pixel reopen button!
+        if (musicMinimized && hasActiveMusic()) {
+          const mb = getMusicBeatInfo(now);
+          const bx = W - 46, by = 52, bw = 34, bh = 30;
+          const hov = hoveredHotspotId === 'mp_reopen';
+          px(bx + 2, by + bh, bw - 4, 2, 'rgba(11,13,16,0.38)');
+          px(bx + 2, by, bw - 4, bh, hov ? '#334155' : '#181a1f');
+          px(bx, by + 2, bw, bh - 4, hov ? '#334155' : '#181a1f');
+          px(bx + 2, by, bw - 4, 2, '#0b0d10');
+          px(bx + 2, by + bh - 2, bw - 4, 2, '#0b0d10');
+          px(bx, by + 2, 2, bh - 4, '#0b0d10');
+          px(bx + bw - 2, by + 2, 2, bh - 4, '#0b0d10');
+          // Mini spinning pixel vinyl icon inside button
+          const vcx = bx + 17, vcy = by + 15;
+          px(vcx - 8, vcy - 6, 16, 12, '#0b0d10');
+          px(vcx - 6, vcy - 8, 12, 16, '#0b0d10');
+          px(vcx - 6, vcy - 6, 12, 12, '#27272a');
+          const sp = mb.playing ? (Math.floor(mb.beatFloat * 4) % 4) : 0;
+          const dot = [[-4, -4], [2, -4], [2, 2], [-4, 2]][sp];
+          px(vcx + dot[0], vcy + dot[1], 2, 2, '#9ca3af');
+          px(vcx - 3, vcy - 3, 6, 6, mb.playing ? '#f5b82e' : '#14b89c');
+          px(vcx - 1, vcy - 1, 2, 2, '#0b0d10');
+          touchHotspots.push({
+            id: 'mp_reopen', x: bx, y: by, w: bw, h: bh,
+            action: () => { sfx('click'); musicMinimized = false; lastLcdDraw = 0; }
+          });
+          return;
+        }
+        if (!showMusicDeck()) return;
+        const mb = getMusicBeatInfo(now);
+        syncAlbumArt(musicState && musicState.art_url ? musicState.art_url : '');
+        const splitX = 326;
+        const styleCols = { chill: '#38bdf8', bounce: '#2dd4bf', headbang: '#f59e0b', rave: '#f472b6' };
+        const lblCol = styleCols[mb.style] || '#2dd4bf';
+
+        // ============================================================
+        // LEFT PANEL (0..326): CLEAN MINIMAL PIXEL TURNTABLE DECK
+        // ============================================================
+        px(0, 0, splitX, H, '#23262b');
+        // Matte header (0..76)
+        px(0, 0, splitX, 76, '#181a1f');
+        px(0, 74, splitX, 2, '#0b0d10');
+        px(0, 76, splitX, 2, '#343942');
+
+        // Track Title + Artist
+        const titleTxt = musicState.title || (musicState.player ? `Đang phát (${musicState.player})` : 'Đang phát nhạc');
+        const artistTxt = musicState.artist || (musicState.player || '');
+        ctx.save();
+        ctx.beginPath(); ctx.rect(14, 8, splitX - 54, 34); ctx.clip();
+        ctx.font = `800 20px ${SANS}`;
+        const tw = ctx.measureText(titleTxt).width;
+        let tScrollX = 16;
+        if (tw > splitX - 60 && mb.playing) {
+          const span = tw + 46;
+          tScrollX = 16 - Math.floor((now * 0.032) % span);
+        }
+        ctx.fillStyle = '#f8fafc';
+        ctx.fillText(titleTxt, tScrollX, 34);
+        if (tw > splitX - 60 && mb.playing) ctx.fillText(titleTxt, tScrollX + tw + 46, 34);
+        ctx.restore();
+
+        if (artistTxt) {
+          ctx.fillStyle = '#9ca3af';
+          ctx.font = `600 13px ${SANS}`;
+          const artClip = artistTxt.length > 34 ? artistTxt.slice(0, 33) + '…' : artistTxt;
+          ctx.fillText(artClip, 16, 57);
+        }
+
+        // Minimize button (top-right of header)
+        const minHov = hoveredHotspotId === 'mp_min';
+        px(splitX - 36, 14, 24, 24, '#0b0d10');
+        px(splitX - 34, 16, 20, 20, minHov ? '#ef4444' : '#333842');
+        ctx.fillStyle = '#f8fafc'; ctx.font = `900 13px ${SANS}`;
+        ctx.fillText('✕', splitX - 29, 31);
+        touchHotspots.push({ id: 'mp_min', x: splitX - 36, y: 14, w: 24, h: 24, action: () => { sfx('click'); musicMinimized = true; lastLcdDraw = 0; } });
+
+        // CENTER HERO: SPACIOUS PIXEL TURNTABLE + OVERLAPPING COVER ART (y=102..276)
+        const tx = 112, ty = 104, tw2 = 200, th2 = 166;
+        px(tx, ty, tw2, th2, '#0b0d10');
+        px(tx + 2, ty + 2, tw2 - 4, th2 - 4, '#2d3138');
+        px(tx + 2, ty + 2, tw2 - 4, 2, '#4b525e');
+
+        // Spinning Pixel Vinyl Disc (centered at vcx=192, vcy=187, r=64)
+        const vcx = 192, vcy = 187;
+        px(vcx - 64, vcy - 40, 128, 80, '#0b0d10');
+        px(vcx - 40, vcy - 64, 80, 128, '#0b0d10');
+        px(vcx - 56, vcy - 52, 112, 104, '#0b0d10');
+        px(vcx - 52, vcy - 56, 104, 112, '#0b0d10');
+        // Silver strobe dots along rim
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2 + (mb.playing ? mb.beatFloat * 0.6 : 0);
+          const rx = Math.round((vcx + Math.cos(a) * 58) / 2) * 2;
+          const ry = Math.round((vcy + Math.sin(a) * 58) / 2) * 2;
+          px(rx, ry, 2, 2, '#9ca3af');
+        }
+        // Vinyl grooves
+        px(vcx - 50, vcy - 34, 100, 68, '#18181b');
+        px(vcx - 34, vcy - 50, 68, 100, '#18181b');
+        px(vcx - 42, vcy - 42, 84, 84, '#1f1f23');
+        // Rotating pixel sheen (4 crisp angles synced to BPM)
+        const spinStep = mb.playing ? (Math.floor(mb.beatFloat * 4) % 4) : 0;
+        const sheenOffsets = [
+          [[-34, -28], [-26, -34], [26, 28], [32, 24]],
+          [[-4, -40], [2, -40], [-4, 36], [2, 36]],
+          [[24, -32], [32, -26], [-32, 24], [-26, 32]],
+          [[-40, -4], [-40, 2], [36, -4], [36, 2]],
+        ][spinStep];
+        sheenOffsets.forEach(([ox, oy]) => px(vcx + ox, vcy + oy, 6, 6, '#52525b'));
+
+        // Center Vinyl Label (mini thumbnail if available, else themed pixel label)
+        px(vcx - 18, vcy - 18, 36, 36, '#0b0d10');
+        if (albumArtReady && albumArtImg && albumArtImg.naturalWidth > 0) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          const iw = albumArtImg.naturalWidth, ih = albumArtImg.naturalHeight;
+          const side = Math.min(iw, ih);
+          ctx.drawImage(albumArtImg, Math.floor((iw - side) / 2), Math.floor((ih - side) / 2), side, side, vcx - 16, vcy - 16, 32, 32);
+          ctx.restore();
+        } else {
+          px(vcx - 16, vcy - 16, 32, 32, lblCol);
+          px(vcx - 12, vcy - 12, 24, 6, 'rgba(255,255,255,0.45)');
+        }
+        px(vcx - 3, vcy - 3, 6, 6, '#e5e7eb');
+        px(vcx - 1, vcy - 1, 2, 2, '#0b0d10');
+
+        // Pixel Tonearm (swings onto vinyl when playing, rests when paused)
+        const pivX = 272, pivY = 128;
+        px(pivX - 9, pivY - 9, 18, 18, '#0b0d10');
+        px(pivX - 7, pivY - 7, 14, 14, '#9ca3af');
+        px(pivX - 3, pivY - 3, 6, 6, '#374151');
+        const armSteps = mb.playing
+          ? [[270, 138], [266, 150], [260, 162], [254, 174], [246, 186], [238, 196]]
+          : [[274, 138], [276, 152], [276, 166], [276, 180], [276, 194], [274, 208]];
+        armSteps.forEach(([ax, ay]) => {
+          px(ax - 2, ay, 6, 12, '#0b0d10');
+          px(ax, ay + 1, 3, 10, '#e5e7eb');
+        });
+        const head = armSteps[armSteps.length - 1];
+        px(head[0] - 4, head[1] + 6, 10, 10, '#18181b');
+        px(head[0] - 2, head[1] + 8, 6, 4, lblCol);
+
+        // Subtle Pitch Fader on right of turntable
+        const fx = 296, fy = 158, fh = 92;
+        px(fx, fy, 8, fh, '#0b0d10');
+        px(fx + 2, fy + 2, 4, fh - 4, '#181a1f');
+        const bpmPct = Math.max(0, Math.min(1, (mb.bpm - 65) / 90));
+        const knobY = Math.round(fy + fh - 14 - bpmPct * (fh - 18));
+        px(fx - 4, knobY, 16, 10, '#0b0d10');
+        px(fx - 2, knobY + 2, 12, 6, '#e5e7eb');
+
+        // Overlapping Square Album Thumbnail on left (134x134)
+        drawPixelAlbumCover(16, 120, 134, mb.style);
+
+        // Time Readout + Clean Pixel Scrubber Bar (y=302..338)
+        const livePos = musicState.length > 0
+          ? Math.min(musicState.length, (musicState.position || 0) + (mb.playing ? Math.floor((now - musicSyncAt) / 1000) : 0))
+          : 0;
+        const fmtT = (sec) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+        const timeStr = musicState.length > 0 ? `${fmtT(livePos)} / ${fmtT(musicState.length)}` : (mb.playing ? '' : 'PAUSED');
+        if (timeStr) {
+          ctx.fillStyle = '#cbd5e1'; ctx.font = `700 12px ${SANS}`;
+          ctx.fillText(timeStr, splitX - 16 - ctx.measureText(timeStr).width, 314);
+        }
+
+        const pbx = 16, pby = 326, pbw = splitX - 32, pbh = 8;
+        px(pbx, pby, pbw, pbh, '#0b0d10');
+        px(pbx + 2, pby + 2, pbw - 4, pbh - 4, '#374151');
+        const progPct = musicState.length > 0
+          ? Math.min(1, livePos / musicState.length)
+          : (mb.playing ? ((now * 0.00008) % 1) : 0.35);
+        const fillW = Math.max(6, Math.round((pbw - 4) * progPct));
+        px(pbx + 2, pby + 2, fillW, pbh - 4, '#e5e7eb');
+        const thumbX = Math.min(pbx + pbw - 10, pbx + fillW - 4);
+        px(thumbX, pby - 4, 12, 16, '#0b0d10');
+        px(thumbX + 2, pby - 2, 8, 12, '#ffffff');
+
+        // 3 Clean Tactile Pixel Playback Buttons (|◀, ▶/❚❚, ▶|)
+        const cBtns = [
+          { id: 'mp_prev', x: 44,  y: 358, w: 66, h: 48, fill: '#333842', fg: '#f8fafc', lbl: '|◀', fn: () => controlMusic('previous') },
+          { id: 'mp_play', x: 118, y: 358, w: 92, h: 48, fill: mb.playing ? '#f5b82e' : '#14b89c', fg: '#0b0d10', lbl: mb.playing ? '❚❚' : '▶', fn: () => controlMusic('play-pause') },
+          { id: 'mp_next', x: 218, y: 358, w: 66, h: 48, fill: '#333842', fg: '#f8fafc', lbl: '▶|', fn: () => controlMusic('next') },
+        ];
+        cBtns.forEach((b) => {
+          const hov = hoveredHotspotId === b.id;
+          const by = b.y + (hov ? -2 : 0);
+          px(b.x + 2, by + b.h, b.w - 4, 3, '#0b0d10');
+          px(b.x + 2, by, b.w - 4, b.h, b.fill);
+          px(b.x, by + 2, b.w, b.h - 4, b.fill);
+          px(b.x + 4, by + 2, b.w - 8, 3, 'rgba(255,255,255,0.34)');
+          px(b.x + 2, by + b.h - 5, b.w - 4, 3, 'rgba(0,0,0,0.25)');
+          px(b.x + 2, by, b.w - 4, 2, '#0b0d10');
+          px(b.x + 2, by + b.h - 2, b.w - 4, 2, '#0b0d10');
+          px(b.x, by + 2, 2, b.h - 4, '#0b0d10');
+          px(b.x + b.w - 2, by + 2, 2, b.h - 4, '#0b0d10');
+          ctx.fillStyle = b.fg; ctx.font = `900 17px ${SANS}`;
+          ctx.fillText(b.lbl, b.x + Math.round((b.w - ctx.measureText(b.lbl).width) / 2), by + 30);
+          touchHotspots.push({ id: b.id, x: b.x, y: b.y, w: b.w, h: b.h, action: b.fn });
+        });
+
+        // Crisp 4px Pixel Split Divider
+        px(splitX, 0, 4, H, '#0b0d10');
+        px(splitX + 4, 0, 2, H, 'rgba(255,255,255,0.28)');
+
+        // ============================================================
+        // RIGHT STAGE (330..640): PURE IMMERSIVE DANCE FLOOR (NO HUD!)
+        // ============================================================
+
+        // Tap Mochi on the dance floor to get a short cheeky AI quip about the song!
+        touchHotspots.push({
+          id: 'music_mochi_tap',
+          x: 414, y: 214, w: 140, h: 148,
+          action: () => triggerMusicTapQuip()
+        });
+
+        // Show compact right-stage pixel speech bubble ONLY briefly after tapping Mochi (never hangs!)
+        if (musicQuipText && now < musicQuipUntil) {
+          const fade = Math.min(1, (musicQuipUntil - now) / 350);
+          ctx.save();
+          ctx.globalAlpha = fade;
+          ctx.font = `800 15px ${SANS}`;
+          const maxW = 248;
+          const words = musicQuipText.split(' ');
+          const lines = [];
+          let cur = '';
+          for (const w of words) {
+            const test = cur ? cur + ' ' + w : w;
+            if (ctx.measureText(test).width > maxW && cur) {
+              lines.push(cur);
+              cur = w;
+            } else cur = test;
+          }
+          if (cur) lines.push(cur);
+          const visLines = lines.slice(0, 3);
+          const lineH = 20;
+          const bh = 22 + visLines.length * lineH;
+          const bw = 276;
+          const bx = 346;
+          const by = Math.max(24, 178 - bh);
+          px(bx + 2, by + bh, bw - 4, 3, 'rgba(22,30,46,0.22)');
+          px(bx + 2, by, bw - 4, bh, '#ffffff');
+          px(bx, by + 2, bw, bh - 4, '#ffffff');
+          px(bx + 2, by, bw - 4, 2, '#161e2e');
+          px(bx + 2, by + bh - 2, bw - 4, 2, '#161e2e');
+          px(bx, by + 2, 2, bh - 4, '#161e2e');
+          px(bx + bw - 2, by + 2, 2, bh - 4, '#161e2e');
+          // Pixel speech tail pointing to Mochi
+          px(476, by + bh - 2, 16, 4, '#ffffff');
+          px(478, by + bh + 2, 12, 6, '#161e2e');
+          px(480, by + bh + 2, 8, 4, '#ffffff');
+          px(482, by + bh + 8, 6, 4, '#161e2e');
+          ctx.fillStyle = '#161e2e';
+          visLines.forEach((ln, idx) => {
+            ctx.fillText(ln, bx + Math.round((bw - ctx.measureText(ln).width) / 2), by + 24 + idx * lineH);
+          });
+          ctx.restore();
+        }
+
+        // Pixel Retro Boombox on Mochi's dance stage (click to cycle dance style)
+        drawPixelBoombox(564, 366, mb.beatKick);
+        touchHotspots.push({ id: 'boombox_style', x: 560, y: 356, w: 68, h: 48, action: () => cycleDanceStyle() });
+      }
 
       // Clean, Self-Explanatory Touch Menu (High-legibility typography for compact windows)
       function drawTouchMenu(title, accent, items, infoLines = []) {
@@ -3047,7 +3743,12 @@
       function renderLcd(now) {
         touchHotspots = [];
         drawBackground(now);
-        drawTopHud();
+        if (showMusicDeck()) {
+          const mbBg = getMusicBeatInfo(now);
+          drawMusicStageBg(mbBg.style, now, mbBg);
+        } else {
+          drawTopHud();
+        }
 
         for (let i = fxParticles.length - 1; i >= 0; i--) {
           const pt = fxParticles[i];
@@ -4119,7 +4820,7 @@
           if (inTribResultM && tribulationFx.outcome === 'fail') {
             ctx.translate((Math.random() - 0.5) * 12, (Math.random() - 0.5) * 10);
           }
-          if (mainCult && mainCult.unlocked && mainCult.info) {
+          if (mainCult && mainCult.unlocked && mainCult.info && !showMusicDeck()) {
             const cCol = inTribChargeM ? '#facc15' : mainCult.info.col;
             if (cultFx.bagua) {
               drawBaguaFormation(petX, GROUND_Y - 46, 56, cCol, now, inTribChargeM ? 6.0 : (isIdleMeditating ? 1.05 : 0.55));
@@ -4144,7 +4845,10 @@
             }
           }
           const medFloat = isIdleMeditating ? (7 + Math.sin(now * 0.0042) * 4) : (now < meditateFxUntil ? 8 + Math.sin(now * 0.005) * 4 : 0);
-          drawMochi(petX, GROUND_Y - 24 - medFloat, now, now < ascendUntil || (inTribResultM && tribulationFx.outcome === 'ok'), activeMood);
+          const inSplitM = showMusicDeck();
+          const drawMX = inSplitM ? 484 : petX;
+          const drawMY = inSplitM ? (GROUND_Y - 26) : (GROUND_Y - 24 - medFloat);
+          drawMochi(drawMX, drawMY, now, now < ascendUntil || (inTribResultM && tribulationFx.outcome === 'ok'), activeMood);
           if ((inTribResultM && tribulationFx.outcome === 'fail') || now < charredUntil) {
             drawCharredOverlay(petX, GROUND_Y - 24 - medFloat, now);
           }
@@ -4212,19 +4916,19 @@
         }
         drawMusicChillBar(now);
 
-        if (giftAvailable) {
+        if (!showMusicDeck() && giftAvailable) {
           px(104, GROUND_Y - 28, 48, 40, '#e11d48');
           px(124, GROUND_Y - 28, 8, 40, '#fde047');
           px(104, GROUND_Y - 12, 48, 8, '#fde047');
         }
-        if (hasPoop) {
+        if (!showMusicDeck() && hasPoop) {
           px(480, GROUND_Y - 8, 40, 20, '#78350f');
           px(488, GROUND_Y - 22, 24, 14, '#92400e');
           px(496, GROUND_Y - 32, 8, 10, '#b45309');
         }
 
         // Render Pure Pixel-Art Collectible Drops on Main Screen
-        if (screen === 'main' && screenCultDrops.length) {
+        if (screen === 'main' && !showMusicDeck() && screenCultDrops.length) {
           for (let i = screenCultDrops.length - 1; i >= 0; i--) {
             const dr = screenCultDrops[i];
             if (now > dr.expiresAt) { screenCultDrops.splice(i, 1); continue; }
@@ -4259,7 +4963,7 @@
         }
 
         // Render Stepped Pixel Floating Tags ("+7 Linh Khí", "+1 Linh Thạch")
-        if (floatingQiTexts.length) {
+        if (!showMusicDeck() && floatingQiTexts.length) {
           for (let i = floatingQiTexts.length - 1; i >= 0; i--) {
             const ft = floatingQiTexts[i];
             const age = now - ft.bornAt;
@@ -4280,7 +4984,7 @@
         }
 
         // Compact Pixel-Art Cartridge Cultivation Dock on main screen (LV 50+ only)
-        if (screen === 'main' && S.pet.cultivation && S.pet.cultivation.unlocked) {
+        if (screen === 'main' && S.pet.cultivation && S.pet.cultivation.unlocked && !showMusicDeck()) {
           const mc = ensureClientCultivation(S.pet);
           const mi = mc.info;
           const barY = H - 42;
@@ -6457,10 +7161,16 @@
           const res = await window.ps.run('music');
           if (res && res.json && res.json.music && typeof res.json.music.playing === 'boolean') {
             const wasPlaying = Boolean(musicState && musicState.playing);
-            musicState = res.json.music;
-            if (musicState.playing && !wasPlaying) {
-              manualMusicChill = false;
-              lastLcdDraw = 0;
+            if (!manualMusicChill || res.json.music.playing) {
+              musicState = res.json.music;
+              syncAlbumArt(musicState.art_url || "");
+              musicSyncAt = performance.now();
+              if (musicState.playing && !wasPlaying) {
+                manualMusicChill = false;
+                beatOriginAt = performance.now();
+                lastLcdDraw = 0;
+              }
+              syncMusicShellUI();
             }
           }
           if (res && res.json && res.json.task_board) {
