@@ -12,6 +12,8 @@
 
 import datetime as dt
 import base64
+import hashlib
+import urllib.request
 import json
 import urllib.parse
 import os
@@ -393,6 +395,29 @@ def _resolve_art_url(raw_url):
         except Exception:
             return ""
     if u.startswith("https://") or u.startswith("http://"):
+        # Cache remote thumbnail as data URI in /tmp so WebView canvas can sample pixels with zero CORS errors!
+        try:
+            cache_dir = Path("/tmp/pocket_pet_art_cache")
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            key = hashlib.md5(u.encode("utf-8")).hexdigest()[:16]
+            cfile = cache_dir / f"{key}.txt"
+            if cfile.is_file():
+                cached = cfile.read_text(encoding="utf-8")
+                if cached.startswith("data:image/"):
+                    return cached
+            req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=0.65) as resp:
+                data = resp.read(280_000)
+                ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
+                if data and ctype.startswith("image/"):
+                    uri = f"data:{ctype};base64,{base64.b64encode(data).decode('ascii')}"
+                    try:
+                        cfile.write_text(uri, encoding="utf-8")
+                    except Exception:
+                        pass
+                    return uri
+        except Exception:
+            pass
         return u[:512]
     return ""
 

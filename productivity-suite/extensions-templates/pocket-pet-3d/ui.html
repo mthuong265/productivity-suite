@@ -624,12 +624,151 @@
       let albumArtImg = null;
       let albumArtSrc = '';
       let albumArtReady = false;
+
+      // YouTube Music-style Adaptive Color Palette Engine
+      const _artSampleCanvas = document.createElement('canvas');
+      _artSampleCanvas.width = 24;
+      _artSampleCanvas.height = 24;
+      const _artSampleCtx = _artSampleCanvas.getContext('2d', { willReadFrequently: true });
+
+      function _rgbToHsl(r, g, b) {
+        r /= 255; g /= 255; b /= 255;
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        let h = 0, s = 0, l = (max + min) / 2;
+        if (max !== min) {
+          const d = max - min;
+          s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+          if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) / 6;
+          else if (max === g) h = ((b - r) / d + 2) / 6;
+          else h = ((r - g) / d + 4) / 6;
+        }
+        return [h * 360, s, l];
+      }
+      function _hslToRgb(h, s, l) {
+        h = ((h % 360) + 360) % 360 / 360;
+        if (s === 0) { const v = Math.round(l * 255); return [v, v, v]; }
+        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+        const p = 2 * l - q;
+        const hue2rgb = (t) => {
+          if (t < 0) t += 1;
+          if (t > 1) t -= 1;
+          if (t < 1 / 6) return p + (q - p) * 6 * t;
+          if (t < 1 / 2) return q;
+          if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+          return p;
+        };
+        return [Math.round(hue2rgb(h + 1 / 3) * 255), Math.round(hue2rgb(h) * 255), Math.round(hue2rgb(h - 1 / 3) * 255)];
+      }
+      function _rgbHex(rgb) {
+        return '#' + rgb.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+      }
+      function buildYtMusicTheme(h, s) {
+        const sat = Math.max(0.16, Math.min(0.88, s));
+        const h2 = (h + 28) % 360;    // analogous warm/cool shift
+        const h3 = (h + 52) % 360;    // horizon shift
+        const hComp = (h + 165) % 360; // split-complementary harmony
+        const hTri = (h + 225) % 360;  // secondary neon accent
+        return {
+          header:    _hslToRgb(h, Math.min(0.46, sat * 0.58), 0.115),
+          panelTop:  _hslToRgb(h, Math.min(0.50, sat * 0.64), 0.185),
+          panelMid:  _hslToRgb(h, Math.min(0.46, sat * 0.58), 0.155),
+          panelBot:  _hslToRgb(h, Math.min(0.42, sat * 0.52), 0.125),
+          plinth:    _hslToRgb(h, Math.min(0.42, sat * 0.50), 0.245),
+          plinthHi:  _hslToRgb(h, Math.min(0.36, sat * 0.44), 0.36),
+          btnIdle:   _hslToRgb(h, Math.min(0.38, sat * 0.46), 0.26),
+          accent:    _hslToRgb(h, Math.max(0.52, Math.min(0.88, sat * 1.08)), 0.64),
+          subText:   _hslToRgb(h, Math.min(0.28, sat * 0.35), 0.74),
+          trackBg:   _hslToRgb(h, Math.min(0.32, sat * 0.40), 0.28),
+          // Cohesive Right-Stage Background Tokens inspired by thumbnail palette!
+          stPastel1: _hslToRgb(h, Math.min(0.62, sat * 0.78), 0.74),
+          stPastel2: _hslToRgb(h2, Math.min(0.58, sat * 0.72), 0.81),
+          stPastel3: _hslToRgb(h3, Math.min(0.64, sat * 0.76), 0.84),
+          stPastel4: _hslToRgb((h + 70) % 360, Math.min(0.60, sat * 0.72), 0.86),
+          stDeep1:   _hslToRgb(h, Math.min(0.54, sat * 0.70), 0.11),
+          stDeep2:   _hslToRgb(h2, Math.min(0.58, sat * 0.75), 0.18),
+          stDeep3:   _hslToRgb(h3, Math.min(0.55, sat * 0.72), 0.27),
+          stFloorHi: _hslToRgb(hComp, Math.min(0.54, sat * 0.68), 0.62),
+          stFloorMd: _hslToRgb(hComp, Math.min(0.50, sat * 0.64), 0.46),
+          stFloorDk: _hslToRgb(hComp, Math.min(0.46, sat * 0.58), 0.34),
+          stSun:     _hslToRgb((h + 45) % 360, Math.max(0.68, sat), 0.70),
+          stSunBand: _hslToRgb(h, Math.max(0.62, sat), 0.56),
+          stNeon1:   _hslToRgb(h, Math.max(0.70, sat), 0.62),
+          stNeon2:   _hslToRgb(hComp, Math.max(0.68, sat), 0.58),
+          stNeon3:   _hslToRgb(hTri, Math.max(0.68, sat), 0.64),
+          stDarkFl1: _hslToRgb(h, Math.min(0.34, sat * 0.45), 0.26),
+          stDarkFl2: _hslToRgb(h, Math.min(0.32, sat * 0.42), 0.17),
+        };
+      }
+      const DEFAULT_STYLE_HUES = { chill: [330, 0.52], bounce: [200, 0.58], headbang: [248, 0.56], rave: [292, 0.68] };
+      let ytTargetTheme = buildYtMusicTheme(215, 0.22);
+      let ytCurTheme = JSON.parse(JSON.stringify(ytTargetTheme));
+      let ytHasArtTheme = false;
+
+      function extractYtPaletteFromImage(img) {
+        try {
+          _artSampleCtx.clearRect(0, 0, 24, 24);
+          _artSampleCtx.drawImage(img, 0, 0, 24, 24);
+          const data = _artSampleCtx.getImageData(0, 0, 24, 24).data;
+          // 18 Hue buckets (20 deg each) — YouTube Music / Material You vibrant-dominant scoring
+          const buckets = Array.from({ length: 18 }, () => ({ count: 0, hSum: 0, sSum: 0, lSum: 0 }));
+          let fallbackSum = [0, 0, 0, 0];
+          for (let i = 0; i < data.length; i += 4) {
+            if (data[i + 3] < 180) continue;
+            const [h, s, l] = _rgbToHsl(data[i], data[i + 1], data[i + 2]);
+            fallbackSum[0] += data[i]; fallbackSum[1] += data[i + 1]; fallbackSum[2] += data[i + 2]; fallbackSum[3]++;
+            if (l < 0.08 || l > 0.92 || s < 0.11) continue;
+            const bi = Math.min(17, Math.floor(h / 20));
+            const b = buckets[bi];
+            b.count++;
+            b.hSum += h;
+            b.sSum += s;
+            b.lSum += l;
+          }
+          let bestScore = -1, bestH = 215, bestS = 0.25;
+          for (const b of buckets) {
+            if (b.count < 3) continue;
+            const avgS = b.sSum / b.count;
+            const avgL = b.lSum / b.count;
+            const score = b.count * (0.35 + 1.55 * avgS) * (1.0 - Math.abs(avgL - 0.50) * 1.05);
+            if (score > bestScore) {
+              bestScore = score;
+              bestH = b.hSum / b.count;
+              bestS = avgS;
+            }
+          }
+          if (bestScore < 0 && fallbackSum[3] > 0) {
+            const [fh, fs] = _rgbToHsl(fallbackSum[0] / fallbackSum[3], fallbackSum[1] / fallbackSum[3], fallbackSum[2] / fallbackSum[3]);
+            bestH = fh; bestS = Math.max(0.16, fs);
+          }
+          ytTargetTheme = buildYtMusicTheme(bestH, bestS);
+          ytHasArtTheme = true;
+        } catch (_) {
+          ytHasArtTheme = false;
+        }
+      }
+
+      function stepYtThemeLerp(style) {
+        if (!ytHasArtTheme) {
+          const hs = DEFAULT_STYLE_HUES[style] || [215, 0.24];
+          ytTargetTheme = buildYtMusicTheme(hs[0], hs[1]);
+        }
+        const alpha = 0.12;
+        const out = {};
+        for (const k of Object.keys(ytTargetTheme)) {
+          const cur = ytCurTheme[k], tgt = ytTargetTheme[k];
+          for (let i = 0; i < 3; i++) cur[i] += (tgt[i] - cur[i]) * alpha;
+          out[k] = _rgbHex(cur);
+        }
+        return out;
+      }
+
       function syncAlbumArt(url) {
         const clean = (url || '').trim();
         if (clean === albumArtSrc) return;
         albumArtSrc = clean;
         albumArtReady = false;
         albumArtImg = null;
+        ytHasArtTheme = false;
         if (!clean) return;
         const img = new Image();
         img.crossOrigin = 'anonymous';
@@ -637,10 +776,11 @@
           if (albumArtSrc === clean && img.naturalWidth > 0) {
             albumArtImg = img;
             albumArtReady = true;
+            extractYtPaletteFromImage(img);
             lastLcdDraw = 0;
           }
         };
-        img.onerror = () => { if (albumArtSrc === clean) albumArtReady = false; };
+        img.onerror = () => { if (albumArtSrc === clean) { albumArtReady = false; ytHasArtTheme = false; } };
         img.src = clean;
       }
 
@@ -3139,128 +3279,133 @@
         ctx.fillText(sendLbl, sendX + Math.round((sendW - ctx.measureText(sendLbl).width) / 2), inY + 27);
       }
 
-      // 4 Bespoke Pure Pixel-Art Dance Stage Backgrounds (Right Half x=326..640)
-      function drawMusicStageBg(style, now, mb) {
+      // 4 Bespoke Pure Pixel-Art Dance Stage Backgrounds Harmonized with Thumbnail Palette!
+      function drawMusicStageBg(style, now, mb, yt) {
         const sx = 326, sw = W - sx;
         const beat = mb.beatFloat;
         const kick = mb.beatKick;
 
         if (style === 'chill') {
-          // 1. CHILL: Lo-Fi Twilight Pastel Sky + Drifting Pixel Clouds + Meadow Flowers
-          px(sx, 0, sw, 96, '#c4b5fd');
-          px(sx, 96, sw, 86, '#ddd6fe');
-          px(sx, 182, sw, 78, '#fbcfe8');
-          px(sx, 260, sw, 68, '#fed7aa');
+          // 1. CHILL: Dreamy Twilight Sky + Drifting Clouds + Harmonized Meadow Flowers
+          px(sx, 0, sw, 96, yt.stPastel1);
+          px(sx, 96, sw, 86, yt.stPastel2);
+          px(sx, 182, sw, 78, yt.stPastel3);
+          px(sx, 260, sw, 68, yt.stPastel4);
+          // Pixel dither seam between sky bands
+          for (let dx = sx; dx < W; dx += 8) {
+            px(dx, 94, 4, 2, yt.stPastel2);
+            px(dx + 4, 180, 4, 2, yt.stPastel3);
+          }
           // Soft twinkling pixel stars
           [[360, 38], [412, 64], [520, 32], [588, 58], [472, 82], [608, 108]].forEach(([x, y], i) => {
             const on = Math.floor(now / 420 + i) % 2 === 0;
-            px(x, y, 4, 4, on ? '#fffbeb' : '#ede9fe');
+            px(x, y, 4, 4, on ? '#fffdf7' : yt.stPastel4);
           });
           // Slow drifting pixel clouds
           const cShift = Math.floor((now * 0.008) % 90);
           const drawCloud = (cx, cy) => {
-            px(cx, cy + 8, 52, 12, 'rgba(255,255,255,0.75)');
-            px(cx + 8, cy, 34, 12, 'rgba(255,255,255,0.85)');
-            px(cx + 16, cy - 6, 18, 8, 'rgba(255,255,255,0.9)');
+            px(cx, cy + 8, 52, 12, 'rgba(255,255,255,0.72)');
+            px(cx + 8, cy, 34, 12, 'rgba(255,255,255,0.84)');
+            px(cx + 16, cy - 6, 18, 8, 'rgba(255,255,255,0.90)');
           };
           drawCloud(sx + 20 + (cShift % 60), 124);
           drawCloud(sx + 186 - (cShift % 50), 156);
-          // Warm twilight meadow floor
-          px(sx, 324, sw, 10, '#86efac');
-          px(sx, 334, sw, H - 334, '#4ade80');
-          px(sx, 368, sw, H - 368, '#22c55e');
-          // Tiny swaying pixel flowers
+          // Harmonized twilight meadow floor
+          px(sx, 324, sw, 10, yt.stFloorHi);
+          px(sx, 334, sw, H - 334, yt.stFloorMd);
+          px(sx, 368, sw, H - 368, yt.stFloorDk);
+          // Tiny swaying pixel flowers tinted with album accent
           const sway = Math.round(Math.sin(beat * Math.PI * 0.5)) * 2;
-          [[358, 354, '#f472b6'], [392, 384, '#fde047'], [440, 366, '#fb7185'], [534, 352, '#fef08a']].forEach(([fx, fy, col]) => {
-            px(fx + 2, fy + 6, 4, 10, '#15803d');
+          [[358, 354, yt.accent], [392, 384, yt.stSun], [440, 366, yt.stNeon1], [534, 352, '#fffdf7']].forEach(([fx, fy, col]) => {
+            px(fx + 2, fy + 6, 4, 10, yt.stFloorDk);
             px(fx + sway, fy, 8, 8, col);
             px(fx + 2 + sway, fy + 2, 4, 4, '#ffffff');
           });
         } else if (style === 'bounce') {
-          // 2. BOUNCE: City Pop Sunlit Beach + Retro Striped Sun + Shimmering Ocean
-          px(sx, 0, sw, 110, '#38bdf8');
-          px(sx, 110, sw, 90, '#7dd3fc');
-          px(sx, 200, sw, 68, '#bae6fd');
-          // Retro Pixel Striped Sun
+          // 2. BOUNCE: Sunlit Retro Beach + Striped Horizon Sun + Shimmering Waves
+          px(sx, 0, sw, 108, yt.stPastel1);
+          px(sx, 108, sw, 92, yt.stPastel2);
+          px(sx, 200, sw, 68, yt.stPastel3);
+          // Retro Pixel Striped Sun tinted by thumbnail palette
           const sunX = 484, sunY = 186;
-          px(sunX - 44, sunY - 26, 88, 52, '#fde047');
-          px(sunX - 28, sunY - 42, 56, 84, '#fde047');
-          px(sunX - 38, sunY - 34, 76, 68, '#facc15');
-          // Sunset scanline stripes across lower half of sun
-          px(sunX - 44, sunY + 4, 88, 4, '#fb923c');
-          px(sunX - 42, sunY + 14, 84, 5, '#f97316');
-          px(sunX - 36, sunY + 24, 72, 6, '#bae6fd');
-          // Shimmering ocean band
-          px(sx, 266, sw, 56, '#0284c7');
-          px(sx, 272, sw, 4, '#38bdf8');
+          px(sunX - 44, sunY - 26, 88, 52, yt.stSun);
+          px(sunX - 28, sunY - 42, 56, 84, yt.stSun);
+          px(sunX - 38, sunY - 34, 76, 68, yt.stSun);
+          px(sunX - 44, sunY + 4, 88, 4, yt.stSunBand);
+          px(sunX - 42, sunY + 14, 84, 5, yt.accent);
+          px(sunX - 36, sunY + 24, 72, 6, yt.stPastel3);
+          // Shimmering ocean band derived from thumbnail's deep & mid tones
+          px(sx, 266, sw, 56, yt.panelTop);
+          px(sx, 272, sw, 4, yt.accent);
           const waveShift = Math.floor(beat * 16) % 24;
           for (let wx = sx + 12; wx < W - 16; wx += 44) {
-            px(wx + (waveShift % 12), 286, 20, 4, '#7dd3fc');
-            px(wx + 16 - (waveShift % 12), 302, 16, 4, '#bae6fd');
+            px(wx + (waveShift % 12), 286, 20, 4, yt.stPastel2);
+            px(wx + 16 - (waveShift % 12), 302, 16, 4, yt.stPastel3);
           }
-          // Golden sunlit boardwalk / beach floor
-          px(sx, 322, sw, 12, '#fde68a');
-          px(sx, 334, sw, H - 334, '#f59e0b');
-          px(sx, 366, sw, H - 366, '#d97706');
-          // Bouncing pixel stars on downbeat
+          // Harmonized boardwalk / sunlit beach floor
+          px(sx, 322, sw, 12, yt.stPastel4);
+          px(sx, 334, sw, H - 334, yt.stFloorMd);
+          px(sx, 366, sw, H - 366, yt.stFloorDk);
           if (kick > 0.35) {
-            px(358, 52, 6, 6, '#fffbeb');
-            px(604, 74, 6, 6, '#fde047');
+            px(358, 52, 6, 6, '#fffdf7');
+            px(604, 74, 6, 6, yt.stSun);
           }
         } else if (style === 'headbang') {
-          // 3. HEADBANG: Underground Rooftop Night Skyline + Neon Bass Wall
-          px(sx, 0, sw, 150, '#0f172a');
-          px(sx, 150, sw, 110, '#1e1b4b');
-          px(sx, 260, sw, 64, '#312e81');
-          // Pixel city skyline buildings
+          // 3. HEADBANG: Moody Night Skyline + Bass-Reactive Horizon Glow in Thumbnail Hue
+          px(sx, 0, sw, 150, yt.stDeep1);
+          px(sx, 150, sw, 110, yt.stDeep2);
+          px(sx, 260, sw, 64, yt.stDeep3);
+          // Pixel city skyline silhouettes
           const bldgs = [
             [334, 156, 48, 168], [386, 124, 54, 200], [446, 174, 42, 150],
             [494, 112, 58, 212], [558, 146, 44, 178], [604, 168, 36, 156]
           ];
           bldgs.forEach(([bx, by, bw, bh], bi) => {
-            px(bx, by, bw, bh, '#0b1120');
-            // Glowing pixel apartment windows
+            px(bx, by, bw, bh, yt.header);
             for (let wy = by + 12; wy < 306; wy += 18) {
               for (let wx = bx + 8; wx < bx + bw - 10; wx += 14) {
                 if ((wx + wy + bi * 7) % 3 !== 0) {
-                  px(wx, wy, 6, 8, (wx + bi) % 2 === 0 ? '#facc15' : '#38bdf8');
+                  px(wx, wy, 6, 8, (wx + bi) % 2 === 0 ? yt.accent : yt.stPastel2);
                 }
               }
             }
           });
-          // Bass-reactive pixel skyline glow strip along rooftop ledge
+          // Bass-reactive rooftop glow bars matching album color
           const bassH = 6 + Math.round(kick * 18);
           for (let i = 0; i < 12; i++) {
             const h = Math.max(4, Math.round(bassH * (0.5 + 0.5 * Math.abs(Math.sin(beat * 2 + i)))));
-            px(sx + 8 + i * 26, 324 - h, 20, h, i % 2 === 0 ? '#f59e0b' : '#fb7185');
+            px(sx + 8 + i * 26, 324 - h, 20, h, i % 2 === 0 ? yt.accent : yt.stNeon2);
           }
-          // Concrete rooftop floor
-          px(sx, 324, sw, 8, '#64748b');
-          px(sx, 332, sw, H - 332, '#334155');
-          px(sx, 366, sw, H - 366, '#1e293b');
+          // Tinted concrete rooftop floor
+          px(sx, 324, sw, 8, yt.plinthHi);
+          px(sx, 332, sw, H - 332, yt.stDarkFl1);
+          px(sx, 366, sw, H - 366, yt.stDarkFl2);
         } else {
-          // 4. RAVE: Cyber Club + Sweeping Pixel Spotlights + Lit Checkered Dance Floor!
-          px(sx, 0, sw, 324, '#09071a');
-          px(sx, 140, sw, 184, '#1b0b38');
-          // Sweeping pixel spotlight beams from top corners
+          // 4. RAVE: Cyber Club + Album-Tinted Spotlights + Beat-Lit Checkered Dance Floor!
+          px(sx, 0, sw, 145, yt.stDeep1);
+          px(sx, 145, sw, 179, yt.stDeep2);
+          // Sweeping pixel spotlight beams
           const sweep = Math.round(Math.sin(beat * Math.PI) * 56);
+          ctx.save();
+          ctx.globalAlpha = 0.18;
           for (let step = 0; step < 12; step++) {
             const y = step * 26;
             const w = 16 + step * 8;
-            px(344 + step * 10 + Math.round(sweep * (step / 12)), y, w, 24, 'rgba(244,114,182,0.16)');
-            px(612 - step * 10 - w - Math.round(sweep * (step / 12)), y, w, 24, 'rgba(45,212,191,0.16)');
+            px(344 + step * 10 + Math.round(sweep * (step / 12)), y, w, 24, yt.stNeon1);
+            px(612 - step * 10 - w - Math.round(sweep * (step / 12)), y, w, 24, yt.stNeon2);
           }
+          ctx.restore();
           // Background pixel speaker towers
-          px(sx + 10, 210, 44, 114, '#111827');
-          px(W - 54, 210, 44, 114, '#111827');
+          px(sx + 10, 210, 44, 114, yt.header);
+          px(W - 54, 210, 44, 114, yt.header);
           [sx + 18, W - 46].forEach((tx) => {
-            px(tx, 224, 28, 28, kick > 0.35 ? '#f472b6' : '#312e81');
-            px(tx + 6, 230, 16, 16, '#09071a');
-            px(tx, 266, 28, 36, kick > 0.35 ? '#2dd4bf' : '#1e1b4b');
-            px(tx + 6, 274, 16, 20, '#09071a');
+            px(tx, 224, 28, 28, kick > 0.35 ? yt.stNeon1 : yt.plinth);
+            px(tx + 6, 230, 16, 16, yt.stDeep1);
+            px(tx, 266, 28, 36, kick > 0.35 ? yt.stNeon2 : yt.panelBot);
+            px(tx + 6, 274, 16, 20, yt.stDeep1);
           });
-          // Lit Checkered Pixel Dance Floor Tiles!
-          const tileCols = ['#f472b6', '#2dd4bf', '#facc15', '#a855f7'];
+          // Lit Checkered Pixel Dance Floor Tiles harmonized with thumbnail palette!
+          const tileCols = [yt.stNeon1, yt.stNeon2, yt.stSun, yt.stNeon3];
           const beatShift = mb.beatIdx % 4;
           for (let r = 0; r < 4; r++) {
             for (let c = 0; c < 8; c++) {
@@ -3268,8 +3413,8 @@
               const ty = 324 + r * 28;
               const lit = (r + c + beatShift) % 2 === 0;
               const col = tileCols[(c + r + beatShift) % tileCols.length];
-              px(tx, ty, 38, 26, lit ? col : '#1e1b4b');
-              if (lit) px(tx + 4, ty + 4, 30, 6, 'rgba(255,255,255,0.35)');
+              px(tx, ty, 38, 26, lit ? col : yt.stDeep2);
+              if (lit) px(tx + 4, ty + 4, 30, 6, 'rgba(255,255,255,0.32)');
             }
           }
         }
@@ -3336,7 +3481,7 @@
         });
       }
 
-      function drawMusicChillBar(now) {
+      function drawMusicChillBar(now, ytOverride = null) {
         // When user closed the turntable panel while music is still active, show a small pixel reopen button!
         if (musicMinimized && hasActiveMusic()) {
           const mb = getMusicBeatInfo(now);
@@ -3373,33 +3518,51 @@
         const lblCol = styleCols[mb.style] || '#2dd4bf';
 
         // ============================================================
-        // LEFT PANEL (0..326): CLEAN MINIMAL PIXEL TURNTABLE DECK
+        // LEFT PANEL (0..326): YOUTUBE MUSIC ADAPTIVE PIXEL TURNTABLE
         // ============================================================
-        px(0, 0, splitX, H, '#23262b');
-        // Matte header (0..76)
-        px(0, 0, splitX, 76, '#181a1f');
+        const yt = ytOverride || stepYtThemeLerp(mb.style);
+        // Stepped 3-band YouTube Music atmospheric pixel gradient background
+        px(0, 76, splitX, 130, yt.panelTop);
+        px(0, 206, splitX, 118, yt.panelMid);
+        px(0, 324, splitX, H - 324, yt.panelBot);
+        // Subtle pixel dithering seam between bands for cozy retro blend
+        for (let dx = 0; dx < splitX; dx += 8) {
+          px(dx, 204, 4, 2, yt.panelMid);
+          px(dx + 4, 206, 4, 2, yt.panelTop);
+          px(dx, 322, 4, 2, yt.panelBot);
+          px(dx + 4, 324, 4, 2, yt.panelMid);
+        }
+        // Rich adaptive matte header (0..76)
+        px(0, 0, splitX, 76, yt.header);
         px(0, 74, splitX, 2, '#0b0d10');
-        px(0, 76, splitX, 2, '#343942');
+        px(0, 76, splitX, 2, yt.plinthHi);
 
-        // Track Title + Artist
+        // Track Title + Artist (pauses cleanly at start before scrolling!)
         const titleTxt = musicState.title || (musicState.player ? `Đang phát (${musicState.player})` : 'Đang phát nhạc');
         const artistTxt = musicState.artist || (musicState.player || '');
         ctx.save();
         ctx.beginPath(); ctx.rect(14, 8, splitX - 54, 34); ctx.clip();
         ctx.font = `800 20px ${SANS}`;
         const tw = ctx.measureText(titleTxt).width;
+        const maxVisW = splitX - 60;
         let tScrollX = 16;
-        if (tw > splitX - 60 && mb.playing) {
-          const span = tw + 46;
-          tScrollX = 16 - Math.floor((now * 0.032) % span);
+        if (tw > maxVisW && mb.playing) {
+          const span = tw + 48;
+          const cycleMs = 1800 + (span / 0.032);
+          const tInCycle = (now - musicSyncAt) % cycleMs;
+          const move = tInCycle > 1800 ? Math.floor((tInCycle - 1800) * 0.032) : 0;
+          tScrollX = 16 - move;
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(titleTxt, tScrollX, 34);
+          if (move > 0) ctx.fillText(titleTxt, tScrollX + span, 34);
+        } else {
+          ctx.fillStyle = '#f8fafc';
+          ctx.fillText(titleTxt, tScrollX, 34);
         }
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(titleTxt, tScrollX, 34);
-        if (tw > splitX - 60 && mb.playing) ctx.fillText(titleTxt, tScrollX + tw + 46, 34);
         ctx.restore();
 
         if (artistTxt) {
-          ctx.fillStyle = '#9ca3af';
+          ctx.fillStyle = yt.subText;
           ctx.font = `600 13px ${SANS}`;
           const artClip = artistTxt.length > 34 ? artistTxt.slice(0, 33) + '…' : artistTxt;
           ctx.fillText(artClip, 16, 57);
@@ -3408,7 +3571,7 @@
         // Minimize button (top-right of header)
         const minHov = hoveredHotspotId === 'mp_min';
         px(splitX - 36, 14, 24, 24, '#0b0d10');
-        px(splitX - 34, 16, 20, 20, minHov ? '#ef4444' : '#333842');
+        px(splitX - 34, 16, 20, 20, minHov ? '#ef4444' : yt.btnIdle);
         ctx.fillStyle = '#f8fafc'; ctx.font = `900 13px ${SANS}`;
         ctx.fillText('✕', splitX - 29, 31);
         touchHotspots.push({ id: 'mp_min', x: splitX - 36, y: 14, w: 24, h: 24, action: () => { sfx('click'); musicMinimized = true; lastLcdDraw = 0; } });
@@ -3416,8 +3579,8 @@
         // CENTER HERO: SPACIOUS PIXEL TURNTABLE + OVERLAPPING COVER ART (y=102..276)
         const tx = 112, ty = 104, tw2 = 200, th2 = 166;
         px(tx, ty, tw2, th2, '#0b0d10');
-        px(tx + 2, ty + 2, tw2 - 4, th2 - 4, '#2d3138');
-        px(tx + 2, ty + 2, tw2 - 4, 2, '#4b525e');
+        px(tx + 2, ty + 2, tw2 - 4, th2 - 4, yt.plinth);
+        px(tx + 2, ty + 2, tw2 - 4, 2, yt.plinthHi);
 
         // Spinning Pixel Vinyl Disc (centered at vcx=192, vcy=187, r=64)
         const vcx = 192, vcy = 187;
@@ -3497,27 +3660,27 @@
         const fmtT = (sec) => `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
         const timeStr = musicState.length > 0 ? `${fmtT(livePos)} / ${fmtT(musicState.length)}` : (mb.playing ? '' : 'PAUSED');
         if (timeStr) {
-          ctx.fillStyle = '#cbd5e1'; ctx.font = `700 12px ${SANS}`;
+          ctx.fillStyle = yt.subText; ctx.font = `700 12px ${SANS}`;
           ctx.fillText(timeStr, splitX - 16 - ctx.measureText(timeStr).width, 314);
         }
 
         const pbx = 16, pby = 326, pbw = splitX - 32, pbh = 8;
         px(pbx, pby, pbw, pbh, '#0b0d10');
-        px(pbx + 2, pby + 2, pbw - 4, pbh - 4, '#374151');
+        px(pbx + 2, pby + 2, pbw - 4, pbh - 4, yt.trackBg);
         const progPct = musicState.length > 0
           ? Math.min(1, livePos / musicState.length)
           : (mb.playing ? ((now * 0.00008) % 1) : 0.35);
         const fillW = Math.max(6, Math.round((pbw - 4) * progPct));
-        px(pbx + 2, pby + 2, fillW, pbh - 4, '#e5e7eb');
+        px(pbx + 2, pby + 2, fillW, pbh - 4, yt.accent);
         const thumbX = Math.min(pbx + pbw - 10, pbx + fillW - 4);
         px(thumbX, pby - 4, 12, 16, '#0b0d10');
         px(thumbX + 2, pby - 2, 8, 12, '#ffffff');
 
-        // 3 Clean Tactile Pixel Playback Buttons (|◀, ▶/❚❚, ▶|)
+        // 3 Clean Tactile Pixel Playback Buttons (|◀, ▶/❚❚, ▶|) tinted with YouTube Music palette
         const cBtns = [
-          { id: 'mp_prev', x: 44,  y: 358, w: 66, h: 48, fill: '#333842', fg: '#f8fafc', lbl: '|◀', fn: () => controlMusic('previous') },
-          { id: 'mp_play', x: 118, y: 358, w: 92, h: 48, fill: mb.playing ? '#f5b82e' : '#14b89c', fg: '#0b0d10', lbl: mb.playing ? '❚❚' : '▶', fn: () => controlMusic('play-pause') },
-          { id: 'mp_next', x: 218, y: 358, w: 66, h: 48, fill: '#333842', fg: '#f8fafc', lbl: '▶|', fn: () => controlMusic('next') },
+          { id: 'mp_prev', x: 44,  y: 358, w: 66, h: 48, fill: yt.btnIdle, fg: '#f8fafc', lbl: '|◀', fn: () => controlMusic('previous') },
+          { id: 'mp_play', x: 118, y: 358, w: 92, h: 48, fill: yt.accent,  fg: '#0b0d10', lbl: mb.playing ? '❚❚' : '▶', fn: () => controlMusic('play-pause') },
+          { id: 'mp_next', x: 218, y: 358, w: 66, h: 48, fill: yt.btnIdle, fg: '#f8fafc', lbl: '▶|', fn: () => controlMusic('next') },
         ];
         cBtns.forEach((b) => {
           const hov = hoveredHotspotId === b.id;
@@ -3742,13 +3905,41 @@
 
       function renderLcd(now) {
         touchHotspots = [];
-        drawBackground(now);
         if (showMusicDeck()) {
+          // Dedicated isolated Split-Screen Music Mode: zero Home screen bleed or Mochi overlap!
+          mischief = null;
+          idleAntic = null;
+          petMoving = false;
           const mbBg = getMusicBeatInfo(now);
-          drawMusicStageBg(mbBg.style, now, mbBg);
-        } else {
-          drawTopHud();
+          syncAlbumArt(musicState && musicState.art_url ? musicState.art_url : '');
+          const activeYtTheme = stepYtThemeLerp(mbBg.style);
+          drawMusicStageBg(mbBg.style, now, mbBg, activeYtTheme);
+
+          // Render Mochi & particles strictly clipped to the right dance stage (326..W)
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(326, 0, W - 326, H);
+          ctx.clip();
+          for (let i = fxParticles.length - 1; i >= 0; i--) {
+            const pt = fxParticles[i];
+            pt.x += pt.vx; pt.y += pt.vy; pt.life -= 0.022;
+            if (pt.life <= 0) { fxParticles.splice(i, 1); continue; }
+            ctx.globalAlpha = Math.max(0, pt.life);
+            if (pt.kind === 'heart') {
+              ctx.fillStyle = pt.col; ctx.font = 'bold 26px sans-serif'; ctx.fillText('♥', pt.x, pt.y);
+            } else {
+              px(pt.x, pt.y, 8, 8, pt.col);
+            }
+            ctx.globalAlpha = 1;
+          }
+          drawMochi(484, GROUND_Y - 26, now, false, null);
+          ctx.restore();
+
+          drawMusicChillBar(now, activeYtTheme);
+          return;
         }
+        drawBackground(now);
+        drawTopHud();
 
         for (let i = fxParticles.length - 1; i >= 0; i--) {
           const pt = fxParticles[i];
@@ -5516,7 +5707,14 @@
         dinoRun = false; catchRun = false; popRun = false;
         if (id === 1) { sfx('click'); screen = screen === 'feed_menu' ? 'main' : 'feed_menu'; }
         else if (id === 2) {
-          sfx('win'); screen = 'happy'; animUntil = performance.now() + 1050;
+          sfx('win');
+          if (showMusicDeck()) {
+            spawnParticles(484, 256, 'heart', 9);
+            runBackend('pet');
+            triggerMusicTapQuip();
+            return;
+          }
+          screen = 'happy'; animUntil = performance.now() + 1050;
           spawnParticles(petX, 256, 'heart', 9); runBackend('pet');
         }
         else if (id === 3) { sfx('click'); screen = 'clean'; cleanX = W; }
@@ -5582,6 +5780,7 @@
         }
         if (S.pet.traveling && screen === 'main') { sfx('win'); runBackend('recall'); return; }
         if (screen !== 'main') return;
+        if (showMusicDeck()) return;
         if (giftAvailable && lx < 180 && ly > 240) { giftAvailable = false; sfx('gift'); spawnParticles(128, 300, 'spark', 12); runBackend('gift'); return; }
         if (hasPoop && lx > 440 && ly > 240) { triggerButton(3); return; }
         if (S.pet.sleeping) { triggerButton(4); return; }
@@ -7194,8 +7393,12 @@
         const elapsed = nowSec - Number(S.pet.last_water_ts || nowSec);
         if (elapsed >= 3600 && lastWaterRemindedHour !== curHour) {
           lastWaterRemindedHour = curHour;
-          triggerMischief('bonk');
-          showSpeech('💧 Đã 1 tiếng rồi! Uống ngụm nước với mình nha!', 7000);
+          if (showMusicDeck()) {
+            showMusicQuip('💧 Quẩy 1 tiếng rồi ní, làm ngụm nước lấy +10 Xu đi!', 4500);
+          } else {
+            triggerMischief('bonk');
+            showSpeech('💧 Đã 1 tiếng rồi! Uống ngụm nước với mình nha!', 7000);
+          }
           sendDesktopNotify('💧 Nhắc uống nước cùng Mochi', 'Đã 1 tiếng rồi! Làm 1 ngụm nước mát để nhận +10 Xu nhé!');
         }
       }
