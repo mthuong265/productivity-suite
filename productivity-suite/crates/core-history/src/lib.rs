@@ -25,6 +25,10 @@ pub struct HistoryItem {
     pub pinned: bool,
     pub timestamp_secs: u64,
     pub char_count: usize,
+    #[serde(default)]
+    pub source_app: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
 }
 
 #[derive(Debug)]
@@ -32,6 +36,56 @@ pub struct HistoryStore {
     path: PathBuf,
     items: Vec<HistoryItem>,
     next_id: u64,
+}
+
+fn is_valid_color_literal(s: &str) -> bool {
+    if let Some(hex) = s.strip_prefix('#') {
+        return matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit());
+    }
+    let lower = s.to_ascii_lowercase();
+    if lower.len() <= 40 && lower.ends_with(')') {
+        for prefix in ["rgb(", "rgba(", "hsl(", "hsla("] {
+            if let Some(inner) = lower.strip_prefix(prefix) {
+                let inner = &inner[..inner.len() - 1];
+                return !inner.is_empty()
+                    && inner
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, ',' | '.' | '%' | ' ' | '/'));
+            }
+        }
+    }
+    false
+}
+
+/// Classify a clipboard history entry into `"image"`, `"color"`, `"link"`, `"email"`, or `"text"`.
+pub fn detect_content_type(plain: &str, has_image: bool) -> &'static str {
+    if has_image {
+        return "image";
+    }
+    let s = plain.trim();
+    if !s.is_empty() && !s.contains('\n') {
+        if is_valid_color_literal(s) {
+            return "color";
+        }
+        if !s.contains(' ')
+            && (s.starts_with("https://") || s.starts_with("http://") || s.starts_with("www."))
+        {
+            return "link";
+        }
+        if !s.contains(' ') && s.contains('@') && s.split('@').count() == 2 {
+            let mut parts = s.split('@');
+            let local = parts.next().unwrap_or("");
+            let domain = parts.next().unwrap_or("");
+            if !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+            {
+                return "email";
+            }
+        }
+    }
+    "text"
 }
 
 fn now_secs() -> u64 {
@@ -92,6 +146,16 @@ impl HistoryStore {
     /// Record a new clipboard item, deduplicating by content hash and preserving pinned status.
     /// Returns true if the store changed.
     pub fn record(&mut self, plain: String, html: Option<String>) -> bool {
+        self.record_with_source(plain, html, None)
+    }
+
+    /// Record a new clipboard item along with optional source application name.
+    pub fn record_with_source(
+        &mut self,
+        plain: String,
+        html: Option<String>,
+        source_app: Option<String>,
+    ) -> bool {
         if plain.trim().is_empty() {
             return false;
         }
@@ -108,6 +172,7 @@ impl HistoryStore {
             self.items.remove(idx);
         }
 
+        let detected_type = detect_content_type(&plain, false).to_string();
         let item = HistoryItem {
             id: self.next_id,
             hash: h,
@@ -119,6 +184,8 @@ impl HistoryStore {
             image_height: None,
             pinned: was_pinned,
             timestamp_secs: now_secs(),
+            source_app,
+            content_type: Some(detected_type),
         };
         self.next_id += 1;
         self.items.insert(0, item);
@@ -130,6 +197,17 @@ impl HistoryStore {
 
     /// Record a clipboard image by saving PNG bytes to disk and storing its metadata.
     pub fn record_image(&mut self, png_bytes: &[u8], width: usize, height: usize) -> bool {
+        self.record_image_with_source(png_bytes, width, height, None)
+    }
+
+    /// Record a clipboard image along with optional source application name.
+    pub fn record_image_with_source(
+        &mut self,
+        png_bytes: &[u8],
+        width: usize,
+        height: usize,
+        source_app: Option<String>,
+    ) -> bool {
         if png_bytes.is_empty() {
             return false;
         }
@@ -165,6 +243,8 @@ impl HistoryStore {
             pinned: was_pinned,
             timestamp_secs: now_secs(),
             char_count: png_bytes.len(),
+            source_app,
+            content_type: Some("image".to_string()),
         };
         self.next_id += 1;
         self.items.insert(0, item);
@@ -188,12 +268,41 @@ impl HistoryStore {
 
     /// Return items sorted with pinned first, then most recent, filtered by optional query.
     pub fn list(&self, query: &str) -> Vec<HistoryItem> {
+        self.list_filtered(query, None)
+    }
+
+    /// Return items filtered by optional query and content type (`all`, `text`, `image`, `link`, `email`, `color`, `pinned`).
+    pub fn list_filtered(&self, query: &str, kind: Option<&str>) -> Vec<HistoryItem> {
         let q = query.trim().to_lowercase();
+        let filter_kind = kind.unwrap_or("all").trim().to_ascii_lowercase();
         let mut out: Vec<HistoryItem> = self
             .items
             .iter()
-            .filter(|item| q.is_empty() || item.plain.to_lowercase().contains(&q))
-            .cloned()
+            .filter_map(|item| {
+                if !q.is_empty() && !item.plain.to_lowercase().contains(&q) {
+                    return None;
+                }
+                let effective_type = item
+                    .content_type
+                    .as_deref()
+                    .unwrap_or_else(|| detect_content_type(&item.plain, item.image_path.is_some()));
+
+                let matches_kind = match filter_kind.as_str() {
+                    "" | "all" => true,
+                    "pinned" => item.pinned,
+                    "link" => effective_type == "link" || effective_type == "email",
+                    other => effective_type == other,
+                };
+                if !matches_kind {
+                    return None;
+                }
+
+                let mut cloned = item.clone();
+                if cloned.content_type.is_none() {
+                    cloned.content_type = Some(effective_type.to_string());
+                }
+                Some(cloned)
+            })
             .collect();
 
         out.sort_by(|a, b| {
@@ -268,6 +377,77 @@ mod tests {
         store.clear_unpinned();
         assert_eq!(store.list("").len(), 1);
         assert_eq!(store.list("")[0].plain, "first item");
+
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn detects_content_types_and_filters_accurately() {
+        assert_eq!(detect_content_type("#FF6363", false), "color");
+        assert_eq!(detect_content_type("#fff", false), "color");
+        assert_eq!(detect_content_type("rgb(255, 0, 0)", false), "color");
+        assert_eq!(detect_content_type("https://raycast.com", false), "link");
+        assert_eq!(detect_content_type("hello@raycast.com", false), "email");
+        assert_eq!(detect_content_type("plain text note", false), "text");
+        assert_eq!(detect_content_type("Image 100x100", true), "image");
+
+        let tmp = env::temp_dir().join("md2conf_history_filter_unit_test.json");
+        let _ = fs::remove_file(&tmp);
+
+        let mut store = HistoryStore::load_or_new(tmp.clone());
+        assert!(store.record_with_source(
+            "#FF6363".to_string(),
+            None,
+            Some("Visual Studio Code".to_string())
+        ));
+        assert!(store.record_with_source(
+            "https://raycast.com".to_string(),
+            None,
+            Some("Firefox".to_string())
+        ));
+        assert!(store.record_with_source(
+            "hello@raycast.com".to_string(),
+            None,
+            Some("Firefox".to_string())
+        ));
+        assert!(store.record("Plain note".to_string(), None));
+
+        let colors = store.list_filtered("", Some("color"));
+        assert_eq!(colors.len(), 1);
+        assert_eq!(colors[0].plain, "#FF6363");
+        assert_eq!(colors[0].source_app.as_deref(), Some("Visual Studio Code"));
+
+        let links = store.list_filtered("", Some("link"));
+        assert_eq!(links.len(), 2);
+
+        let filtered_links = store.list_filtered("hello@", Some("link"));
+        assert_eq!(filtered_links.len(), 1);
+        assert_eq!(filtered_links[0].content_type.as_deref(), Some("email"));
+
+        let texts = store.list_filtered("", Some("text"));
+        assert_eq!(texts.len(), 1);
+        assert_eq!(texts[0].plain, "Plain note");
+
+        let color_id = colors[0].id;
+        assert_eq!(store.toggle_pin(color_id), Some(true));
+        let pinned = store.list_filtered("", Some("pinned"));
+        assert_eq!(pinned.len(), 1);
+        assert_eq!(pinned[0].id, color_id);
+
+        let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn loads_legacy_json_without_new_fields() {
+        let tmp = env::temp_dir().join("md2conf_history_legacy_unit_test.json");
+        let legacy_json = r#"[{"id":1,"hash":123,"plain":"https://example.com","html":null,"pinned":false,"timestamp_secs":1700000000,"char_count":19}]"#;
+        fs::write(&tmp, legacy_json).unwrap();
+
+        let store = HistoryStore::load_or_new(tmp.clone());
+        let items = store.list_filtered("", Some("link"));
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].content_type.as_deref(), Some("link"));
+        assert_eq!(items[0].source_app, None);
 
         let _ = fs::remove_file(&tmp);
     }

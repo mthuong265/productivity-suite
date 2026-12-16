@@ -917,6 +917,32 @@ fn set_keep_open(keep: bool, state: State<'_, AppState>) {
     state.keep_open.store(keep, Ordering::SeqCst);
 }
 
+fn restore_main_window_from_fullscreen(win: &tauri::WebviewWindow) {
+    let _ = win.set_fullscreen(false);
+    let _ = win.set_size(tauri::LogicalSize::new(740.0, 470.0));
+    let _ = win.set_resizable(false);
+    position_on_cursor_monitor(win);
+}
+
+#[tauri::command]
+fn set_image_editor_fullscreen(enabled: bool, app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        if enabled {
+            let _ = win.set_resizable(true);
+            let _ = win.set_min_size(None::<tauri::PhysicalSize<u32>>);
+            let _ = win.set_max_size(None::<tauri::PhysicalSize<u32>>);
+            if let Some(mon) = active_cursor_monitor(&win) {
+                let _ = win.set_position(*mon.position());
+                let _ = win.set_size(*mon.size());
+            }
+            let _ = win.set_fullscreen(true);
+            let _ = win.set_focus();
+        } else {
+            restore_main_window_from_fullscreen(&win);
+        }
+    }
+}
+
 #[tauri::command]
 fn export_scratchpad_txt(
     content: String,
@@ -1895,11 +1921,15 @@ fn convert_clipboard_timestamp(secs: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-fn list_clipboard_history(query: String, state: State<'_, AppState>) -> Vec<HistoryItem> {
+fn list_clipboard_history(
+    query: String,
+    filter_type: Option<String>,
+    state: State<'_, AppState>,
+) -> Vec<HistoryItem> {
     state
         .history
         .lock()
-        .map(|s| s.list(&query))
+        .map(|s| s.list_filtered(&query, filter_type.as_deref()))
         .unwrap_or_default()
 }
 
@@ -2671,6 +2701,26 @@ fn format_number(n: f64) -> String {
     }
 }
 
+fn active_cursor_monitor(win: &tauri::WebviewWindow) -> Option<tauri::Monitor> {
+    if let (Ok(cursor), Ok(monitors)) = (win.cursor_position(), win.available_monitors()) {
+        if let Some(mon) = monitors.into_iter().find(|m| {
+            let pos = m.position();
+            let size = m.size();
+            let x0 = pos.x as f64;
+            let y0 = pos.y as f64;
+            let x1 = x0 + size.width as f64;
+            let y1 = y0 + size.height as f64;
+            cursor.x >= x0 && cursor.x < x1 && cursor.y >= y0 && cursor.y < y1
+        }) {
+            return Some(mon);
+        }
+    }
+    win.current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten())
+}
+
 fn position_on_cursor_monitor(win: &tauri::WebviewWindow) {
     let Ok(cursor) = win.cursor_position() else {
         let _ = win.center();
@@ -3037,6 +3087,9 @@ fn hide_main_window_clean(app: &AppHandle, win: &tauri::WebviewWindow) {
     let state = app.state::<AppState>();
     state.show_epoch.fetch_add(1, Ordering::SeqCst);
     state.keep_open.store(false, Ordering::SeqCst);
+    if win.is_fullscreen().unwrap_or(false) {
+        restore_main_window_from_fullscreen(win);
+    }
     let _ = app.emit("window-hidden", ());
     let _ = win.hide();
 }
@@ -3367,19 +3420,102 @@ fn start_notion_auto_sync(app_handle: AppHandle, sticky: Arc<Mutex<StickyStore>>
     });
 }
 
+#[cfg(target_os = "linux")]
+fn normalize_source_app_name(raw_class: &str) -> Option<String> {
+    let clean = raw_class.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let lower = clean.to_ascii_lowercase();
+    if lower.contains("productivity-suite") {
+        return None;
+    }
+    let mapped = match lower.as_str() {
+        "code" | "code-oss" | "vscodium" => "Visual Studio Code",
+        "firefox" | "firefox-esr" | "navigator" => "Firefox",
+        "google-chrome" => "Google Chrome",
+        "chromium" | "chromium-browser" => "Chromium",
+        "coccoc-browser" | "coccoc" => "Cốc Cốc",
+        "brave-browser" => "Brave",
+        "microsoft-edge" => "Microsoft Edge",
+        "gnome-terminal-server" | "gnome-terminal" => "Terminal",
+        "alacritty" => "Alacritty",
+        "kitty" => "Kitty",
+        "wezterm-gui" | "org.wezfurlong.wezterm" => "WezTerm",
+        "slack" => "Slack",
+        "telegramdesktop" | "telegram-desktop" => "Telegram",
+        "discord" => "Discord",
+        "org.gnome.nautilus" | "nautilus" | "nemo" | "thunar" | "dolphin" => "Files",
+        "obsidian" => "Obsidian",
+        "notion-app" | "notion" => "Notion",
+        "jetbrains-idea" | "jetbrains-rustrover" | "jetbrains-webstorm" | "jetbrains-pycharm" => "JetBrains IDE",
+        _ => {
+            let mut chars = clean.chars();
+            return match chars.next() {
+                Some(first) => Some(format!("{}{}", first.to_uppercase(), chars.as_str())),
+                None => None,
+            };
+        }
+    };
+    Some(mapped.to_string())
+}
+
+#[cfg(target_os = "linux")]
+fn get_active_window_app_name() -> Option<String> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[screen_num].root;
+    let atom = conn
+        .intern_atom(false, b"_NET_ACTIVE_WINDOW")
+        .ok()?
+        .reply()
+        .ok()?
+        .atom;
+    let active_xid = conn
+        .get_property(false, root, atom, AtomEnum::WINDOW, 0, 1)
+        .ok()?
+        .reply()
+        .ok()?
+        .value32()?
+        .next()?;
+    if active_xid == 0 {
+        return None;
+    }
+
+    let prop = conn
+        .get_property(false, active_xid, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+        .ok()?
+        .reply()
+        .ok()?;
+    let raw = String::from_utf8_lossy(&prop.value);
+    let mut parts = raw.split('\0').filter(|s| !s.trim().is_empty());
+    let instance = parts.next().unwrap_or("");
+    let class = parts.next().unwrap_or(instance);
+    normalize_source_app_name(class)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn get_active_window_app_name() -> Option<String> {
+    None
+}
+
 fn start_clipboard_watcher(app_handle: AppHandle, history: Arc<Mutex<HistoryStore>>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(800));
         let mut changed = false;
 
         if let Ok(Some(img)) = core_clipboard::read_clipboard_image() {
+            let source = get_active_window_app_name();
             if let Ok(mut store) = history.lock() {
-                changed = store.record_image(&img.png_bytes, img.width, img.height);
+                changed = store.record_image_with_source(&img.png_bytes, img.width, img.height, source);
             }
         } else if let Ok(snap) = core_clipboard::read_clipboard() {
             if !snap.plain.trim().is_empty() {
+                let source = get_active_window_app_name();
                 if let Ok(mut store) = history.lock() {
-                    changed = store.record(snap.plain, snap.html);
+                    changed = store.record_with_source(snap.plain, snap.html, source);
                 }
             }
         }
@@ -4043,6 +4179,7 @@ pub fn run() {
             load_scratchpad,
             save_scratchpad,
             set_keep_open,
+            set_image_editor_fullscreen,
             export_scratchpad_txt,
             translate_en_vi,
             pick_screen_color,

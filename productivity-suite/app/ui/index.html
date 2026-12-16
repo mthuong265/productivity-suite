@@ -24,6 +24,25 @@
         autocomplete="off"
         spellcheck="false"
       />
+      <div class="hist-filter-wrap" id="hist-filter-wrap">
+        <button class="hist-filter-btn" id="hist-filter-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+          </svg>
+          <span id="hist-filter-label">All Types</span>
+          <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
+            <path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <div class="hist-filter-menu hidden" id="hist-filter-menu" role="listbox">
+          <button class="hist-filter-opt active" type="button" data-filter="all" role="option">All Types</button>
+          <button class="hist-filter-opt" type="button" data-filter="text" role="option">Text</button>
+          <button class="hist-filter-opt" type="button" data-filter="image" role="option">Images</button>
+          <button class="hist-filter-opt" type="button" data-filter="link" role="option">Links</button>
+          <button class="hist-filter-opt" type="button" data-filter="color" role="option">Colors</button>
+          <button class="hist-filter-opt" type="button" data-filter="pinned" role="option">Pinned</button>
+        </div>
+      </div>
       <button class="ime-badge" id="global-ime-btn" title="Toggle Vietnamese Telex in Search (Alt+Z)" type="button">EN</button>
     </header>
 
@@ -70,10 +89,35 @@
     <section class="history-view hidden" id="history-view">
       <div class="history-list" id="history-list"></div>
       <div class="history-preview">
-        <div class="history-preview-img-wrap hidden" id="history-preview-img-wrap">
-          <img class="history-preview-img" id="history-preview-img" alt="Clipboard image preview" />
+        <div class="history-preview-stage" id="history-preview-stage">
+          <div class="history-preview-img-wrap hidden" id="history-preview-img-wrap">
+            <img class="history-preview-img" id="history-preview-img" alt="Clipboard image preview" />
+          </div>
+          <div class="history-preview-color-wrap hidden" id="history-preview-color-wrap">
+            <div class="history-color-card">
+              <div class="history-color-swatch" id="history-color-swatch"></div>
+              <div class="history-color-card-meta">
+                <div class="history-color-label" id="history-color-label"></div>
+                <div class="history-color-sub" id="history-color-sub"></div>
+              </div>
+            </div>
+          </div>
+          <div class="history-preview-link-wrap hidden" id="history-preview-link-wrap">
+            <div class="history-link-card">
+              <div class="history-link-icon" id="history-link-icon">
+                <lucide-icon name="globe" size="20"></lucide-icon>
+              </div>
+              <div class="history-link-host" id="history-link-host"></div>
+              <div class="history-link-url" id="history-link-url"></div>
+              <button class="pill-btn" id="hist-open-link-btn" type="button">Open</button>
+            </div>
+          </div>
+          <pre class="history-preview-text" id="history-preview-text"></pre>
         </div>
-        <pre class="history-preview-text" id="history-preview-text"></pre>
+        <div class="history-info-panel" id="history-info-panel">
+          <div class="history-info-title">Information</div>
+          <div class="history-info-rows" id="history-info-rows"></div>
+        </div>
         <div class="history-meta-bar">
           <span class="history-meta" id="history-meta">No item selected</span>
           <div class="history-actions">
@@ -90,6 +134,7 @@
       <div class="img-editor-overlay hidden" id="img-editor-overlay">
         <div class="img-editor-bar">
           <div class="img-editor-tools">
+            <button class="mini-btn" data-tool="select" type="button" title="Select & Move objects">Move</button>
             <button class="mini-btn active" data-tool="crop" type="button">Crop</button>
             <button class="mini-btn" data-tool="arrow" type="button">Arrow</button>
             <button class="mini-btn" data-tool="rect" type="button">Rect</button>
@@ -97,9 +142,16 @@
             <button class="mini-btn" data-tool="text" type="button">Text</button>
             <span class="img-ed-sep"></span>
             <div class="img-ed-colors" id="img-editor-colors"></div>
+            <span class="img-ed-sep"></span>
+            <div class="img-ed-size-ctrl" id="img-ed-size-ctrl" title="Text size ([ / ])">
+              <button class="mini-btn img-ed-size-btn" id="img-ed-size-dec" type="button">A-</button>
+              <span class="img-ed-size-val" id="img-ed-size-val">28</span>
+              <button class="mini-btn img-ed-size-btn" id="img-ed-size-inc" type="button">A+</button>
+            </div>
           </div>
           <div class="img-editor-actions">
             <button class="mini-btn accent hidden" id="img-ed-apply-crop" type="button">Apply Crop</button>
+            <button class="mini-btn danger hidden" id="img-ed-delete-obj" type="button" title="Delete selected object (Del)">Delete</button>
             <button class="mini-btn" id="img-ed-undo" type="button" title="Undo (Ctrl+Z)">Undo</button>
             <button class="mini-btn" id="img-ed-cancel" type="button" title="Cancel (Esc)">Cancel</button>
             <button class="mini-btn accent" id="img-ed-copy" type="button">Copy PNG</button>

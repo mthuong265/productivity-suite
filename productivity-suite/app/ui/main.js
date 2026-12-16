@@ -27,13 +27,27 @@ const historyView = document.getElementById("history-view");
 const historyListEl = document.getElementById("history-list");
 const historyPreviewImgWrap = document.getElementById("history-preview-img-wrap");
 const historyPreviewImg = document.getElementById("history-preview-img");
+const historyPreviewColorWrap = document.getElementById("history-preview-color-wrap");
+const historyColorSwatch = document.getElementById("history-color-swatch");
+const historyColorLabel = document.getElementById("history-color-label");
+const historyColorSub = document.getElementById("history-color-sub");
+const historyPreviewLinkWrap = document.getElementById("history-preview-link-wrap");
+const historyLinkIcon = document.getElementById("history-link-icon");
+const historyLinkHost = document.getElementById("history-link-host");
+const historyLinkUrl = document.getElementById("history-link-url");
+const histOpenLinkBtn = document.getElementById("hist-open-link-btn");
 const historyPreviewText = document.getElementById("history-preview-text");
+const historyInfoRows = document.getElementById("history-info-rows");
 const historyMetaEl = document.getElementById("history-meta");
 const histEditBtn = document.getElementById("hist-edit-btn");
 const histCopyBtn = document.getElementById("hist-copy-btn");
 const histConfBtn = document.getElementById("hist-conf-btn");
 const histPinBtn = document.getElementById("hist-pin-btn");
 const histDelBtn = document.getElementById("hist-del-btn");
+const histFilterWrap = document.getElementById("hist-filter-wrap");
+const histFilterBtn = document.getElementById("hist-filter-btn");
+const histFilterLabel = document.getElementById("hist-filter-label");
+const histFilterMenu = document.getElementById("hist-filter-menu");
 
 const scratchpadView = document.getElementById("scratchpad-view");
 const scratchpadInput = document.getElementById("scratchpad-input");
@@ -156,6 +170,10 @@ let activeCalc = null;
 
 let historyItems = [];
 let historySelectedIndex = 0;
+let historyFilterType = "all";
+let historyRowEls = [];
+let historyLastGroup = null;
+let activePreviewLinkUrl = "";
 const imageUrlCache = new Map();
 const fileThumbCache = new Map();
 const PREVIEWABLE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|pdf|mov|mp4|mkv|webm|avi|m4v)$/i;
@@ -172,10 +190,12 @@ async function getFileThumbUrl(path) {
 }
 
 async function getHistoryImageUrl(id) {
-  if (imageUrlCache.has(id)) return imageUrlCache.get(id);
+  const numId = Number(id);
+  if (!Number.isFinite(numId)) return null;
+  if (imageUrlCache.has(numId)) return imageUrlCache.get(numId);
   try {
-    const url = await invoke("get_history_image_data_url", { id });
-    if (url) imageUrlCache.set(id, url);
+    const url = await invoke("get_history_image_data_url", { id: numId });
+    if (url) imageUrlCache.set(numId, url);
     return url;
   } catch {
     return null;
@@ -335,8 +355,10 @@ function commitViewDom(view) {
     escLabel.textContent = "Back";
   } else if (view === "history") {
     searchInput.value = "";
-    searchInput.placeholder = "Filter clipboard history...";
+    searchInput.placeholder = "Type to filter entries...";
     escLabel.textContent = "Back";
+    setHistoryFilter("all", false);
+    closeHistFilterMenu();
     historySelectedIndex = 0;
     refreshHistory();
     searchInput.focus();
@@ -1223,14 +1245,121 @@ async function applyPaletteFilter() {
 const HISTORY_BATCH = 30;
 let historyRenderedCount = 0;
 
+function closeHistFilterMenu() {
+  histFilterMenu.classList.add("hidden");
+  histFilterBtn.setAttribute("aria-expanded", "false");
+}
+
+function setHistoryFilter(filterType, shouldRefresh = true) {
+  historyFilterType = filterType || "all";
+  const opts = histFilterMenu.querySelectorAll(".hist-filter-opt");
+  let activeLabel = "All Types";
+  for (const opt of opts) {
+    const isMatch = opt.dataset.filter === historyFilterType;
+    opt.classList.toggle("active", isMatch);
+    if (isMatch) activeLabel = opt.textContent.trim();
+  }
+  histFilterLabel.textContent = activeLabel;
+  if (shouldRefresh && appEl.dataset.view === "history") {
+    historySelectedIndex = 0;
+    refreshHistory();
+  }
+}
+
+histFilterBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const isOpen = !histFilterMenu.classList.contains("hidden");
+  if (isOpen) {
+    closeHistFilterMenu();
+  } else {
+    histFilterMenu.classList.remove("hidden");
+    histFilterBtn.setAttribute("aria-expanded", "true");
+  }
+});
+
+histFilterMenu.addEventListener("click", (e) => {
+  const opt = e.target.closest(".hist-filter-opt");
+  if (!opt) return;
+  setHistoryFilter(opt.dataset.filter || "all", true);
+  closeHistFilterMenu();
+  searchInput.focus();
+});
+
+document.addEventListener("click", (e) => {
+  if (!histFilterWrap.contains(e.target)) {
+    closeHistFilterMenu();
+  }
+});
+
+histOpenLinkBtn.addEventListener("click", () => {
+  if (activePreviewLinkUrl) {
+    runAsyncTask("open_clipboard_url", { url: activePreviewLinkUrl });
+  }
+});
+
+function detectClientHistoryType(item) {
+  if (item.image_path) return "image";
+  if (item.content_type) return item.content_type;
+  const s = (item.plain || "").trim();
+  if (s && !s.includes("\n")) {
+    if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) return "color";
+    if (/^(rgba?|hsla?)\([^)]+\)$/i.test(s) && s.length <= 40) return "color";
+    if (!s.includes(" ") && /^(https?:\/\/|www\.)/i.test(s)) return "link";
+    if (!s.includes(" ") && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return "email";
+  }
+  return "text";
+}
+
+function getHistoryGroupLabel(item) {
+  if (item.pinned) return "Pinned";
+  const tsMs = (item.timestamp_secs || 0) * 1000;
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 86400000;
+  if (tsMs >= todayStart) return "Today";
+  if (tsMs >= yesterdayStart) return "Yesterday";
+  return "Earlier";
+}
+
+function formatCopiedTime(tsSecs) {
+  if (!tsSecs) return "—";
+  const d = new Date(tsSecs * 1000);
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const yesterdayStart = todayStart - 86400000;
+  const hm = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  if (d.getTime() >= todayStart) return `Today at ${hm}`;
+  if (d.getTime() >= yesterdayStart) return `Yesterday at ${hm}`;
+  const md = d.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `${md} at ${hm}`;
+}
+
+function parseColorDetails(raw) {
+  const s = (raw || "").trim();
+  if (/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(s)) {
+    let hex = s.slice(1);
+    if (hex.length === 3) {
+      hex = hex
+        .split("")
+        .map((c) => c + c)
+        .join("");
+    }
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return { css: s, label: s.toUpperCase(), sub: `rgb(${r}, ${g}, ${b})` };
+  }
+  return { css: s, label: s, sub: "" };
+}
+
 const historyThumbObserver = new IntersectionObserver(
   (entries) => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       const img = entry.target;
       historyThumbObserver.unobserve(img);
-      const id = img.dataset.imgId;
-      if (!id || img.src) continue;
+      const id = Number(img.dataset.imgId);
+      if (!Number.isFinite(id) || img.src) continue;
       getHistoryImageUrl(id).then((url) => {
         if (url && img.isConnected) img.src = url;
       });
@@ -1239,33 +1368,56 @@ const historyThumbObserver = new IntersectionObserver(
   { root: historyListEl, rootMargin: "120px" }
 );
 
-function buildHistoryRow(item, idx) {
+function buildHistoryRow(item, idx, pendingThumbs = null) {
   const row = document.createElement("div");
   row.className = "hist-row" + (idx === historySelectedIndex ? " selected" : "");
   row.dataset.idx = String(idx);
-  // Slice before regex so huge multi-KB clipboard entries never stall layout
-  const singleLine = (item.plain || "").slice(0, 140).replace(/\s+/g, " ").trim();
-  const thumbHtml = item.image_path
-    ? `<img class="hist-thumb" data-img-id="${item.id}" loading="lazy" decoding="async" alt="" />`
-    : "";
+  const type = detectClientHistoryType(item);
+
+  let leadingHtml = `<span class="hist-type-icon"><lucide-icon name="file-text" size="13"></lucide-icon></span>`;
+  let labelText = (item.plain || "").slice(0, 140).replace(/\s+/g, " ").trim();
+
+  if (type === "image") {
+    leadingHtml = `<img class="hist-thumb" data-img-id="${item.id}" loading="lazy" decoding="async" alt="" />`;
+    labelText = `Image (${item.image_width || "?"}×${item.image_height || "?"})`;
+  } else if (type === "color") {
+    const col = parseColorDetails(item.plain);
+    leadingHtml = `<span class="hist-color-dot" style="background:${escapeHtml(col.css)}"></span>`;
+    labelText = col.label;
+  } else if (type === "link") {
+    leadingHtml = `<span class="hist-type-icon link"><lucide-icon name="globe" size="13"></lucide-icon></span>`;
+  } else if (type === "email") {
+    leadingHtml = `<span class="hist-type-icon email"><lucide-icon name="at-sign" size="13"></lucide-icon></span>`;
+  }
+
   row.innerHTML = `
-    ${thumbHtml}
-    <span class="hist-row-text">${escapeHtml(singleLine)}</span>
-    ${item.pinned ? `<span class="hist-pin-icon"><lucide-icon name="pin" size="14"></lucide-icon></span>` : ""}
+    ${leadingHtml}
+    <span class="hist-row-text">${escapeHtml(labelText)}</span>
+    ${item.pinned ? `<span class="hist-pin-icon"><lucide-icon name="pin" size="13"></lucide-icon></span>` : ""}
   `;
   if (item.image_path) {
     const thumbEl = row.querySelector(".hist-thumb");
-    const cached = imageUrlCache.get(item.id);
+    const cached = imageUrlCache.get(Number(item.id));
     if (cached) {
       thumbEl.src = cached;
     } else if (thumbEl) {
-      historyThumbObserver.observe(thumbEl);
+      if (idx < 12) {
+        getHistoryImageUrl(item.id).then((url) => {
+          if (url && thumbEl.isConnected) thumbEl.src = url;
+        });
+      } else if (pendingThumbs) {
+        pendingThumbs.push(thumbEl);
+      } else {
+        historyThumbObserver.observe(thumbEl);
+      }
     }
   }
   row.addEventListener("click", () => {
     selectHistoryIndex(idx);
   });
-  row.addEventListener("dblclick", () => {
+  row.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    selectHistoryIndex(idx);
     runAsyncTask("copy_history_item", { id: item.id });
   });
   return row;
@@ -1275,10 +1427,25 @@ function appendHistoryBatch(targetCount) {
   const end = Math.min(historyItems.length, Math.max(targetCount, historyRenderedCount + HISTORY_BATCH));
   if (end <= historyRenderedCount) return;
   const frag = document.createDocumentFragment();
+  const pendingThumbs = [];
   for (let i = historyRenderedCount; i < end; i++) {
-    frag.appendChild(buildHistoryRow(historyItems[i], i));
+    const item = historyItems[i];
+    const group = getHistoryGroupLabel(item);
+    if (group !== historyLastGroup) {
+      const hdr = document.createElement("div");
+      hdr.className = "hist-group-header";
+      hdr.textContent = group;
+      frag.appendChild(hdr);
+      historyLastGroup = group;
+    }
+    const row = buildHistoryRow(item, i, pendingThumbs);
+    historyRowEls[i] = row;
+    frag.appendChild(row);
   }
   historyListEl.appendChild(frag);
+  for (const thumbEl of pendingThumbs) {
+    historyThumbObserver.observe(thumbEl);
+  }
   historyRenderedCount = end;
 }
 
@@ -1293,11 +1460,36 @@ historyListEl.addEventListener(
   { passive: true }
 );
 
+function renderHistoryInfoRows(rows) {
+  historyInfoRows.innerHTML = rows
+    .map(
+      ([k, v]) => `
+        <div class="history-info-row">
+          <span class="history-info-key">${escapeHtml(k)}</span>
+          <span class="history-info-val">${escapeHtml(v)}</span>
+        </div>
+      `
+    )
+    .join("");
+}
+
 function updateHistoryPreview() {
   const active = historyItems[historySelectedIndex];
   if (!active) return;
-  if (active.image_path) {
-    historyPreviewText.classList.add("hidden");
+  const type = detectClientHistoryType(active);
+
+  historyPreviewImgWrap.classList.add("hidden");
+  historyPreviewColorWrap.classList.add("hidden");
+  historyPreviewLinkWrap.classList.add("hidden");
+  historyPreviewText.classList.add("hidden");
+  activePreviewLinkUrl = "";
+
+  const infoRows = [];
+  if (active.source_app) {
+    infoRows.push(["Source", active.source_app]);
+  }
+
+  if (type === "image") {
     historyPreviewImgWrap.classList.remove("hidden");
     const cached = imageUrlCache.get(active.id);
     historyPreviewImg.src = cached || "";
@@ -1307,31 +1499,79 @@ function updateHistoryPreview() {
       }
     });
     const kb = Math.round((active.char_count || 0) / 1024);
-    historyMetaEl.textContent = `${active.image_width || "?"}×${active.image_height || "?"} PNG · ${kb} KB · ${formatTime(active.timestamp_secs)}`;
+    historyMetaEl.textContent = `${active.image_width || "?"}×${active.image_height || "?"} · ${kb} KB`;
     histConfBtn.classList.add("hidden");
     histEditBtn.classList.remove("hidden");
+
+    infoRows.push(["Type", "Image"]);
+    infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
+    infoRows.push(["Dimensions", `${active.image_width || "?"} × ${active.image_height || "?"} (${kb} KB)`]);
+  } else if (type === "color") {
+    historyPreviewColorWrap.classList.remove("hidden");
+    const col = parseColorDetails(active.plain);
+    historyColorSwatch.style.background = col.css;
+    historyColorLabel.textContent = col.label;
+    historyColorSub.textContent = col.sub;
+    historyMetaEl.textContent = col.label;
+    histConfBtn.classList.add("hidden");
+    histEditBtn.classList.add("hidden");
+
+    infoRows.push(["Type", "Color"]);
+    infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
+    if (col.sub) infoRows.push(["RGB", col.sub]);
+  } else if (type === "link" || type === "email") {
+    historyPreviewLinkWrap.classList.remove("hidden");
+    const trimmed = (active.plain || "").trim();
+    if (type === "email") {
+      activePreviewLinkUrl = `mailto:${trimmed}`;
+      historyLinkIcon.innerHTML = `<lucide-icon name="at-sign" size="20"></lucide-icon>`;
+      historyLinkHost.textContent = trimmed;
+      historyLinkUrl.textContent = "Email address";
+      histOpenLinkBtn.textContent = "Send Email";
+    } else {
+      activePreviewLinkUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+      let host = trimmed;
+      try {
+        host = new URL(activePreviewLinkUrl).hostname;
+      } catch {}
+      historyLinkIcon.innerHTML = `<lucide-icon name="globe" size="20"></lucide-icon>`;
+      historyLinkHost.textContent = host;
+      historyLinkUrl.textContent = trimmed;
+      histOpenLinkBtn.textContent = "Open in Browser";
+    }
+    historyMetaEl.textContent = `${active.char_count} chars`;
+    histConfBtn.classList.add("hidden");
+    histEditBtn.classList.add("hidden");
+
+    infoRows.push(["Type", type === "email" ? "Email" : "Link"]);
+    infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
   } else {
-    historyPreviewImgWrap.classList.add("hidden");
     historyPreviewText.classList.remove("hidden");
     const full = active.plain || "";
     historyPreviewText.textContent =
       full.length > 12000 ? `${full.slice(0, 12000)}\n\n… (truncated preview — full text copied on Enter)` : full;
-    historyMetaEl.textContent = `${active.char_count} chars · ${formatTime(active.timestamp_secs)}`;
+    historyMetaEl.textContent = `${active.char_count} chars`;
     histConfBtn.classList.remove("hidden");
     histEditBtn.classList.add("hidden");
+
+    infoRows.push(["Type", active.html ? "Rich Text" : "Text"]);
+    infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
+    infoRows.push(["Characters", Number(active.char_count || 0).toLocaleString()]);
   }
+
+  renderHistoryInfoRows(infoRows);
   histPinBtn.textContent = active.pinned ? "Unpin" : "Pin";
 }
 
 function selectHistoryIndex(nextIdx) {
   if (historyItems.length === 0) return;
-  const prevRow = historyListEl.children[historySelectedIndex];
+  const prevRow = historyRowEls[historySelectedIndex];
   if (prevRow) prevRow.classList.remove("selected");
   historySelectedIndex = Math.max(0, Math.min(nextIdx, historyItems.length - 1));
   if (historySelectedIndex >= historyRenderedCount) {
     appendHistoryBatch(historySelectedIndex + HISTORY_BATCH);
   }
-  const selRow = historyListEl.children[historySelectedIndex];
+  const selRow = historyRowEls[historySelectedIndex];
   if (selRow) {
     selRow.classList.add("selected");
     selRow.scrollIntoView({ block: "nearest" });
@@ -1342,7 +1582,10 @@ function selectHistoryIndex(nextIdx) {
 async function refreshHistory() {
   const q = appEl.dataset.view === "history" ? searchInput.value.trim() : "";
   try {
-    historyItems = await invoke("list_clipboard_history", { query: q });
+    historyItems = await invoke("list_clipboard_history", {
+      query: q,
+      filterType: historyFilterType,
+    });
   } catch {
     historyItems = [];
   }
@@ -1357,15 +1600,22 @@ function renderHistory() {
   historyThumbObserver.disconnect();
   historyListEl.innerHTML = "";
   historyRenderedCount = 0;
+  historyRowEls = [];
+  historyLastGroup = null;
   if (historyItems.length === 0) {
-    historyListEl.innerHTML = `<div class="history-empty">No clipboard items yet.</div>`;
+    historyListEl.innerHTML = `<div class="history-empty">No clipboard items match.</div>`;
+    historyPreviewImgWrap.classList.add("hidden");
+    historyPreviewColorWrap.classList.add("hidden");
+    historyPreviewLinkWrap.classList.add("hidden");
+    historyPreviewText.classList.remove("hidden");
     historyPreviewText.textContent = "";
+    historyInfoRows.innerHTML = "";
     historyMetaEl.textContent = "0 items";
     return;
   }
 
   appendHistoryBatch(Math.max(HISTORY_BATCH, historySelectedIndex + 10));
-  const selRow = historyListEl.children[historySelectedIndex];
+  const selRow = historyRowEls[historySelectedIndex];
   selRow?.scrollIntoView({ block: "nearest" });
   updateHistoryPreview();
 }
@@ -2033,7 +2283,9 @@ window.addEventListener("keydown", async (event) => {
 
   if (event.key === "Escape") {
     event.preventDefault();
-    if (imageEditor.isOpen()) {
+    if (!histFilterMenu.classList.contains("hidden")) {
+      closeHistFilterMenu();
+    } else if (imageEditor.isOpen()) {
       imageEditor.close();
     } else if (actionPanelOpen) {
       closeActionPanel();
