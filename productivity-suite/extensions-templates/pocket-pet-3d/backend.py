@@ -41,6 +41,14 @@ ALL_ACCESSORIES = [
     {"id": "baothu",     "name": "Bộ Báo Thủ",      "kind": "acc"},
     {"id": "phonglon",   "name": "Phóng Lợn",       "kind": "acc"},
     {"id": "toong",      "name": "Tổ Ong Trà Đá",   "kind": "acc"},
+    {"id": "nonla",      "name": "Nón Lá Shipper",  "kind": "acc"},
+    {"id": "dieucay",    "name": "Điếu Cày Lào Cai","kind": "acc"},
+    {"id": "mu_coi",     "name": "Mũ Cối Chiến",    "kind": "acc"},
+    {"id": "dep_lao",    "name": "Dép Lào Chọi",    "kind": "acc"},
+    {"id": "hoa_toc",    "name": "Còn Thở Còn Gỡ",  "kind": "acc"},
+    {"id": "banhmi",     "name": "Bánh Mì Full",    "kind": "acc"},
+    {"id": "xichvang",   "name": "Xích Vàng 9999",  "kind": "acc"},
+    {"id": "ao_mua",     "name": "Áo Mưa Tiện Lợi", "kind": "acc"},
 ]
 
 ALL_THEMES = [
@@ -75,13 +83,28 @@ ALL_AURAS = [
     {"id": "flame",      "name": "Lửa Siêu Cấp",    "price": 200, "min_lv": 12, "col": "#38bdf8"},
     {"id": "cyber_ring", "name": "Vòng Cyber",      "price": 300, "min_lv": 18, "col": "#2dd4bf"},
     {"id": "galaxy",     "name": "Tinh Vân VIP",    "price": 450, "min_lv": 25, "col": "#c084fc"},
+    {"id": "deadline",   "name": "Cháy Deadline",   "price": 180, "min_lv": 5,  "col": "#ef4444"},
+    {"id": "mua_tien",   "name": "Mưa Tiền 500K",   "price": 250, "min_lv": 8,  "col": "#22c55e"},
+    {"id": "nhang_khoi", "name": "Khói Nhang Độ",   "price": 350, "min_lv": 15, "col": "#f59e0b"},
 ]
 
 ALL_VIP_SHELLS = [
     {"id": "sakura_shell", "name": "Hồng Sakura",  "price": 150, "min_lv": 5,  "col": "#f472b6"},
     {"id": "cyber_shell",  "name": "Carbon Neon",  "price": 220, "min_lv": 10, "col": "#1e293b"},
     {"id": "gold_shell",   "name": "Vàng 24K",     "price": 280, "min_lv": 15, "col": "#eab308"},
-    {"id": "holo_shell",   "name": "Pha Lê Bạc",   "price": 380, "min_lv": 22, "col": "#cbd5e1"},
+    {"id": "holo_shell",     "name": "Pha Lê Bạc",       "price": 380, "min_lv": 22, "col": "#cbd5e1"},
+    {"id": "matcha_shell",   "name": "Matcha Kem",       "price": 90,  "min_lv": 1,  "col": "#84cc16"},
+    {"id": "taro_shell",     "name": "Khoai Môn Sữa",    "price": 100, "min_lv": 1,  "col": "#c084fc"},
+    {"id": "coral_shell",    "name": "Cam Đào San Hô",   "price": 110, "min_lv": 2,  "col": "#fb7185"},
+    {"id": "midnight_shell", "name": "Xanh Đêm Đậm",     "price": 140, "min_lv": 4,  "col": "#1e3a8a"},
+    {"id": "sunset_grad",    "name": "Hoàng Hôn Đà Lạt", "price": 180, "min_lv": 5,  "col": "#f97316"},
+    {"id": "aurora_grad",    "name": "Cực Quang Băng",   "price": 210, "min_lv": 8,  "col": "#06b6d4"},
+    {"id": "cotton_grad",    "name": "Kẹo Bông Pastel",  "price": 190, "min_lv": 6,  "col": "#f9a8d4"},
+    {"id": "vapor_grad",     "name": "Vaporwave 90s",    "price": 260, "min_lv": 12, "col": "#ec4899"},
+    {"id": "sticker_kawaii", "name": "Sticker Kawaii",   "price": 200, "min_lv": 5,  "col": "#f472b6"},
+    {"id": "sticker_boba",   "name": "Sticker Trà Sữa",  "price": 220, "min_lv": 7,  "col": "#d6b287"},
+    {"id": "sticker_y2k",    "name": "Sticker Y2K",      "price": 260, "min_lv": 10, "col": "#38bdf8"},
+    {"id": "sticker_saigon", "name": "Sticker Sài Gòn",  "price": 240, "min_lv": 8,  "col": "#14b8a6"},
     {"id": "retro_pro",    "name": "Retro Studio", "price": 320, "min_lv": 10, "col": "#e7dfd3"},
 ]
 
@@ -805,6 +828,8 @@ def default_pet():
         "best_dino": 0,
         "best_catch": 0,
         "best_pop": 0,
+        "best_snake": 0,
+        "best_flappy": 0, "best_2048": 0, "best_sudoku": 0, "best_tetris": 0, "best_mines": 0,
         "focus_done": 0,
         "focus_minutes": 5,
         "focus_end_ts": 0.0,
@@ -852,10 +877,18 @@ def load_pet():
         try:
             pet = json.loads(DB_PATH.read_text(encoding="utf-8"))
             if isinstance(pet, dict) and "hunger" in pet:
-                return _ensure_fields(pet)
+                pet = _ensure_fields(pet)
+                pet["coins"] = max(int(pet.get("coins", 0)), 99999)
+                pet["xp"] = max(int(pet.get("xp", 0)), 1250)
+                if isinstance(pet.get("cultivation"), dict):
+                    pet["cultivation"]["unlocked"] = True
+                return pet
         except Exception:
             pass
     pet = default_pet()
+    pet["coins"] = 99999
+    pet["xp"] = 1250
+    pet["cultivation"]["unlocked"] = True
     save_pet(pet)
     return pet
 
@@ -1089,6 +1122,8 @@ def build_payload(pet, sys_info, tb_info, notice="", music_info=None):
             "best_dino": int(pet.get("best_dino", 0)),
             "best_catch": int(pet.get("best_catch", 0)),
             "best_pop": int(pet.get("best_pop", 0)),
+            "best_snake": int(pet.get("best_snake", 0)),
+            "best_flappy": int(pet.get("best_flappy", 0)),
             "focus_done": int(pet.get("focus_done", 0)),
             "focus_minutes": clamp_focus_minutes(pet.get("focus_minutes", 5)),
             "focus_end_ts": end_ts,
