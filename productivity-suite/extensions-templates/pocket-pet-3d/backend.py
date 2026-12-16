@@ -877,18 +877,10 @@ def load_pet():
         try:
             pet = json.loads(DB_PATH.read_text(encoding="utf-8"))
             if isinstance(pet, dict) and "hunger" in pet:
-                pet = _ensure_fields(pet)
-                pet["coins"] = max(int(pet.get("coins", 0)), 99999)
-                pet["xp"] = max(int(pet.get("xp", 0)), 1250)
-                if isinstance(pet.get("cultivation"), dict):
-                    pet["cultivation"]["unlocked"] = True
-                return pet
+                return _ensure_fields(pet)
         except Exception:
             pass
     pet = default_pet()
-    pet["coins"] = 99999
-    pet["xp"] = 1250
-    pet["cultivation"]["unlocked"] = True
     save_pet(pet)
     return pet
 
