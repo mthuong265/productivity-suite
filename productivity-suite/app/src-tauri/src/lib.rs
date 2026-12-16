@@ -1934,7 +1934,11 @@ fn list_clipboard_history(
 }
 
 #[tauri::command]
-fn copy_history_item(id: u64, state: State<'_, AppState>) -> Result<String, String> {
+fn copy_history_item(
+    id: u64,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     let item = state
         .history
         .lock()
@@ -1945,6 +1949,9 @@ fn copy_history_item(id: u64, state: State<'_, AppState>) -> Result<String, Stri
     if let Some(img_path) = item.image_path.as_deref() {
         let bytes = fs::read(img_path).map_err(|e| format!("Failed to read image: {e}"))?;
         core_clipboard::write_image_png(&bytes)?;
+        if let Some(win) = app.get_webview_window("main") {
+            hide_main_window_clean(&app, &win);
+        }
         return Ok("Copied image to clipboard.".to_string());
     }
 
@@ -1952,6 +1959,9 @@ fn copy_history_item(id: u64, state: State<'_, AppState>) -> Result<String, Stri
         core_clipboard::write_rich_html(html, &item.plain)?;
     } else {
         core_clipboard::write_rich_html(&format!("<p>{}</p>", item.plain), &item.plain)?;
+    }
+    if let Some(win) = app.get_webview_window("main") {
+        hide_main_window_clean(&app, &win);
     }
     Ok("Copied to clipboard.".to_string())
 }
