@@ -3170,44 +3170,56 @@
           const rTxt = '↻ Thử lại';
           ctx.fillText(rTxt, rBtn.x + Math.round((rBtn.w - ctx.measureText(rTxt).width) / 2), rBtn.y + Math.round(rH * 0.65));
         } else if (miniTv.phase === 'ended') {
-          px(0, 0, W, H, '#090e1a');
+          // Clean minimalist end screen (no redundant "Đã phát xong" label)
+          const bgGrad = ctx.createRadialGradient(W / 2, H * 0.42, 18, W / 2, H / 2, W * 0.72);
+          bgGrad.addColorStop(0, '#131b2e');
+          bgGrad.addColorStop(1, '#070b14');
+          ctx.fillStyle = bgGrad;
+          ctx.fillRect(0, 0, W, H);
+
           const cx = Math.round(W / 2);
-          const fHead = Math.round(18 * sc), fTtl = Math.round(13 * sc), fBtn = Math.round(14 * sc), bH = Math.round(42 * sc);
-
-          ctx.fillStyle = '#2dd4bf'; ctx.font = `900 ${fHead}px ${SANS}`;
-          const hTxt = miniTv.nextLoading ? '⏭ Đang tìm bài tiếp theo…' : '✓ Đã phát xong';
-          ctx.fillText(hTxt, cx - Math.round(ctx.measureText(hTxt).width / 2), Math.round(H * 0.30));
-
-          ctx.fillStyle = '#cbd5e1'; ctx.font = `700 ${fTtl}px ${SANS}`;
-          let eTtl = String(miniTv.title || 'Mochi Mini-TV');
-          while (eTtl.length > 4 && ctx.measureText(eTtl + '…').width > W - 64) eTtl = eTtl.slice(0, -1);
-          if (eTtl !== String(miniTv.title || 'Mochi Mini-TV')) eTtl += '…';
-          ctx.fillText(eTtl, cx - Math.round(ctx.measureText(eTtl).width / 2), Math.round(H * 0.30 + 24 * sc));
-
-          const gapE = Math.round(10 * sc), rowY = Math.round(H * 0.50);
-          const totalW = Math.min(W - 36, Math.round(450 * Math.min(sc, 1.32)));
-          const bW1 = Math.round((totalW - gapE) * 0.48), bW2 = totalW - gapE - bW1;
+          const fTtl = Math.round(14 * sc);
+          const totalW = Math.min(W - 64, Math.round(330 * Math.min(sc, 1.25)));
           const startX = cx - Math.round(totalW / 2);
 
-          const repB = { id: 'tv_end_rep', x: startX, y: rowY, w: bW1, h: bH, action: () => replayMiniTv() };
-          const nxtB = { id: 'tv_end_nxt', x: startX + bW1 + gapE, y: rowY, w: bW2, h: bH, action: () => playNextMiniTv() };
-          const pstB = { id: 'tv_end_pst', x: startX, y: rowY + bH + gapE, w: totalW, h: Math.round(36 * sc), action: () => smartPasteOrCheckMiniTv() };
-          touchHotspots.push(repB, nxtB, pstB);
+          // Muted video title centered softly above the actions
+          ctx.fillStyle = '#cbd5e1'; ctx.font = `700 ${fTtl}px ${SANS}`;
+          let eTtl = String(miniTv.title || 'Mochi Mini-TV').trim();
+          while (eTtl.length > 4 && ctx.measureText(eTtl + '…').width > W - 80) eTtl = eTtl.slice(0, -1);
+          if (eTtl !== String(miniTv.title || 'Mochi Mini-TV').trim()) eTtl += '…';
+          ctx.fillText(eTtl, cx - Math.round(ctx.measureText(eTtl).width / 2), Math.round(H * 0.34));
 
-          px(repB.x, repB.y, repB.w, repB.h, hoveredHotspotId === repB.id ? '#14b8a6' : '#0d9488');
-          ctx.fillStyle = '#ffffff'; ctx.font = `900 ${fBtn}px ${SANS}`;
-          ctx.fillText('↻ Phát lại', repB.x + Math.round((repB.w - ctx.measureText('↻ Phát lại').width) / 2), repB.y + Math.round(bH * 0.65));
+          // Primary CTA: "Bài tiếp" rounded pill
+          const pH = Math.round(44 * sc), pY = Math.round(H * 0.44);
+          const nxtB = { id: 'tv_end_nxt', x: startX, y: pY, w: totalW, h: pH, action: () => playNextMiniTv() };
+          const gapE = Math.round(10 * sc), sH = Math.round(36 * sc), sY = pY + pH + gapE;
+          const sW = Math.round((totalW - gapE) / 2);
+          const repB = { id: 'tv_end_rep', x: startX, y: sY, w: sW, h: sH, action: () => replayMiniTv() };
+          const pstB = { id: 'tv_end_pst', x: startX + sW + gapE, y: sY, w: totalW - sW - gapE, h: sH, action: () => smartPasteOrCheckMiniTv() };
+          touchHotspots.push(nxtB, repB, pstB);
 
-          px(nxtB.x, nxtB.y, nxtB.w, nxtB.h, hoveredHotspotId === nxtB.id ? '#3b82f6' : '#2563eb');
-          ctx.fillStyle = '#ffffff'; ctx.font = `900 ${fBtn}px ${SANS}`;
-          const tNxt = miniTv.nextLoading ? 'Đang tìm…' : '⏭ Bài tiếp';
-          ctx.fillText(tNxt, nxtB.x + Math.round((nxtB.w - ctx.measureText(tNxt).width) / 2), nxtB.y + Math.round(bH * 0.65));
+          ctx.save();
+          ctx.beginPath(); ctx.roundRect(nxtB.x, nxtB.y, nxtB.w, nxtB.h, 10);
+          ctx.fillStyle = hoveredHotspotId === nxtB.id ? '#3b82f6' : '#2563eb';
+          ctx.fill();
+          ctx.fillStyle = '#ffffff'; ctx.font = `800 ${Math.round(15 * sc)}px ${SANS}`;
+          const tNxt = miniTv.nextLoading ? 'Đang tìm bài tiếp…' : '⏭  Bài tiếp';
+          ctx.fillText(tNxt, nxtB.x + Math.round((nxtB.w - ctx.measureText(tNxt).width) / 2), nxtB.y + Math.round(pH * 0.64));
 
-          px(pstB.x, pstB.y, pstB.w, pstB.h, hoveredHotspotId === pstB.id ? '#334155' : '#1e293b');
-          ctx.strokeStyle = '#475569'; ctx.lineWidth = 2; ctx.strokeRect(pstB.x + 1, pstB.y + 1, pstB.w - 2, pstB.h - 2);
-          ctx.fillStyle = '#e2e8f0'; ctx.font = `800 ${Math.round(13 * sc)}px ${SANS}`;
-          const tPst = '📋 Dán / Đổi link khác';
-          ctx.fillText(tPst, pstB.x + Math.round((pstB.w - ctx.measureText(tPst).width) / 2), pstB.y + Math.round(pstB.h * 0.65));
+          // Quiet secondary rounded pills: "Xem lại" & "Đổi link"
+          [[repB, '↻  Xem lại'], [pstB, 'Đổi link']].forEach(([b, lbl]) => {
+            const hov = hoveredHotspotId === b.id;
+            ctx.beginPath(); ctx.roundRect(b.x, b.y, b.w, b.h, 9);
+            ctx.fillStyle = hov ? 'rgba(148,163,184,0.22)' : 'rgba(15,23,42,0.72)';
+            ctx.fill();
+            ctx.strokeStyle = hov ? '#64748b' : 'rgba(148,163,184,0.28)';
+            ctx.lineWidth = 1.2;
+            ctx.stroke();
+            ctx.fillStyle = hov ? '#f8fafc' : '#cbd5e1';
+            ctx.font = `700 ${Math.round(13 * sc)}px ${SANS}`;
+            ctx.fillText(lbl, b.x + Math.round((b.w - ctx.measureText(lbl).width) / 2), b.y + Math.round(b.h * 0.65));
+          });
+          ctx.restore();
         } else if (miniTv.demoMode) {
           if (miniTv.playing) {
             miniTv.demoSec += Math.min(0.2, (now - miniTv.demoLastTick) / 1000);
@@ -6996,11 +7008,11 @@
         }
         if (screen === 'game_menu') {
           drawPixelLauncher('TRÒ CHƠI', '#d97706', [
-            { icon: 'g2048',  label: '2048',         tint: '#ffedd5', accent: '#ea580c', badge: `★${S.pet.best_2048 || 0}`,   badgeBg: '#ea580c', action: () => startGame('g2048') },
-            { icon: 'sudoku', label: 'Sudoku',       tint: '#e0e7ff', accent: '#4338ca', badge: `★${S.pet.best_sudoku || 0}`, badgeBg: '#4338ca', action: () => startGame('sudoku') },
-            { icon: 'tetris', label: 'Tetris',       tint: '#f3e8ff', accent: '#7c3aed', badge: `★${S.pet.best_tetris || 0}`, badgeBg: '#7c3aed', action: () => startGame('tetris') },
-            { icon: 'mines',  label: 'Dò mìn',       tint: '#fee2e2', accent: '#dc2626', badge: `★${S.pet.best_mines || 0}`,  badgeBg: '#dc2626', action: () => startGame('mines') },
-            { icon: 'snake',  label: 'Rắn săn mồi',  tint: '#dcfce7', accent: '#15803d', badge: `★${S.pet.best_snake || 0}`,  badgeBg: '#15803d', action: () => startGame('snake') },
+            { icon: 'g2048',  label: '2048',         tint: '#ffedd5', accent: '#ea580c', badge: hasSavedGame('g2048') ? 'TIẾP TỤC' : `★${S.pet.best_2048 || 0}`, badgeBg: hasSavedGame('g2048') ? '#16a34a' : '#ea580c', action: () => startGame('g2048') },
+            { icon: 'sudoku', label: 'Sudoku',       tint: '#e0e7ff', accent: '#4338ca', badge: hasSavedGame('sudoku') ? 'TIẾP TỤC' : `★${S.pet.best_sudoku || 0}`, badgeBg: hasSavedGame('sudoku') ? '#16a34a' : '#4338ca', action: () => startGame('sudoku') },
+            { icon: 'tetris', label: 'Tetris',       tint: '#f3e8ff', accent: '#7c3aed', badge: hasSavedGame('tetris') ? 'TIẾP TỤC' : `★${S.pet.best_tetris || 0}`, badgeBg: hasSavedGame('tetris') ? '#16a34a' : '#7c3aed', action: () => startGame('tetris') },
+            { icon: 'mines',  label: 'Dò mìn',       tint: '#fee2e2', accent: '#dc2626', badge: hasSavedGame('mines') ? 'TIẾP TỤC' : `★${S.pet.best_mines || 0}`, badgeBg: hasSavedGame('mines') ? '#16a34a' : '#dc2626', action: () => startGame('mines') },
+            { icon: 'snake',  label: 'Rắn săn mồi',  tint: '#dcfce7', accent: '#15803d', badge: hasSavedGame('snake') ? 'TIẾP TỤC' : `★${S.pet.best_snake || 0}`, badgeBg: hasSavedGame('snake') ? '#16a34a' : '#15803d', action: () => startGame('snake') },
             { icon: 'flappy', label: 'Flappy Mochi', tint: '#fef9c3', accent: '#ca8a04', badge: `★${S.pet.best_flappy || 0}`, badgeBg: '#ca8a04', action: () => startGame('flappy') },
             { icon: 'cactus', label: 'Xương rồng',   tint: '#ecfccb', accent: '#16a34a', badge: `★${S.pet.best_dino}`,        badgeBg: '#16a34a', action: () => startGame('dino') },
             { icon: 'arrows', label: 'Đoán hướng',   tint: '#fef3c7', accent: '#d97706', badge: `★${S.pet.best_guess}`,       badgeBg: '#d97706', action: () => startGame('guess') },
@@ -8136,7 +8148,7 @@
           ctx.fillText(`ĐIỂM: ${snakeScore}`, 226, 79);
           ctx.fillStyle = '#86efac'; ctx.font = `800 16px monospace`;
           ctx.fillText(`★${S.pet.best_snake || 0}`, W - 156, 78);
-          const exitBtn = { id: 'snake_exit', x: W - 70, y: 58, w: 36, h: 28, action: () => { snakeRun = false; screen = 'game_menu'; sfx('click'); updateHud(); } };
+          const exitBtn = { id: 'snake_exit', x: W - 70, y: 58, w: 36, h: 28, action: () => { saveCurrentGameState('snake'); snakeRun = false; screen = 'game_menu'; sfx('click'); updateHud(); } };
           touchHotspots.push(exitBtn);
           px(exitBtn.x, exitBtn.y, exitBtn.w, exitBtn.h, hoveredHotspotId === exitBtn.id ? '#ef4444' : '#052e16');
           ctx.fillStyle = '#ffffff'; ctx.font = `900 18px ${SANS}`; ctx.fillText('✕', exitBtn.x + 10, exitBtn.y + 20);
@@ -8335,7 +8347,7 @@
           ctx.fillText('2048', rx, 94);
 
           const restartBtn = { id: 'g2048_rst', x: W - 114, y: 68, w: 40, h: 32, action: () => { init2048(); sfx('click'); } };
-          const exitBtn    = { id: 'g2048_ext', x: W - 66,  y: 68, w: 40, h: 32, action: () => { screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+          const exitBtn    = { id: 'g2048_ext', x: W - 66,  y: 68, w: 40, h: 32, action: () => { saveCurrentGameState('g2048'); screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
           touchHotspots.push(restartBtn, exitBtn);
           for (const [b, ch, bg] of [[restartBtn, '↻', '#f59e0b'], [exitBtn, '✕', '#64748b']]) {
             const hov = hoveredHotspotId === b.id;
@@ -8445,7 +8457,7 @@
           ctx.fillText(`★${S.pet.best_sudoku || 0}`, rx + 102, 89);
 
           const sRst = { id: 'sud_rst', x: W - 110, y: 68, w: 38, h: 30, action: () => { initSudoku(); sfx('click'); } };
-          const sExt = { id: 'sud_ext', x: W - 64,  y: 68, w: 38, h: 30, action: () => { screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+          const sExt = { id: 'sud_ext', x: W - 64,  y: 68, w: 38, h: 30, action: () => { saveCurrentGameState('sudoku'); screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
           touchHotspots.push(sRst, sExt);
           for (const [b, ch, bg] of [[sRst, '↻', '#4f46e5'], [sExt, '✕', '#64748b']]) {
             const hov = hoveredHotspotId === b.id;
@@ -8577,7 +8589,7 @@
           ctx.fillStyle = '#e2e8f0'; ctx.font = `900 24px ${SANS}`;
           ctx.fillText('TETRIS', rx, 86);
           const tRst = { id: 'tet_rst', x: W - 110, y: 62, w: 38, h: 30, action: () => { initTetris(); sfx('click'); } };
-          const tExt = { id: 'tet_ext', x: W - 64,  y: 62, w: 38, h: 30, action: () => { tetRun = false; screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+          const tExt = { id: 'tet_ext', x: W - 64,  y: 62, w: 38, h: 30, action: () => { saveCurrentGameState('tetris'); tetRun = false; screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
           touchHotspots.push(tRst, tExt);
           for (const [b, ch, bg] of [[tRst, '↻', '#7c3aed'], [tExt, '✕', '#475569']]) {
             const hov = hoveredHotspotId === b.id;
@@ -8679,7 +8691,7 @@
           ctx.fillStyle = '#0f172a'; ctx.font = `900 22px ${SANS}`;
           ctx.fillText('DÒ MÌN', rx, 98);
           const mRst = { id: 'min_rst', x: W - 108, y: 74, w: 38, h: 30, action: () => { initMines(); sfx('click'); } };
-          const mExt = { id: 'min_ext', x: W - 62,  y: 74, w: 38, h: 30, action: () => { screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+          const mExt = { id: 'min_ext', x: W - 62,  y: 74, w: 38, h: 30, action: () => { saveCurrentGameState('mines'); screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
           touchHotspots.push(mRst, mExt);
           for (const [b, ch, bg] of [[mRst, '↻', '#dc2626'], [mExt, '✕', '#475569']]) {
             const hov = hoveredHotspotId === b.id;
@@ -9068,6 +9080,7 @@
       // 3. ACTIONS, POMODORO & 12-BUTTON CONTROLLER
       // ============================================================
       function goHome() {
+        if (SAVEABLE_GAMES.includes(screen)) saveCurrentGameState(screen);
         sfx('click');
         if (screen === 'mini_tv') {
           stopMiniTv(true, true);
@@ -9437,6 +9450,270 @@
         lcdDirty = true;
       }
 
+      // ============================================================
+      // GAME GUARD (30-min work-hours scold) & AUTO-SAVE / RESUME
+      // ============================================================
+      const LS_SAVED_GAMES = 'mochi_saved_games_v1';
+      const ALL_GAME_SCREENS = ['guess', 'dino', 'catch', 'pop', 'snake', 'flappy', 'g2048', 'sudoku', 'tetris', 'mines'];
+      const SAVEABLE_GAMES = ['g2048', 'sudoku', 'tetris', 'mines', 'snake'];
+      const GAME_ROASTS = [
+        'Đ*t mẹ mày chơi liên tục {M} phút trong giờ làm rồi đấy! Deadline sắp dí tới mông rồi, tắt game làm việc đi!',
+        'Vãi cả nồi, {M} phút cày game rồi chưa ngẩng đầu lên à? Sếp đi ngang bây giờ lại khóc!',
+        'Mẹ nó chứ, task còn đống kia mà ngồi bấm {M} phút không biết chán hả mày? Dẹp ngay!',
+        'Chơi cái đ*o gì mà tận {M} phút liên tục vậy trời? Lưu game lại rồi cày KPI đi bạn ơi!',
+        'Cảnh báo lần {N}: đã {M} phút trôi qua rồi đấy! Bộ tính ăn lương bằng điểm game hả mày?',
+      ];
+      const gameGuard = {
+        playSec: 0,
+        awaySec: 0,
+        nextWarnAt: 1800, // 30 minutes
+        ignoreCount: 0,
+        active: false,
+        pausedGame: '',
+        roastText: '',
+        lastTickAt: 0,
+      };
+
+      let _savedGamesMem = null;
+      let _savedGamesPushTimer = null;
+      let _prevScreenForSave = '';
+      let _lastAutoSaveAt = 0;
+
+      function loadSavedGamesMap() {
+        if (_savedGamesMem && typeof _savedGamesMem === 'object') return _savedGamesMem;
+        try {
+          const raw = localStorage.getItem(LS_SAVED_GAMES);
+          const obj = raw ? JSON.parse(raw) : {};
+          _savedGamesMem = (obj && typeof obj === 'object') ? obj : {};
+        } catch (_) {
+          _savedGamesMem = {};
+        }
+        return _savedGamesMem;
+      }
+      function flushSavedGamesToBackend(immediate = false) {
+        const doPush = () => {
+          if (window.ps && typeof window.ps.run === 'function') {
+            try {
+              const jsonStr = JSON.stringify(loadSavedGamesMap());
+              window.ps.run('save_games ' + jsonStr);
+            } catch (_) {}
+          }
+        };
+        if (immediate) { clearTimeout(_savedGamesPushTimer); doPush(); return; }
+        clearTimeout(_savedGamesPushTimer);
+        _savedGamesPushTimer = setTimeout(doPush, 350);
+      }
+      async function hydrateSavedGamesFromBackend() {
+        if (!(window.ps && typeof window.ps.run === 'function')) return;
+        try {
+          const res = await window.ps.run('load_games');
+          const d = res && res.json ? res.json : null;
+          if (d && d.ok && d.games && typeof d.games === 'object') {
+            const cur = loadSavedGamesMap();
+            let changed = false;
+            for (const [k, v] of Object.entries(d.games)) {
+              if (!v || !v.data) continue;
+              const localTs = (cur[k] && cur[k].savedAt) || 0;
+              if ((v.savedAt || 0) >= localTs) {
+                cur[k] = v;
+                changed = true;
+              }
+            }
+            if (changed) {
+              _savedGamesMem = cur;
+              try { localStorage.setItem(LS_SAVED_GAMES, JSON.stringify(cur)); } catch (_) {}
+              lcdDirty = true;
+            }
+          }
+        } catch (_) {}
+      }
+      function writeSavedGamesMap(map, immediate = false) {
+        _savedGamesMem = (map && typeof map === 'object') ? map : {};
+        try { localStorage.setItem(LS_SAVED_GAMES, JSON.stringify(_savedGamesMem)); } catch (_) {}
+        flushSavedGamesToBackend(immediate);
+      }
+      function hasSavedGame(id) {
+        const m = loadSavedGamesMap();
+        return Boolean(m && m[id] && m[id].data);
+      }
+      window.addEventListener('beforeunload', () => {
+        if (SAVEABLE_GAMES.includes(screen)) saveCurrentGameState(screen);
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (document.hidden && SAVEABLE_GAMES.includes(screen)) saveCurrentGameState(screen);
+      });
+
+      function clearSavedGame(id) {
+        const m = loadSavedGamesMap();
+        if (m[id]) { delete m[id]; writeSavedGamesMap(m, true); }
+      }
+      function saveCurrentGameState(id) {
+        if (!SAVEABLE_GAMES.includes(id)) return false;
+        let data = null;
+        if (id === 'g2048' && !g2048Over && g2048Grid.length) {
+          data = { g2048Grid, g2048Score, g2048Over, g2048Won };
+        } else if (id === 'sudoku' && !sudOver && !sudWon && sudGrid.length) {
+          data = { sudGrid, sudSol, sudFixed, sudNotes, sudNoteMode, sudSel, sudMistakes, sudWon, sudOver };
+        } else if (id === 'tetris' && !tetOver && tetBoard.length) {
+          data = { tetBoard, tetCur, tetNext, tetScore, tetLines, tetOver, tetAcc };
+        } else if (id === 'mines' && !minOver && !minWon && minInit) {
+          data = { minMines, minRev, minFlags, minNums, minInit, minFlagMode, minWon, minOver, minBoomIdx };
+        } else if (id === 'snake' && snakeBody.length) {
+          data = { snakeBody, snakeDir, snakeNextDir, snakeFood, snakeScore, snakeTickAcc };
+        }
+        if (!data) { clearSavedGame(id); return false; }
+        const m = loadSavedGamesMap();
+        m[id] = { id, savedAt: Date.now(), data: JSON.parse(JSON.stringify(data)) };
+        writeSavedGamesMap(m, true);
+        return true;
+      }
+      function restoreSavedGameState(id) {
+        const m = loadSavedGamesMap();
+        const entry = m[id];
+        if (!entry || !entry.data) return false;
+        const d = entry.data;
+        if (id === 'g2048' && Array.isArray(d.g2048Grid)) {
+          g2048Grid = d.g2048Grid; g2048Score = d.g2048Score || 0; g2048Over = false; g2048Won = Boolean(d.g2048Won);
+          return true;
+        }
+        if (id === 'sudoku' && Array.isArray(d.sudGrid)) {
+          sudGrid = d.sudGrid; sudSol = d.sudSol; sudFixed = d.sudFixed;
+          sudNotes = d.sudNotes || []; sudNoteMode = Boolean(d.sudNoteMode);
+          sudSel = d.sudSel || { r: 0, c: 0 }; sudMistakes = d.sudMistakes || 0; sudWon = false; sudOver = false;
+          return true;
+        }
+        if (id === 'tetris' && Array.isArray(d.tetBoard)) {
+          tetBoard = d.tetBoard; tetCur = d.tetCur; tetNext = d.tetNext || 0;
+          tetScore = d.tetScore || 0; tetLines = d.tetLines || 0; tetOver = false; tetAcc = d.tetAcc || 0; tetRun = true;
+          return true;
+        }
+        if (id === 'mines' && Array.isArray(d.minMines)) {
+          minMines = d.minMines; minRev = d.minRev; minFlags = d.minFlags; minNums = d.minNums;
+          minInit = Boolean(d.minInit); minFlagMode = Boolean(d.minFlagMode); minWon = false; minOver = false; minBoomIdx = -1;
+          return true;
+        }
+        if (id === 'snake' && Array.isArray(d.snakeBody) && d.snakeBody.length) {
+          snakeBody = d.snakeBody; snakeDir = d.snakeDir || { x: 1, y: 0 }; snakeNextDir = d.snakeNextDir || { x: 1, y: 0 };
+          snakeFood = d.snakeFood || { x: 10, y: 6 }; snakeScore = d.snakeScore || 0; snakeTickAcc = 0; snakeRun = true;
+          return true;
+        }
+        return false;
+      }
+
+      function isWorkHoursForGameGuard() {
+        if (focusEndEpoch > Date.now() / 1000) return true;
+        const d = new Date();
+        const day = d.getDay(); // 1..5 = Mon..Fri
+        if (day === 0 || day === 6) return false;
+        const mins = d.getHours() * 60 + d.getMinutes();
+        return mins >= 8 * 60 + 30 && mins <= 18 * 60;
+      }
+
+      function tickGameGuard(now) {
+        if (!gameGuard.lastTickAt) { gameGuard.lastTickAt = now; return; }
+        const dtSec = Math.min(2.0, Math.max(0, (now - gameGuard.lastTickAt) / 1000));
+        gameGuard.lastTickAt = now;
+        if (gameGuard.active) return;
+
+        const inGame = ALL_GAME_SCREENS.includes(screen);
+        if (inGame && isWorkHoursForGameGuard()) {
+          gameGuard.playSec += dtSec;
+          gameGuard.awaySec = 0;
+          if (gameGuard.playSec >= gameGuard.nextWarnAt) {
+            gameGuard.active = true;
+            gameGuard.pausedGame = screen;
+            const mins = Math.max(30, Math.round(gameGuard.playSec / 60));
+            const tpl = GAME_ROASTS[(gameGuard.ignoreCount + Math.floor(Math.random() * GAME_ROASTS.length)) % GAME_ROASTS.length];
+            gameGuard.roastText = tpl.replace('{M}', String(mins)).replace('{N}', String(gameGuard.ignoreCount + 1));
+            // Pause live loops cleanly so user never dies while reading roast
+            dinoRun = false; catchRun = false; popRun = false; snakeRun = false; flappyRun = false; tetRun = false;
+            sfx('fail');
+            lcdDirty = true; lastLcdDraw = 0;
+          }
+        } else if (!inGame) {
+          gameGuard.awaySec += dtSec;
+          if (gameGuard.awaySec >= 300) {
+            gameGuard.playSec = 0;
+            gameGuard.nextWarnAt = 1800;
+            gameGuard.ignoreCount = 0;
+          }
+        }
+      }
+
+      function drawGameGuardOverlay() {
+        if (!gameGuard.active) return;
+        ctx.save();
+        ctx.fillStyle = 'rgba(7, 10, 18, 0.78)';
+        ctx.fillRect(0, 0, W, H);
+
+        const cw = 480, ch = 224, cx = Math.round((W - cw) / 2), cy = Math.round((H - ch) / 2);
+        drawPixelCardBox(cx, cy, cw, ch, '#fdf8ec', '#2b221a', '#fffdf7', 'rgba(0,0,0,0.45)', 5);
+        px(cx + 2, cy + 2, cw - 4, 40, '#dc2626');
+        px(cx + 2, cy + 42, cw - 4, 2, '#2b221a');
+
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 16px ${SANS}`;
+        ctx.fillText('💢 DỪNG LẠI ĐI MÁ!', cx + 16, cy + 28);
+        const mins = Math.max(30, Math.round(gameGuard.playSec / 60));
+        const bTxt = `${mins} phút liên tục`;
+        ctx.font = `800 11px ${SANS}`;
+        const bw = Math.ceil(ctx.measureText(bTxt).width) + 16;
+        drawPixelCardBox(cx + cw - bw - 14, cy + 10, bw, 22, '#991b1b', '#450a0a', null, 'rgba(0,0,0,0.2)', 1);
+        ctx.fillStyle = '#fecaca';
+        ctx.fillText(bTxt, cx + cw - bw - 6, cy + 25);
+
+        // Roast message wrapped nicely
+        ctx.fillStyle = '#1e293b'; ctx.font = `800 16px ${SANS}`;
+        const lines = wrapPixelLines(gameGuard.roastText, cw - 44, 4);
+        let ty = cy + 82 + (lines.length <= 2 ? 12 : 0);
+        lines.forEach((ln) => {
+          ctx.fillText(ln, cx + 22, ty);
+          ty += 24;
+        });
+
+        // Two buttons: "Kệ tao mày" | "Ok mình sẽ làm việc"
+        const btnY = cy + ch - 56, btnH = 40, gap = 12;
+        const w1 = Math.floor((cw - 44 - gap) * 0.42);
+        const w2 = cw - 44 - gap - w1;
+        const b1 = { id: 'gg_ignore', x: cx + 22, y: btnY, w: w1, h: btnH, action: () => {
+          sfx('click');
+          gameGuard.active = false;
+          gameGuard.ignoreCount += 1;
+          gameGuard.nextWarnAt = gameGuard.playSec + 900; // snooze 15 min
+          const g = gameGuard.pausedGame;
+          if (g === 'snake') snakeRun = true;
+          else if (g === 'tetris') tetRun = true;
+          else if (g === 'dino') dinoRun = true;
+          else if (g === 'flappy') flappyRun = true;
+          else if (g === 'catch') catchRun = true;
+          else if (g === 'pop') popRun = true;
+          lcdDirty = true; lastLcdDraw = 0;
+        } };
+        const b2 = { id: 'gg_work', x: cx + 22 + w1 + gap, y: btnY, w: w2, h: btnH, action: () => {
+          sfx('win');
+          const saved = saveCurrentGameState(gameGuard.pausedGame);
+          gameGuard.active = false;
+          gameGuard.playSec = 0;
+          gameGuard.nextWarnAt = 1800;
+          gameGuard.ignoreCount = 0;
+          goHome();
+          showSpeech(saved ? 'Đã lưu game rồi! Giỏi lắm, quay lại làm việc đi 💪' : 'Tốt lắm! Quay lại cày task đi nhé 💪', 4200);
+        } };
+        touchHotspots.length = 0; // block clicks behind overlay
+        touchHotspots.push(b1, b2);
+
+        const h1 = hoveredHotspotId === b1.id, h2 = hoveredHotspotId === b2.id;
+        drawPixelCardBox(b1.x, b1.y, b1.w, b1.h, h1 ? '#475569' : '#334155', '#0f172a', null, 'rgba(0,0,0,0.2)', 2);
+        ctx.fillStyle = '#f8fafc'; ctx.font = `800 13px ${SANS}`;
+        const t1 = 'Kệ tao mày';
+        ctx.fillText(t1, b1.x + Math.round((b1.w - ctx.measureText(t1).width) / 2), b1.y + 25);
+
+        drawPixelCardBox(b2.x, b2.y, b2.w, b2.h, h2 ? '#14b8a6' : '#0f766e', '#2b221a', 'rgba(255,255,255,0.2)', 'rgba(0,0,0,0.2)', 2);
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 13px ${SANS}`;
+        const t2 = 'Ok mình sẽ làm việc';
+        ctx.fillText(t2, b2.x + Math.round((b2.w - ctx.measureText(t2).width) / 2), b2.y + 25);
+        ctx.restore();
+      }
+
       function startGame(id) {
         sfx('click');
         S.pet.sleeping = false;
@@ -9446,22 +9723,24 @@
         else if (id === 'catch') { screen = 'catch'; catchX = petX; catchScore = 0; catchDrops = []; catchEndAt = performance.now() + 15000; catchRun = true; }
         else if (id === 'snake') {
           screen = 'snake';
-          snakeBody = [{ x: 8, y: 6 }, { x: 7, y: 6 }, { x: 6, y: 6 }, { x: 5, y: 6 }];
-          snakeDir = { x: 1, y: 0 }; snakeNextDir = { x: 1, y: 0 };
-          snakeScore = 0; snakeTickAcc = 0; snakeRun = true;
-          spawnSnakeFood();
+          if (!restoreSavedGameState('snake')) {
+            snakeBody = [{ x: 8, y: 6 }, { x: 7, y: 6 }, { x: 6, y: 6 }, { x: 5, y: 6 }];
+            snakeDir = { x: 1, y: 0 }; snakeNextDir = { x: 1, y: 0 };
+            snakeScore = 0; snakeTickAcc = 0; snakeRun = true;
+            spawnSnakeFood();
+          }
         }
         else if (id === 'g2048') {
-          screen = 'g2048'; init2048();
+          screen = 'g2048'; if (!restoreSavedGameState('g2048')) init2048();
         }
         else if (id === 'sudoku') {
-          screen = 'sudoku'; initSudoku();
+          screen = 'sudoku'; if (!restoreSavedGameState('sudoku')) initSudoku();
         }
         else if (id === 'tetris') {
-          screen = 'tetris'; initTetris();
+          screen = 'tetris'; if (!restoreSavedGameState('tetris')) initTetris();
         }
         else if (id === 'mines') {
-          screen = 'mines'; initMines();
+          screen = 'mines'; if (!restoreSavedGameState('mines')) initMines();
         }
         else if (id === 'flappy') {
           screen = 'flappy';
@@ -12467,7 +12746,7 @@
       if (typeof ResizeObserver !== 'undefined' && stageEl) {
         new ResizeObserver(() => onResize()).observe(stageEl);
       }
-      setTimeout(onResize, 120); setTimeout(onResize, 450); setTimeout(onResize, 1000); window.addEventListener('load', onResize); setTimeout(() => MochiCoreBridge.getContext(), 900); setTimeout(checkDailyFunFactOnBoot, 1500);
+      setTimeout(onResize, 120); setTimeout(onResize, 450); setTimeout(onResize, 1000); window.addEventListener('load', onResize); setTimeout(() => MochiCoreBridge.getContext(), 900); setTimeout(hydrateSavedGamesFromBackend, 600); setTimeout(checkDailyFunFactOnBoot, 1500);
       rebuildCharms();
 
       // ============================================================
@@ -12479,6 +12758,19 @@
         const dt = Math.min(0.05, (now - lastTick) / 1000);
         lastTick = now;
 
+        // Universal auto-save on ANY screen switch away from a game + periodic 2.5s checkpoint
+        if (!_prevScreenForSave) _prevScreenForSave = screen;
+        if (screen !== _prevScreenForSave) {
+          if (SAVEABLE_GAMES.includes(_prevScreenForSave)) {
+            saveCurrentGameState(_prevScreenForSave);
+          }
+          _prevScreenForSave = screen;
+          _lastAutoSaveAt = now;
+        } else if (SAVEABLE_GAMES.includes(screen) && (now - _lastAutoSaveAt >= 2500)) {
+          _lastAutoSaveAt = now;
+          saveCurrentGameState(screen);
+        }
+        tickGameGuard(now);
         if (screen === 'dino' && dinoRun) {
           dinoY = Math.max(0, dinoY + dinoVy * dt * 60);
           if (dinoY > 0) dinoVy -= 0.84 * dt * 60; else dinoVy = 0;
@@ -12598,6 +12890,7 @@
         if (shouldDrawLcd) {
           lcdDirty = false;
           renderLcd(now);
+          drawGameGuardOverlay();
           lcdTexture.needsUpdate = true;
           lastLcdDraw = now;
         }
