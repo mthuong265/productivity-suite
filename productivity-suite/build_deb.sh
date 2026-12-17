@@ -104,7 +104,7 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: thuongbm <thuongbm@local>
-Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1 | libappindicator3-1, xclip, wmctrl, xdotool, libnotify-bin, curl, poppler-utils, zenity | kdialog, pipewire | pulseaudio-utils
+Depends: libwebkit2gtk-4.1-0, libgtk-3-0, libayatana-appindicator3-1 | libappindicator3-1, libsqlite3-0, xclip, wmctrl, xdotool, libnotify-bin, curl, poppler-utils, zenity | kdialog, pipewire | pulseaudio-utils
 Recommends: ffmpegthumbnailer, libcanberra-gtk3-module
 Description: Raycast-style Productivity Suite for Linux (Rust + Tauri v2)
  Fast native command palette with System Tray, Frecency App Launcher,

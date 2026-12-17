@@ -88,6 +88,14 @@ pub fn write_image_png(png_bytes: &[u8]) -> Result<(), String> {
     })
 }
 
+/// Write plain text to the OS clipboard without wrapping in HTML.
+pub fn write_plain_text(plain: &str) -> Result<(), String> {
+    with_clipboard(|cb| {
+        cb.set_text(plain.to_string())
+            .map_err(|e| format!("Failed to set clipboard text: {e}"))
+    })
+}
+
 /// Write Rich Text HTML + plain-text fallback to the OS clipboard natively.
 pub fn write_rich_html(html: &str, alt_plain: &str) -> Result<(), String> {
     with_clipboard(|cb| {

@@ -1,6 +1,6 @@
 [package]
 name = "productivity-suite-app"
-version = "2.14.3"
+version = "2.15.1"
 edition = "2021"
 description = "Modular Rust + Tauri v2 Productivity Suite for Linux."
 
@@ -12,8 +12,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+chrono = "0.4"
 core-clipboard = { path = "../../crates/core-clipboard" }
 core-context = { path = "../../crates/core-context" }
+core-engine = { path = "../../crates/core-engine" }
 core-history = { path = "../../crates/core-history" }
 mod-launcher = { path = "../../crates/mod-launcher" }
 mod-md2conf = { path = "../../crates/mod-md2conf" }

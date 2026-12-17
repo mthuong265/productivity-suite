@@ -47,6 +47,7 @@ struct AppState {
     config: Arc<Mutex<ConfigStore>>,
     usage: Arc<Mutex<UsageStore>>,
     tab_bridge: TabBridge,
+    core_engine: Arc<Mutex<core_engine::CoreEngine>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1789,8 +1790,16 @@ fn minify_clipboard_json(text: Option<String>) -> Result<String, String> {
 
 #[tauri::command]
 fn open_clipboard_url(url: String, app: AppHandle) -> Result<String, String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://")
+        || lower.starts_with("http://")
+        || lower.starts_with("mailto:"))
+    {
+        return Err("Blocked unsupported URL scheme.".to_string());
+    }
     Command::new("xdg-open")
-        .arg(&url)
+        .arg(trimmed)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1958,7 +1967,7 @@ fn copy_history_item(
     if let Some(html) = item.html.as_deref() {
         core_clipboard::write_rich_html(html, &item.plain)?;
     } else {
-        core_clipboard::write_rich_html(&format!("<p>{}</p>", item.plain), &item.plain)?;
+        core_clipboard::write_plain_text(&item.plain)?;
     }
     if let Some(win) = app.get_webview_window("main") {
         hide_main_window_clean(&app, &win);
@@ -3511,6 +3520,28 @@ fn get_active_window_app_name() -> Option<String> {
     None
 }
 
+fn is_sensitive_source_app(source: Option<&str>) -> bool {
+    let Some(s) = source else {
+        return false;
+    };
+    let lower = s.to_ascii_lowercase();
+    [
+        "bitwarden",
+        "keepass",
+        "1password",
+        "enpass",
+        "dashlane",
+        "lastpass",
+        "protonpass",
+        "proton pass",
+        "seahorse",
+        "gnome-keyring",
+        "buttercup",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
 fn start_clipboard_watcher(app_handle: AppHandle, history: Arc<Mutex<HistoryStore>>) {
     std::thread::spawn(move || loop {
         std::thread::sleep(Duration::from_millis(800));
@@ -3518,14 +3549,18 @@ fn start_clipboard_watcher(app_handle: AppHandle, history: Arc<Mutex<HistoryStor
 
         if let Ok(Some(img)) = core_clipboard::read_clipboard_image() {
             let source = get_active_window_app_name();
-            if let Ok(mut store) = history.lock() {
-                changed = store.record_image_with_source(&img.png_bytes, img.width, img.height, source);
+            if !is_sensitive_source_app(source.as_deref()) {
+                if let Ok(mut store) = history.lock() {
+                    changed = store.record_image_with_source(&img.png_bytes, img.width, img.height, source);
+                }
             }
         } else if let Ok(snap) = core_clipboard::read_clipboard() {
             if !snap.plain.trim().is_empty() {
                 let source = get_active_window_app_name();
-                if let Ok(mut store) = history.lock() {
-                    changed = store.record_with_source(snap.plain, snap.html, source);
+                if !is_sensitive_source_app(source.as_deref()) {
+                    if let Ok(mut store) = history.lock() {
+                        changed = store.record_with_source(snap.plain, snap.html, source);
+                    }
                 }
             }
         }
@@ -4023,6 +4058,171 @@ fn notify_update_available(version: String, ext_count: u32) -> Result<(), String
     Ok(())
 }
 
+#[tauri::command]
+fn core_evaluate_heartbeat(
+    force: Option<bool>,
+    state: State<'_, AppState>,
+) -> Result<Option<core_engine::NudgeCandidate>, String> {
+    let mut eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.evaluate_heartbeat(core_engine::now_fixed(), force.unwrap_or(false))
+}
+
+#[tauri::command]
+fn core_save_nudge_log(
+    nudge_id: String,
+    generated_message: String,
+    available_actions: Vec<core_engine::NudgeAction>,
+    rule_code: Option<String>,
+    entity_type: Option<String>,
+    entity_id: Option<String>,
+    score: Option<f64>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let mut eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.save_nudge_log(
+        &nudge_id,
+        &generated_message,
+        &available_actions,
+        rule_code.as_deref(),
+        entity_type.as_deref(),
+        entity_id.as_deref(),
+        score,
+        core_engine::now_fixed(),
+    )
+}
+
+#[tauri::command]
+fn core_get_nudge_logs(
+    status: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    state: State<'_, AppState>,
+) -> Result<Vec<core_engine::NudgeLogWithEntity>, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.get_nudge_logs(status.as_deref(), limit.unwrap_or(50), offset.unwrap_or(0))
+}
+
+#[tauri::command]
+fn core_mark_nudge_read(nudge_id: String, state: State<'_, AppState>) -> Result<bool, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.mark_nudge_read(&nudge_id, core_engine::now_fixed())
+}
+
+#[tauri::command]
+fn core_ingest_parsed_chat(
+    payload: core_engine::IngestParsedChatPayload,
+    state: State<'_, AppState>,
+) -> Result<core_engine::IngestResult, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.ingest_parsed_chat(payload, core_engine::now_fixed())
+}
+
+#[tauri::command]
+fn core_execute_nudge_action(
+    payload: core_engine::ExecuteNudgeActionPayload,
+    state: State<'_, AppState>,
+) -> Result<core_engine::ExecuteActionResult, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.execute_nudge_action(payload, core_engine::now_fixed())
+}
+
+#[tauri::command]
+fn core_list_projects(
+    status: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<core_engine::Project>, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.list_projects(status.as_deref())
+}
+
+#[tauri::command]
+fn core_list_tasks(
+    project_id: Option<String>,
+    entry_mode: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<core_engine::Task>, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.list_tasks(project_id.as_deref(), entry_mode.as_deref())
+}
+
+#[tauri::command]
+fn core_list_missed_reqs(
+    project_id: Option<String>,
+    status: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<core_engine::MissedReq>, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.list_missed_reqs(project_id.as_deref(), status.as_deref())
+}
+
+#[tauri::command]
+fn core_get_kpi_summary(
+    from_iso: Option<String>,
+    to_iso: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<core_engine::KpiSummary, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.get_kpi_summary(from_iso.as_deref(), to_iso.as_deref())
+}
+
+#[tauri::command]
+fn core_get_db_path(state: State<'_, AppState>) -> Result<String, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    Ok(eng.db_path().to_string_lossy().into_owned())
+}
+
+fn start_core_heartbeat(app_handle: AppHandle, engine: Arc<Mutex<core_engine::CoreEngine>>) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(15));
+        loop {
+            let cand_opt = engine
+                .lock()
+                .ok()
+                .and_then(|mut eng| eng.evaluate_heartbeat(core_engine::now_fixed(), false).ok())
+                .flatten();
+
+            if let Some(cand) = cand_opt {
+                let _ = app_handle.emit("core:nudge_triggered", &cand);
+            }
+
+            std::thread::sleep(Duration::from_secs(30 * 60));
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let history_store = Arc::new(Mutex::new(HistoryStore::load_or_new(
@@ -4039,6 +4239,11 @@ pub fn run() {
     let notion_sticky = Arc::clone(&sticky_store);
     let tab_bridge = TabBridge::new();
     let bridge_for_server = tab_bridge.clone();
+    let core_engine_store = Arc::new(Mutex::new(
+        core_engine::CoreEngine::open(core_engine::default_db_path())
+            .expect("failed to initialize core_work.db"),
+    ));
+    let heartbeat_engine = Arc::clone(&core_engine_store);
 
     tauri::Builder::default()
         .manage(AppState {
@@ -4057,6 +4262,7 @@ pub fn run() {
             config: config_store,
             usage: Arc::new(Mutex::new(UsageStore::load_or_new(core_context::default_usage_path()))),
             tab_bridge,
+            core_engine: core_engine_store,
         })
         .manage(PickingGuard(AtomicBool::new(false)))
         .plugin(
@@ -4081,6 +4287,7 @@ pub fn run() {
             start_clipboard_watcher(app.handle().clone(), watcher_history);
             start_reminder_scheduler(app.handle().clone(), reminder_sticky);
             start_notion_auto_sync(app.handle().clone(), notion_sticky);
+            start_core_heartbeat(app.handle().clone(), heartbeat_engine);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -4233,6 +4440,17 @@ pub fn run() {
             check_extension_updates,
             install_extension_update,
             notify_update_available,
+            core_evaluate_heartbeat,
+            core_save_nudge_log,
+            core_get_nudge_logs,
+            core_mark_nudge_read,
+            core_ingest_parsed_chat,
+            core_execute_nudge_action,
+            core_list_projects,
+            core_list_tasks,
+            core_list_missed_reqs,
+            core_get_kpi_summary,
+            core_get_db_path,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Productivity Suite");

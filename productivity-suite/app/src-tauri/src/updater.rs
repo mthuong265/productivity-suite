@@ -362,6 +362,21 @@ pub fn check_app_update_inner(repo: &str) -> Result<AppUpdateInfo, String> {
     })
 }
 
+fn private_update_dir() -> PathBuf {
+    let dir = if let Ok(home) = std::env::var("HOME") {
+        PathBuf::from(home).join(".local/share/productivity-suite/updates")
+    } else {
+        std::env::temp_dir().join(format!("ps-updates-{}", std::process::id()))
+    };
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+    }
+    dir
+}
+
 pub fn install_app_update_inner(app: &AppHandle, repo: &str) -> Result<String, String> {
     let info = check_app_update_inner(repo)?;
     if !info.has_update {
@@ -377,7 +392,10 @@ pub fn install_app_update_inner(app: &AppHandle, repo: &str) -> Result<String, S
     if info.install_kind == "appimage" {
         let target_appimage = std::env::var("APPIMAGE")
             .map_err(|_| "APPIMAGE path not found.".to_string())?;
-        let tmp = PathBuf::from("/tmp/productivity-suite-update.AppImage");
+        let tmp = private_update_dir().join(format!(
+            "productivity-suite-update-{}.AppImage",
+            std::process::id()
+        ));
         download_file(app, &info.download_url, &tmp, "app", "core")?;
 
         if !info.sha256.trim().is_empty() {
@@ -408,7 +426,10 @@ pub fn install_app_update_inner(app: &AppHandle, repo: &str) -> Result<String, S
         emit_progress(app, "app", "core", "done", 100, "Updated! Restarting...");
         app.restart();
     } else {
-        let tmp = PathBuf::from("/tmp/productivity-suite-update.deb");
+        let tmp = private_update_dir().join(format!(
+            "productivity-suite-update-{}.deb",
+            std::process::id()
+        ));
         download_file(app, &info.download_url, &tmp, "app", "core")?;
 
         emit_progress(app, "app", "core", "verifying", 75, "Verifying SHA-256 checksum...");
@@ -426,8 +447,9 @@ pub fn install_app_update_inner(app: &AppHandle, repo: &str) -> Result<String, S
             88,
             "Waiting for Polkit authorization (pkexec)...",
         );
+        let tmp_str = tmp.to_string_lossy().into_owned();
         let status = Command::new("pkexec")
-            .args(["apt", "install", "-y", "/tmp/productivity-suite-update.deb"])
+            .args(["apt", "install", "-y", &tmp_str])
             .stdin(Stdio::null())
             .status()
             .map_err(|e| format!("Failed to launch pkexec: {e}"))?;

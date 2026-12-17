@@ -203,6 +203,17 @@ impl TabBridge {
     }
 }
 
+fn is_allowed_origin(origin: Option<&str>) -> bool {
+    let Some(o) = origin else {
+        return true;
+    };
+    let lower = o.trim().to_ascii_lowercase();
+    lower.starts_with("chrome-extension://")
+        || lower.starts_with("moz-extension://")
+        || lower.starts_with("extension://")
+        || lower.starts_with("safari-web-extension://")
+}
+
 fn handle_client(mut stream: TcpStream, bridge: TabBridge) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let mut reader = BufReader::new(match stream.try_clone() {
@@ -222,6 +233,7 @@ fn handle_client(mut stream: TcpStream, bridge: TabBridge) {
     let target = parts[1];
 
     let mut content_length: usize = 0;
+    let mut origin: Option<String> = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
@@ -230,18 +242,26 @@ fn handle_client(mut stream: TcpStream, bridge: TabBridge) {
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("Content-Length") {
                 content_length = v.trim().parse().unwrap_or(0);
+            } else if k.eq_ignore_ascii_case("Origin") {
+                origin = Some(v.trim().to_string());
             }
         }
     }
 
+    if !is_allowed_origin(origin.as_deref()) {
+        write_http(&mut stream, "403 Forbidden", r#"{"error":"forbidden origin"}"#, None);
+        return;
+    }
+    let allowed_origin = origin.as_deref();
+
     if method == "OPTIONS" {
-        write_http(&mut stream, "204 No Content", "");
+        write_http(&mut stream, "204 No Content", "", allowed_origin);
         return;
     }
 
     if method == "POST" && target == "/tabs" {
         if content_length > 2_000_000 {
-            write_http(&mut stream, "413 Payload Too Large", r#"{"ok":false}"#);
+            write_http(&mut stream, "413 Payload Too Large", r#"{"ok":false}"#, allowed_origin);
             return;
         }
         let mut body = vec![0u8; content_length];
@@ -268,9 +288,9 @@ fn handle_client(mut stream: TcpStream, bridge: TabBridge) {
                 })
                 .collect();
             bridge.update_browser_tabs(b_id, b_name, mapped);
-            write_http(&mut stream, "200 OK", r#"{"ok":true}"#);
+            write_http(&mut stream, "200 OK", r#"{"ok":true}"#, allowed_origin);
         } else {
-            write_http(&mut stream, "400 Bad Request", r#"{"ok":false}"#);
+            write_http(&mut stream, "400 Bad Request", r#"{"ok":false}"#, allowed_origin);
         }
         return;
     }
@@ -281,33 +301,39 @@ fn handle_client(mut stream: TcpStream, bridge: TabBridge) {
             .map(|(_, v)| v.split('&').next().unwrap_or(""))
             .unwrap_or("");
         if browser_id.is_empty() {
-            write_http(&mut stream, "400 Bad Request", r#"{"error":"missing browser"}"#);
+            write_http(&mut stream, "400 Bad Request", r#"{"error":"missing browser"}"#, allowed_origin);
             return;
         }
         if let Some(cmd) = bridge.wait_next_command(browser_id, Duration::from_secs(15)) {
             let json = serde_json::to_string(&cmd).unwrap_or_else(|_| "{}".to_string());
-            write_http(&mut stream, "200 OK", &json);
+            write_http(&mut stream, "200 OK", &json, allowed_origin);
         } else {
-            write_http(&mut stream, "204 No Content", "");
+            write_http(&mut stream, "204 No Content", "", allowed_origin);
         }
         return;
     }
 
     if method == "GET" && target == "/health" {
-        write_http(&mut stream, "200 OK", r#"{"ok":true}"#);
+        write_http(&mut stream, "200 OK", r#"{"ok":true}"#, allowed_origin);
         return;
     }
 
-    write_http(&mut stream, "404 Not Found", r#"{"error":"not found"}"#);
+    write_http(&mut stream, "404 Not Found", r#"{"error":"not found"}"#, allowed_origin);
 }
 
-fn write_http(stream: &mut TcpStream, status: &str, body: &str) {
+fn write_http(stream: &mut TcpStream, status: &str, body: &str, allowed_origin: Option<&str>) {
+    let cors_header = match allowed_origin {
+        Some(origin) => format!(
+            "Access-Control-Allow-Origin: {origin}\r\n\
+             Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+             Access-Control-Allow-Headers: Content-Type\r\n"
+        ),
+        None => String::new(),
+    };
     let resp = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: application/json\r\n\
-         Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
-         Access-Control-Allow-Headers: Content-Type\r\n\
+         {cors_header}\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n{body}",
         body.len()

@@ -6,5 +6,6 @@ members = [
     "crates/core-clipboard",
     "crates/core-history",
     "crates/core-context",
+    "crates/core-engine",
     "app/src-tauri",
 ]

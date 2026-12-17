@@ -1,5 +1,9 @@
 //! Local persistent clipboard history store for the Productivity Suite.
 
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::env;
@@ -9,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_UNPINNED_ITEMS: usize = 200;
+const ENC_PREFIX: &str = "PSENC1:";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct HistoryItem {
@@ -34,8 +39,89 @@ pub struct HistoryItem {
 #[derive(Debug)]
 pub struct HistoryStore {
     path: PathBuf,
+    key: [u8; 32],
     items: Vec<HistoryItem>,
     next_id: u64,
+}
+
+fn set_dir_mode_0700(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn set_file_mode_0600(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn key_path_for(store_path: &Path) -> PathBuf {
+    store_path.with_extension("key")
+}
+
+fn load_or_create_key(store_path: &Path) -> [u8; 32] {
+    let kpath = key_path_for(store_path);
+    if let Ok(bytes) = fs::read(&kpath) {
+        if bytes.len() == 32 {
+            let mut key = [0u8; 32];
+            key.copy_from_slice(&bytes);
+            set_file_mode_0600(&kpath);
+            return key;
+        }
+    }
+    let mut key = [0u8; 32];
+    let _ = getrandom::getrandom(&mut key);
+    if let Some(parent) = kpath.parent() {
+        let _ = fs::create_dir_all(parent);
+        set_dir_mode_0700(parent);
+    }
+    let tmp = kpath.with_extension("key.tmp");
+    if fs::write(&tmp, &key).is_ok() {
+        set_file_mode_0600(&tmp);
+        let _ = fs::rename(&tmp, &kpath);
+    }
+    key
+}
+
+fn encrypt_payload(key: &[u8; 32], plaintext: &[u8]) -> Result<String, String> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("Cipher init failed: {e}"))?;
+    let mut nonce_bytes = [0u8; 12];
+    getrandom::getrandom(&mut nonce_bytes).map_err(|e| format!("RNG failed: {e}"))?;
+    let nonce = Nonce::from_slice(&nonce_bytes);
+    let ct = cipher
+        .encrypt(nonce, plaintext)
+        .map_err(|e| format!("Encrypt failed: {e}"))?;
+    let mut combined = Vec::with_capacity(12 + ct.len());
+    combined.extend_from_slice(&nonce_bytes);
+    combined.extend_from_slice(&ct);
+    Ok(format!("{ENC_PREFIX}{}", B64.encode(combined)))
+}
+
+fn decrypt_payload(key: &[u8; 32], encoded: &str) -> Result<Vec<u8>, String> {
+    let b64 = encoded
+        .strip_prefix(ENC_PREFIX)
+        .ok_or_else(|| "Missing encryption prefix".to_string())?
+        .trim();
+    let raw = B64
+        .decode(b64)
+        .map_err(|e| format!("Base64 decode failed: {e}"))?;
+    if raw.len() < 13 {
+        return Err("Encrypted payload too short".to_string());
+    }
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("Cipher init failed: {e}"))?;
+    let nonce = Nonce::from_slice(&raw[..12]);
+    cipher
+        .decrypt(nonce, &raw[12..])
+        .map_err(|e| format!("Decrypt failed: {e}"))
 }
 
 fn is_valid_color_literal(s: &str) -> bool {
@@ -118,27 +204,68 @@ pub fn default_store_path() -> PathBuf {
 
 impl HistoryStore {
     pub fn load_or_new(path: PathBuf) -> Self {
-        let items: Vec<HistoryItem> = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+            set_dir_mode_0700(parent);
+        }
+        let key = load_or_create_key(&path);
+
+        let mut needs_migration = false;
+        let items: Vec<HistoryItem> = match fs::read_to_string(&path) {
+            Ok(raw) => {
+                if raw.starts_with(ENC_PREFIX) {
+                    decrypt_payload(&key, &raw)
+                        .ok()
+                        .and_then(|pt| serde_json::from_slice(&pt).ok())
+                        .unwrap_or_default()
+                } else {
+                    let parsed: Vec<HistoryItem> = serde_json::from_str(&raw).unwrap_or_default();
+                    if !raw.trim().is_empty() {
+                        needs_migration = true;
+                    }
+                    parsed
+                }
+            }
+            Err(_) => Vec::new(),
+        };
 
         let next_id = items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
-        Self {
+        let store = Self {
             path,
+            key,
             items,
             next_id,
+        };
+        if needs_migration {
+            store.persist();
         }
+        store
     }
 
     fn persist(&self) {
         if let Some(parent) = self.path.parent() {
             let _ = fs::create_dir_all(parent);
+            set_dir_mode_0700(parent);
         }
-        if let Ok(json) = serde_json::to_string(&self.items) {
-            let tmp = self.path.with_extension("json.tmp");
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(&tmp, &self.path);
+        if let Ok(json) = serde_json::to_vec(&self.items) {
+            if let Ok(enc) = encrypt_payload(&self.key, &json) {
+                let tmp = self.path.with_extension("json.tmp");
+                if fs::write(&tmp, enc).is_ok() {
+                    set_file_mode_0600(&tmp);
+                    let _ = fs::rename(&tmp, &self.path);
+                }
+            }
+        }
+    }
+
+    fn cleanup_removed_images(&self, candidates: Vec<String>) {
+        for img_path in candidates {
+            let still_referenced = self
+                .items
+                .iter()
+                .any(|i| i.image_path.as_deref() == Some(img_path.as_str()));
+            if !still_referenced {
+                let _ = fs::remove_file(&img_path);
             }
         }
     }
@@ -220,9 +347,13 @@ impl HistoryStore {
 
         let img_dir = default_images_dir();
         let _ = fs::create_dir_all(&img_dir);
+        set_dir_mode_0700(&img_dir);
         let img_path = img_dir.join(format!("clip_{h:x}.png"));
-        if !img_path.exists() && fs::write(&img_path, png_bytes).is_err() {
-            return false;
+        if !img_path.exists() {
+            if fs::write(&img_path, png_bytes).is_err() {
+                return false;
+            }
+            set_file_mode_0600(&img_path);
         }
 
         let mut was_pinned = false;
@@ -256,14 +387,22 @@ impl HistoryStore {
 
     fn enforce_limit(&mut self) {
         let mut unpinned_count = 0usize;
+        let mut removed_imgs = Vec::new();
         self.items.retain(|item| {
             if item.pinned {
                 true
             } else {
                 unpinned_count += 1;
-                unpinned_count <= MAX_UNPINNED_ITEMS
+                let keep = unpinned_count <= MAX_UNPINNED_ITEMS;
+                if !keep {
+                    if let Some(p) = &item.image_path {
+                        removed_imgs.push(p.clone());
+                    }
+                }
+                keep
             }
         });
+        self.cleanup_removed_images(removed_imgs);
     }
 
     /// Return items sorted with pinned first, then most recent, filtered by optional query.
@@ -328,8 +467,19 @@ impl HistoryStore {
 
     pub fn delete(&mut self, id: u64) -> bool {
         let before = self.items.len();
-        self.items.retain(|i| i.id != id);
+        let mut removed_imgs = Vec::new();
+        self.items.retain(|i| {
+            if i.id == id {
+                if let Some(p) = &i.image_path {
+                    removed_imgs.push(p.clone());
+                }
+                false
+            } else {
+                true
+            }
+        });
         if self.items.len() != before {
+            self.cleanup_removed_images(removed_imgs);
             self.persist();
             return true;
         }
@@ -337,7 +487,18 @@ impl HistoryStore {
     }
 
     pub fn clear_unpinned(&mut self) {
-        self.items.retain(|i| i.pinned);
+        let mut removed_imgs = Vec::new();
+        self.items.retain(|i| {
+            if i.pinned {
+                true
+            } else {
+                if let Some(p) = &i.image_path {
+                    removed_imgs.push(p.clone());
+                }
+                false
+            }
+        });
+        self.cleanup_removed_images(removed_imgs);
         self.persist();
     }
 
@@ -449,6 +610,57 @@ mod tests {
         assert_eq!(items[0].content_type.as_deref(), Some("link"));
         assert_eq!(items[0].source_app, None);
 
+        // Verify legacy plaintext file was migrated to encrypted PSENC1 format
+        let raw_on_disk = fs::read_to_string(&tmp).unwrap();
+        assert!(raw_on_disk.starts_with(ENC_PREFIX));
+        assert!(!raw_on_disk.contains("https://example.com"));
+
         let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(key_path_for(&tmp));
+    }
+
+    #[test]
+    fn encrypts_history_at_rest_and_scrubs_deleted_images() {
+        let tmp = env::temp_dir().join("md2conf_history_sec_unit_test.json");
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(key_path_for(&tmp));
+
+        let mut store = HistoryStore::load_or_new(tmp.clone());
+        assert!(store.record("super_secret_otp_998877".to_string(), None));
+
+        // On-disk file must be encrypted and not leak plaintext
+        let raw = fs::read_to_string(&tmp).unwrap();
+        assert!(raw.starts_with(ENC_PREFIX));
+        assert!(!raw.contains("super_secret_otp_998877"));
+
+        // Reloading with the same key restores plaintext
+        let reloaded = HistoryStore::load_or_new(tmp.clone());
+        assert_eq!(reloaded.list("").len(), 1);
+        assert_eq!(reloaded.list("")[0].plain, "super_secret_otp_998877");
+
+        // Deleting an image item removes its PNG file from disk
+        let img_tmp = env::temp_dir().join("md2conf_history_sec_img_test.png");
+        fs::write(&img_tmp, b"fake_png_bytes").unwrap();
+        assert!(img_tmp.exists());
+
+        store.items.push(HistoryItem {
+            id: 999,
+            hash: 999,
+            plain: "Image 10x10".to_string(),
+            html: None,
+            image_path: Some(img_tmp.to_string_lossy().into_owned()),
+            image_width: Some(10),
+            image_height: Some(10),
+            pinned: false,
+            timestamp_secs: now_secs(),
+            char_count: 14,
+            source_app: None,
+            content_type: Some("image".to_string()),
+        });
+        assert!(store.delete(999));
+        assert!(!img_tmp.exists());
+
+        let _ = fs::remove_file(&tmp);
+        let _ = fs::remove_file(key_path_for(&tmp));
     }
 }

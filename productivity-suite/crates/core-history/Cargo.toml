@@ -5,5 +5,8 @@ edition = "2021"
 description = "Local persistent clipboard history store with pinning, deduplication, and search."
 
 [dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+getrandom = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

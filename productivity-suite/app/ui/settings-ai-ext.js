@@ -358,7 +358,7 @@ export function createSettingsAiExt({
   function buildWebviewSrcdoc(rawHtml, token) {
     const closeScript = "</" + "script>";
     const chevronSvg = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E\")";
-    const bridge = `<style id="ps-theme-vars">:root{color-scheme:dark;--ps-bg:transparent;--ps-surface:rgba(255,255,255,0.045);--ps-surface-2:rgba(255,255,255,0.08);--ps-border:rgba(255,255,255,0.11);--ps-text:#f4f4f5;--ps-muted:#a1a1aa;--ps-dim:#71717a;--ps-ok:#34d399;--ps-error:#f87171;}*{box-sizing:border-box;}html,body{margin:0;padding:0;background:transparent;color:var(--ps-text);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px;}select{appearance:none!important;-webkit-appearance:none!important;background-color:rgba(22,24,30,0.88)!important;background-image:${chevronSvg}!important;background-repeat:no-repeat!important;background-position:right 7px center!important;background-size:12px 12px!important;padding-right:24px!important;color:var(--ps-text)!important;border:1px solid var(--ps-border);border-radius:6px;cursor:pointer;}select:hover{border-color:rgba(255,255,255,0.24);background-color:rgba(32,34,42,0.95)!important;}select:focus{outline:none;border-color:rgba(244,244,245,0.45);}select option{background-color:#18191e;color:#f4f4f5;}input[type="number"]::-webkit-inner-spin-button,input[type="number"]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}input[type="number"]{-moz-appearance:textfield;appearance:textfield;}::-webkit-scrollbar{width:5px;height:5px;}::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.16);border-radius:99px;}</style><script>(function(){const TOKEN=${JSON.stringify(token)};let seq=0;const pending=new Map();window.addEventListener("message",function(e){const d=e.data;if(!d||d.__ps_reply!==TOKEN)return;const p=pending.get(d.id);if(!p)return;pending.delete(d.id);if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"Bridge error"));});function call(method,args){return new Promise(function(resolve,reject){const id=++seq;pending.set(id,{resolve,reject});window.parent.postMessage({__ps_bridge:TOKEN,id,method,args},"*");});}window.ps={run:function(query){return call("run",{query:query==null?"":String(query)});},askAi:function(prompt,context){return call("askAi",{prompt:String(prompt||""),context:context==null?null:String(context)});},copy:function(text){return call("copy",{text:String(text||"")});},openUrl:function(url){return call("openUrl",{url:String(url||"")});},toast:function(message,state){return call("toast",{message:String(message||""),state:state||"done"});},setMeta:function(text){return call("setMeta",{text:String(text||"")});},pickFiles:function(opts){const o=opts||{};return call("pickFiles",{multiple:Boolean(o.multiple),title:o.title==null?null:String(o.title),extensions:Array.isArray(o.extensions)?o.extensions.map(String):null});},pickFolder:function(opts){const o=opts||{};return call("pickFolder",{title:o.title==null?null:String(o.title)});},setSurface:function(){return Promise.resolve(true);},close:function(){return call("close",{});}};window.addEventListener("keydown",function(e){if(e.key==="Escape"&&!e.defaultPrevented){const t=document.activeElement;if(!t||(t.tagName!=="INPUT"&&t.tagName!=="TEXTAREA"&&t.tagName!=="SELECT")){window.ps.close();}}});})();${closeScript}`;
+    const bridge = `<style id="ps-theme-vars">:root{color-scheme:dark;--ps-bg:transparent;--ps-surface:rgba(255,255,255,0.045);--ps-surface-2:rgba(255,255,255,0.08);--ps-border:rgba(255,255,255,0.11);--ps-text:#f4f4f5;--ps-muted:#a1a1aa;--ps-dim:#71717a;--ps-ok:#34d399;--ps-error:#f87171;}*{box-sizing:border-box;}html,body{margin:0;padding:0;background:transparent;color:var(--ps-text);font-family:Inter,-apple-system,BlinkMacSystemFont,sans-serif;font-size:13px;}select{appearance:none!important;-webkit-appearance:none!important;background-color:rgba(22,24,30,0.88)!important;background-image:${chevronSvg}!important;background-repeat:no-repeat!important;background-position:right 7px center!important;background-size:12px 12px!important;padding-right:24px!important;color:var(--ps-text)!important;border:1px solid var(--ps-border);border-radius:6px;cursor:pointer;}select:hover{border-color:rgba(255,255,255,0.24);background-color:rgba(32,34,42,0.95)!important;}select:focus{outline:none;border-color:rgba(244,244,245,0.45);}select option{background-color:#18191e;color:#f4f4f5;}input[type="number"]::-webkit-inner-spin-button,input[type="number"]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0;}input[type="number"]{-moz-appearance:textfield;appearance:textfield;}::-webkit-scrollbar{width:5px;height:5px;}::-webkit-scrollbar-thumb{background:rgba(255,255,255,0.16);border-radius:99px;}</style><script>(function(){const TOKEN=${JSON.stringify(token)};let seq=0;const pending=new Map();const eventListeners=new Map();window.addEventListener("message",function(e){const d=e.data;if(!d)return;if(d.__ps_event===TOKEN){const set=eventListeners.get(d.event);if(set){set.forEach(function(fn){try{fn(d.payload);}catch(_){}});}return;}if(d.__ps_reply!==TOKEN)return;const p=pending.get(d.id);if(!p)return;pending.delete(d.id);if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"Bridge error"));});function call(method,args){return new Promise(function(resolve,reject){const id=++seq;pending.set(id,{resolve,reject});window.parent.postMessage({__ps_bridge:TOKEN,id,method,args},"*");});}function onEvent(ev,fn){if(typeof fn!=="function")return function(){};if(!eventListeners.has(ev))eventListeners.set(ev,new Set());eventListeners.get(ev).add(fn);return function(){const s=eventListeners.get(ev);if(s)s.delete(fn);};}window.ps={run:function(query){return call("run",{query:query==null?"":String(query)});},askAi:function(prompt,context){return call("askAi",{prompt:String(prompt||""),context:context==null?null:String(context)});},copy:function(text){return call("copy",{text:String(text||"")});},openUrl:function(url){return call("openUrl",{url:String(url||"")});},toast:function(message,state){return call("toast",{message:String(message||""),state:state||"done"});},setMeta:function(text){return call("setMeta",{text:String(text||"")});},pickFiles:function(opts){const o=opts||{};return call("pickFiles",{multiple:Boolean(o.multiple),title:o.title==null?null:String(o.title),extensions:Array.isArray(o.extensions)?o.extensions.map(String):null});},pickFolder:function(opts){const o=opts||{};return call("pickFolder",{title:o.title==null?null:String(o.title)});},setSurface:function(){return Promise.resolve(true);},close:function(){return call("close",{});},core:{evaluateHeartbeat:function(force){return call("core.evaluateHeartbeat",{force:Boolean(force)});},saveNudgeLog:function(nudgeId,generatedMessage,availableActions,meta){const m=meta||{};return call("core.saveNudgeLog",{nudgeId:String(nudgeId||""),generatedMessage:String(generatedMessage||""),availableActions:Array.isArray(availableActions)?availableActions:[],ruleCode:m.ruleCode||null,entityType:m.entityType||null,entityId:m.entityId||null,score:m.score==null?null:Number(m.score)});},getNudgeLogs:function(opts){return call("core.getNudgeLogs",opts||{});},markNudgeRead:function(nudgeId){return call("core.markNudgeRead",{nudgeId:String(nudgeId||"")});},ingestParsedChat:function(payload){return call("core.ingestParsedChat",{payload:payload});},executeNudgeAction:function(payload){return call("core.executeNudgeAction",{payload:payload});},listProjects:function(opts){return call("core.listProjects",opts||{});},listTasks:function(opts){return call("core.listTasks",opts||{});},listMissedReqs:function(opts){return call("core.listMissedReqs",opts||{});},getKpiSummary:function(opts){return call("core.getKpiSummary",opts||{});},getDbPath:function(){return call("core.getDbPath",{});},onNudgeTriggered:function(fn){return onEvent("core:nudge_triggered",fn);}}};window.addEventListener("keydown",function(e){if(e.key==="Escape"&&!e.defaultPrevented){const t=document.activeElement;if(!t||(t.tagName!=="INPUT"&&t.tagName!=="TEXTAREA"&&t.tagName!=="SELECT")){window.ps.close();}}});})();${closeScript}`;
     const src = String(rawHtml || "");
     if (/<\/head>/i.test(src)) {
       return src.replace(/<\/head>/i, bridge + "</head>");
@@ -497,6 +497,62 @@ export function createSettingsAiExt({
       } else if (method === "close") {
         if (onNavigateView) onNavigateView("palette");
         reply(true, true);
+      } else if (method === "core.evaluateHeartbeat") {
+        reply(true, await invoke("core_evaluate_heartbeat", { force: Boolean(args.force) }));
+      } else if (method === "core.saveNudgeLog") {
+        await invoke("core_save_nudge_log", {
+          nudgeId: args.nudgeId || "",
+          generatedMessage: args.generatedMessage || "",
+          availableActions: Array.isArray(args.availableActions) ? args.availableActions : [],
+          ruleCode: args.ruleCode || null,
+          entityType: args.entityType || null,
+          entityId: args.entityId || null,
+          score: args.score == null ? null : Number(args.score),
+        });
+        reply(true, true);
+      } else if (method === "core.getNudgeLogs") {
+        reply(
+          true,
+          await invoke("core_get_nudge_logs", {
+            status: args.status || null,
+            limit: args.limit == null ? 50 : Number(args.limit),
+            offset: args.offset == null ? 0 : Number(args.offset),
+          })
+        );
+      } else if (method === "core.markNudgeRead") {
+        reply(true, await invoke("core_mark_nudge_read", { nudgeId: args.nudgeId || "" }));
+      } else if (method === "core.ingestParsedChat") {
+        reply(true, await invoke("core_ingest_parsed_chat", { payload: args.payload }));
+      } else if (method === "core.executeNudgeAction") {
+        reply(true, await invoke("core_execute_nudge_action", { payload: args.payload }));
+      } else if (method === "core.listProjects") {
+        reply(true, await invoke("core_list_projects", { status: args.status || null }));
+      } else if (method === "core.listTasks") {
+        reply(
+          true,
+          await invoke("core_list_tasks", {
+            projectId: args.projectId || null,
+            entryMode: args.entryMode || null,
+          })
+        );
+      } else if (method === "core.listMissedReqs") {
+        reply(
+          true,
+          await invoke("core_list_missed_reqs", {
+            projectId: args.projectId || null,
+            status: args.status || null,
+          })
+        );
+      } else if (method === "core.getKpiSummary") {
+        reply(
+          true,
+          await invoke("core_get_kpi_summary", {
+            fromIso: args.fromIso || null,
+            toIso: args.toIso || null,
+          })
+        );
+      } else if (method === "core.getDbPath") {
+        reply(true, await invoke("core_get_db_path"));
       } else {
         throw new Error(`Unsupported bridge method: ${method}`);
       }
@@ -504,6 +560,22 @@ export function createSettingsAiExt({
       reply(false, err);
     }
   });
+
+  if (window.__TAURI__?.event?.listen) {
+    window.__TAURI__.event
+      .listen("core:nudge_triggered", (ev) => {
+        if (!activeWebviewToken || !extWebviewFrameEl) return;
+        try {
+          extWebviewFrameEl.contentWindow?.postMessage(
+            { __ps_event: activeWebviewToken, event: "core:nudge_triggered", payload: ev.payload },
+            "*"
+          );
+        } catch {
+          // ignore if unloaded
+        }
+      })
+      .catch(() => {});
+  }
 
   let currentConfig = null;
   let lastAiAnswer = "";
@@ -734,6 +806,7 @@ export function createSettingsAiExt({
 
   const UPDATE_CHECK_TS_KEY = "ps_last_update_check_v1";
   const NOTIFIED_APP_VER_KEY = "ps_notified_app_ver_v1";
+  const NOTIFIED_EXT_SIG_KEY = "ps_notified_ext_sig_v1";
   const SKIPPED_APP_VER_KEY = "ps_skipped_app_ver_v1";
   const SKIPPED_EXT_VERS_KEY = "ps_skipped_ext_vers_v1";
 
@@ -932,9 +1005,17 @@ export function createSettingsAiExt({
       ]);
       localStorage.setItem(UPDATE_CHECK_TS_KEY, String(Date.now()));
       storeLoadedOnce = true;
-      const activeExtCount = Array.isArray(extItems)
-        ? extItems.filter((e) => e.has_update && e.installed && !isExtVerSkipped(e.id, e.latest_version)).length
-        : 0;
+      const installedUpdExts = Array.isArray(extItems)
+        ? extItems.filter((e) => e.has_update && e.installed && !isExtVerSkipped(e.id, e.latest_version))
+        : [];
+      const activeExtCount = installedUpdExts.length;
+      const extSig = installedUpdExts
+        .map((e) => `${e.id}@${e.latest_version}`)
+        .sort()
+        .join(",");
+
+      let appVersionToNotify = "";
+      let shouldNotify = false;
 
       if (appInfo && !appInfo.__err) {
         latestAppInfo = appInfo;
@@ -955,13 +1036,25 @@ export function createSettingsAiExt({
           localStorage.getItem(NOTIFIED_APP_VER_KEY) !== appInfo.latest_version
         ) {
           localStorage.setItem(NOTIFIED_APP_VER_KEY, appInfo.latest_version);
-          invoke("notify_update_available", {
-            version: appInfo.latest_version,
-            extCount: activeExtCount,
-          }).catch(() => {});
+          appVersionToNotify = appInfo.latest_version;
+          shouldNotify = true;
         }
       } else if (!silent && updateStatusEl) {
         updateStatusEl.textContent = appInfo?.__err || "Unable to check updates.";
+      }
+
+      if (activeExtCount > 0 && localStorage.getItem(NOTIFIED_EXT_SIG_KEY) !== extSig) {
+        localStorage.setItem(NOTIFIED_EXT_SIG_KEY, extSig);
+        shouldNotify = true;
+      } else if (activeExtCount === 0) {
+        localStorage.removeItem(NOTIFIED_EXT_SIG_KEY);
+      }
+
+      if (shouldNotify) {
+        invoke("notify_update_available", {
+          version: appVersionToNotify,
+          extCount: activeExtCount,
+        }).catch(() => {});
       }
       renderExtensionUpdatesList(extItems);
     } finally {
@@ -1060,7 +1153,7 @@ export function createSettingsAiExt({
 
   function checkUpdatesInBackground() {
     const lastTs = Number(localStorage.getItem(UPDATE_CHECK_TS_KEY) || "0");
-    if (Date.now() - lastTs < 6 * 3600 * 1000) return;
+    if (Date.now() - lastTs < 3 * 3600 * 1000) return;
     runUpdateCheck(true);
   }
 

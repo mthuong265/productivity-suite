@@ -2547,6 +2547,7 @@ if (window.__TAURI__?.event?.listen) {
 syncSurfaceMode();
 settingsAiExt.loadConfig().then(() => {
   setTimeout(() => settingsAiExt.checkUpdatesInBackground(), 3000);
+  setInterval(() => settingsAiExt.checkUpdatesInBackground(), 3 * 3600 * 1000);
 });
 settingsAiExt.refreshExtensionsList();
 refreshCommands().then(() => searchInput.focus());
