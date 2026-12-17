@@ -2008,12 +2008,47 @@
         return { key: 'chung', name: 'Vận hành chung', cleanTitle: rawTitle };
       }
 
+      const LS_CLOSED_GROUPS = 'mochi_closed_tag_groups_v1';
+      function getClosedTagGroups() {
+        try {
+          const obj = JSON.parse(localStorage.getItem(LS_CLOSED_GROUPS) || '{}');
+          return (obj && typeof obj === 'object') ? obj : {};
+        } catch (_) { return {}; }
+      }
+      function setTagGroupClosed(key, closed, projectId = '') {
+        const map = getClosedTagGroups();
+        if (closed) map[key] = true; else delete map[key];
+        try { localStorage.setItem(LS_CLOSED_GROUPS, JSON.stringify(map)); } catch (_) {}
+        if (projectId && projectId !== 'proj_general' && window.ps && typeof window.ps.run === 'function') {
+          try {
+            window.ps.run('core_task_action ' + JSON.stringify({
+              project_id: projectId,
+              action_id: closed ? 'close_project' : 'reopen_project',
+            }));
+          } catch (_) {}
+        }
+      }
+
       function groupTasksByProject(tasks) {
+        const projList = MOCHI_CORE_STATE.existing_projects || [];
+        const closedTags = getClosedTagGroups();
         const map = new Map();
         for (const t of tasks) {
           const info = extractTaskGroupInfo(t);
           if (!map.has(info.key)) {
-            map.set(info.key, { key: info.key, name: info.name, items: [], openCount: 0, doneCount: 0, totalHours: 0, hasHot: false });
+            const matchedProj = projList.find(p =>
+              (t.project_id && t.project_id !== 'proj_general' && p.id === t.project_id) ||
+              (String(p.name || '').trim().toLowerCase() === info.key && p.id !== 'proj_general')
+            );
+            const pStatus = matchedProj ? String(matchedProj.status || 'active') : 'active';
+            const isClosed = (pStatus === 'closed_completed' || pStatus === 'closed_dropped' || Boolean(closedTags[info.key]));
+            map.set(info.key, {
+              key: info.key, name: info.name,
+              projectId: matchedProj ? matchedProj.id : '',
+              projectStatus: pStatus,
+              isClosed,
+              items: [], openCount: 0, doneCount: 0, totalHours: 0, hasHot: false
+            });
           }
           const g = map.get(info.key);
           const st = Number(t.stage ?? 1);
@@ -2063,8 +2098,8 @@
           ? MOCHI_CORE_STATE.all_tasks
           : (MOCHI_CORE_STATE.open_tasks || []);
         const allGroups = groupTasksByProject(allTasks);
-        const activeGroups = allGroups.filter(g => g.openCount > 0);
-        const doneGroups = allGroups.filter(g => g.openCount === 0 && g.doneCount > 0);
+        const activeGroups = allGroups.filter(g => !g.isClosed);
+        const doneGroups = allGroups.filter(g => g.isClosed);
         const allLogs = MOCHI_CORE_STATE.nudge_logs || [];
         const pendingLogs = allLogs.filter(n => (n.status === 'unread' || n.status === 'read') && !n.stale);
         const resolvedLogs = allLogs.filter(n => n.status === 'resolved' || n.stale);
@@ -2104,9 +2139,37 @@
             ctx.fillStyle = '#1e293b'; ctx.font = `900 12px ${SANS}`;
             ctx.fillText('‹ Dự án', backB.x + 16, backB.y + 17);
 
+            const showCloseBtn = activeGroup.isClosed || (activeGroup.openCount === 0 && activeGroup.doneCount > 0);
+            const closeBtnW = showCloseBtn ? 104 : 0;
+            if (showCloseBtn) {
+              const toggleB = {
+                id: 'grp_toggle_close', x: fx + fw - 12 - closeBtnW, y: hdrY, w: closeBtnW, h: 26,
+                action: () => {
+                  const nextClosed = !activeGroup.isClosed;
+                  sfx(nextClosed ? 'win' : 'click');
+                  setTagGroupClosed(activeGroup.key, nextClosed, activeGroup.projectId);
+                  selectedTaskGroupKey = null;
+                  nudgeLogTab = nextClosed ? 'resolved' : 'tasks';
+                  lcdDirty = true;
+                  showSpeech(nextClosed ? `Đã chốt dự án ${activeGroup.name}!` : `Đã mở lại ${activeGroup.name}!`, 2600);
+                }
+              };
+              touchHotspots.push(toggleB);
+              const tHov = hoveredHotspotId === toggleB.id;
+              drawPixelCardBox(
+                toggleB.x, toggleB.y, toggleB.w, toggleB.h,
+                activeGroup.isClosed ? (tHov ? '#ffffff' : '#e2e8f0') : (tHov ? '#14b8a6' : '#0f766e'),
+                '#2b221a', null, 'rgba(0,0,0,0.14)', 2
+              );
+              ctx.fillStyle = activeGroup.isClosed ? '#0f172a' : '#ffffff';
+              ctx.font = `900 11px ${SANS}`;
+              const tLbl = activeGroup.isClosed ? '↺ Mở lại' : '✓ Chốt dự án';
+              ctx.fillText(tLbl, toggleB.x + Math.round((toggleB.w - ctx.measureText(tLbl).width) / 2), toggleB.y + 17);
+            }
+
             ctx.fillStyle = '#0f172a'; ctx.font = `900 15px ${SANS}`;
             let gTitle = `${activeGroup.name} (${activeGroup.items.length})`;
-            const maxGW = fw - 128;
+            const maxGW = fw - 128 - (showCloseBtn ? (closeBtnW + 10) : 0);
             while (gTitle.length > 6 && ctx.measureText(gTitle).width > maxGW) gTitle = gTitle.slice(0, -2) + '…';
             ctx.fillText(gTitle, fx + 114, hdrY + 18);
 
@@ -2177,15 +2240,16 @@
             touchHotspots.push({ id: gid, x: cx, y: cy, w: cw, h: ch, action: () => { sfx('click'); selectedTaskGroupKey = g.key; taskBoardPage = 0; lcdDirty = true; } });
             const hov = hoveredHotspotId === gid;
 
+            const isWaitingRelease = (!g.isClosed && g.openCount === 0 && g.doneCount > 0);
             drawPixelCardBox(cx, cy, cw, ch, hov ? '#fffbeb' : '#ffffff', hov ? '#0d9488' : '#2b221a', '#ffffff', 'rgba(0,0,0,0.10)', 2);
-            px(cx + 2, cy + 2, 6, ch - 4, g.hasHot ? '#ef4444' : (g.openCount > 0 ? '#0d9488' : '#22c55e'));
+            px(cx + 2, cy + 2, 6, ch - 4, g.hasHot ? '#ef4444' : (g.isClosed ? '#22c55e' : (isWaitingRelease ? '#f59e0b' : '#0d9488')));
 
-            const badgeTxt = `${g.items.length} việc`;
+            const badgeTxt = isWaitingRelease ? 'Chờ release' : (g.isClosed ? 'Đã chốt' : `${g.items.length} việc`);
             ctx.font = `900 12px ${SANS}`;
             const bW = Math.max(66, Math.ceil(ctx.measureText(badgeTxt).width) + 18);
             const bX = cx + cw - 30 - bW;
-            px(bX, cy + 16, bW, 24, g.openCount > 0 ? '#ccfbf1' : '#dcfce7');
-            ctx.fillStyle = g.openCount > 0 ? '#0f766e' : '#15803d';
+            px(bX, cy + 16, bW, 24, g.isClosed ? '#dcfce7' : (isWaitingRelease ? '#fef3c7' : '#ccfbf1'));
+            ctx.fillStyle = g.isClosed ? '#15803d' : (isWaitingRelease ? '#b45309' : '#0f766e');
             ctx.fillText(badgeTxt, bX + Math.round((bW - ctx.measureText(badgeTxt).width) / 2), cy + 32);
 
             ctx.fillStyle = '#94a3b8'; ctx.font = `900 16px ${SANS}`;
@@ -2201,9 +2265,11 @@
 
             // Clean subtitle: total hours & latest task preview
             const hLabel = g.totalHours > 0 ? `${Math.round(g.totalHours * 10) / 10}h` : '0h';
-            const stLabel = g.openCount > 0
-              ? (g.doneCount > 0 ? `${g.openCount} đang làm · ${g.doneCount} xong` : `${g.openCount} đang làm`)
-              : 'Đã xong toàn bộ';
+            const stLabel = g.isClosed
+              ? `Đã chốt · ${g.doneCount} task`
+              : (g.openCount > 0
+                ? (g.doneCount > 0 ? `${g.openCount} đang làm · ${g.doneCount} xong` : `${g.openCount} đang làm`)
+                : `Xong ${g.doneCount} task · chờ chốt`);
             ctx.fillStyle = '#64748b'; ctx.font = `700 12px ${SANS}`;
             ctx.fillText(`${hLabel} · ${stLabel}`, cx + 18, cy + 44);
           });
