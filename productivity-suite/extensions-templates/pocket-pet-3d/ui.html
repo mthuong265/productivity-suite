@@ -1987,6 +1987,53 @@
         lcdDirty = true;
       }
 
+      let selectedTaskGroupKey = null;
+
+      function extractTaskGroupInfo(t) {
+        const rawProj = String(t.project_name || '').trim();
+        const rawTitle = String(t.title || 'Task').trim();
+        const m = rawTitle.match(/^\[([^\]]+)\]\s*(.*)$/);
+        const isGenericProj = (!rawProj || rawProj.toLowerCase() === 'vận hành chung' || rawProj.toLowerCase() === 'chung' || rawProj.toLowerCase() === 'general');
+        if (!isGenericProj) {
+          return {
+            key: rawProj.toLowerCase(),
+            name: rawProj,
+            cleanTitle: (m && m[1].trim().toLowerCase() === rawProj.toLowerCase()) ? (m[2].trim() || rawTitle) : rawTitle,
+          };
+        }
+        if (m && m[1].trim()) {
+          const gName = m[1].trim();
+          return { key: gName.toLowerCase(), name: gName, cleanTitle: m[2].trim() || rawTitle };
+        }
+        return { key: 'chung', name: 'Vận hành chung', cleanTitle: rawTitle };
+      }
+
+      function groupTasksByProject(tasks) {
+        const map = new Map();
+        for (const t of tasks) {
+          const info = extractTaskGroupInfo(t);
+          if (!map.has(info.key)) {
+            map.set(info.key, { key: info.key, name: info.name, items: [], openCount: 0, doneCount: 0, totalHours: 0, hasHot: false });
+          }
+          const g = map.get(info.key);
+          const st = Number(t.stage ?? 1);
+          const hrs = Number(t.act_hours || t.est_hours || 0);
+          g.items.push({ ...t, _cleanTitle: info.cleanTitle });
+          if (st < 3) g.openCount++; else g.doneCount++;
+          g.totalHours += hrs;
+          if (st < 3 && (t.missed_req_notes || []).length > 0) g.hasHot = true;
+        }
+        const groups = Array.from(map.values());
+        for (const g of groups) {
+          g.items.sort((a, b) => {
+            const aDone = Number(a.stage ?? 1) >= 3 ? 1 : 0;
+            const bDone = Number(b.stage ?? 1) >= 3 ? 1 : 0;
+            return aDone - bDone;
+          });
+        }
+        return groups.sort((a, b) => (b.openCount - a.openCount) || (b.items.length - a.items.length) || a.name.localeCompare(b.name, 'vi'));
+      }
+
       function drawNudgeLogScreen(now) {
         const fx = 18, fy = 52, fw = W - 36, fh = H - 64;
         drawPixelCardBox(fx, fy, fw, fh, '#fdf8ec', '#2b221a', '#fffdf7', 'rgba(28,22,17,0.32)', 4);
@@ -2015,21 +2062,23 @@
         const allTasks = (MOCHI_CORE_STATE.all_tasks && MOCHI_CORE_STATE.all_tasks.length)
           ? MOCHI_CORE_STATE.all_tasks
           : (MOCHI_CORE_STATE.open_tasks || []);
-        const openTasks = allTasks.filter(t => Number(t.stage ?? 1) < 3);
+        const allGroups = groupTasksByProject(allTasks);
+        const activeGroups = allGroups.filter(g => g.openCount > 0);
+        const doneGroups = allGroups.filter(g => g.openCount === 0 && g.doneCount > 0);
         const allLogs = MOCHI_CORE_STATE.nudge_logs || [];
         const pendingLogs = allLogs.filter(n => (n.status === 'unread' || n.status === 'read') && !n.stale);
         const resolvedLogs = allLogs.filter(n => n.status === 'resolved' || n.stale);
 
         const tabs = [
-          { id: 'tasks',    lbl: `Việc (${openTasks.length})` },
+          { id: 'tasks',    lbl: `Việc (${activeGroups.length})` },
           { id: 'pending',  lbl: `Nhắc (${pendingLogs.length})`, dot: MOCHI_CORE_STATE.unread_count > 0 },
-          { id: 'resolved', lbl: `Xong (${resolvedLogs.length})` },
+          { id: 'resolved', lbl: `Xong (${doneGroups.length + resolvedLogs.length})` },
         ];
         const tabY = fy + 48, tabGap = 8, tw = Math.floor((fw - 24 - tabGap * 2) / 3);
         tabs.forEach((t, i) => {
           const tx = fx + 12 + i * (tw + tabGap);
           const tid = `nl_tab_${t.id}`;
-          touchHotspots.push({ id: tid, x: tx, y: tabY, w: tw, h: 28, action: () => { sfx('click'); nudgeLogTab = t.id; nudgeLogPage = 0; taskBoardPage = 0; lcdDirty = true; } });
+          touchHotspots.push({ id: tid, x: tx, y: tabY, w: tw, h: 28, action: () => { sfx('click'); nudgeLogTab = t.id; selectedTaskGroupKey = null; nudgeLogPage = 0; taskBoardPage = 0; lcdDirty = true; } });
           const act = (nudgeLogTab === t.id), hov = hoveredHotspotId === tid;
           drawPixelCardBox(tx, tabY, tw, 28, act ? '#0d9488' : (hov ? '#ffffff' : '#efe6d1'), '#2b221a', null, 'rgba(0,0,0,0.14)', act ? 3 : 2);
           ctx.fillStyle = act ? '#ffffff' : '#334155'; ctx.font = `900 13px ${SANS}`;
@@ -2037,101 +2086,152 @@
           if (t.dot && !act) px(tx + tw - 12, tabY + 5, 7, 7, '#ef4444');
         });
 
-        // ================= TAB 1: CALM READ-ONLY TASK TRACKER =================
-        if (nudgeLogTab === 'tasks') {
-          if (!allTasks.length) {
+        const drawGroupedTaskList = (groups, emptyLabel) => {
+          if (!groups.length) {
             ctx.fillStyle = '#94a3b8'; ctx.font = `800 15px ${SANS}`;
-            const em = 'Chưa có đầu việc nào';
-            ctx.fillText(em, fx + Math.round((fw - ctx.measureText(em).width) / 2), fy + 210);
+            ctx.fillText(emptyLabel, fx + Math.round((fw - ctx.measureText(emptyLabel).width) / 2), fy + 210);
             return;
           }
 
-          const orderWeight = (s) => (s === 1 ? 0 : (s === 2 ? 1 : (s === 0 ? 2 : 3)));
-          const sortedTasks = [...allTasks].sort((a, b) => orderWeight(Number(a.stage ?? 1)) - orderWeight(Number(b.stage ?? 1)));
-          const perPage = 4;
-          const totalPages = Math.max(1, Math.ceil(sortedTasks.length / perPage));
-          taskBoardPage = Math.max(0, Math.min(totalPages - 1, taskBoardPage));
-          const slice = sortedTasks.slice(taskBoardPage * perPage, (taskBoardPage + 1) * perPage);
+          // Drill-down view: tasks inside selected project group (large 2-line wrapped text, ZERO 30-char truncation!)
+          const activeGroup = selectedTaskGroupKey ? groups.find(g => g.key === selectedTaskGroupKey) : null;
+          if (activeGroup) {
+            const hdrY = fy + 84;
+            const backB = { id: 'grp_back', x: fx + 12, y: hdrY, w: 92, h: 26, action: () => { sfx('click'); selectedTaskGroupKey = null; taskBoardPage = 0; lcdDirty = true; } };
+            touchHotspots.push(backB);
+            const bHov = hoveredHotspotId === backB.id;
+            drawPixelCardBox(backB.x, backB.y, backB.w, backB.h, bHov ? '#ffffff' : '#efe6d1', '#2b221a', null, 'rgba(0,0,0,0.12)', 2);
+            ctx.fillStyle = '#1e293b'; ctx.font = `900 12px ${SANS}`;
+            ctx.fillText('‹ Dự án', backB.x + 16, backB.y + 17);
 
-          slice.forEach((t, idx) => {
-            const cy = fy + 86 + idx * 62, ch = 56, cw = fw - 24, cx = fx + 12;
-            const st = Number(t.stage ?? 1);
-            const stMeta = getVietnameseStageMeta(st, t.stage_label);
-            const isFT = t.duration_tier === 'fast_track';
-            const hrs = Number(t.elapsed_working_hours ?? t.act_hours ?? 0);
-            const missedCnt = (t.missed_req_notes || []).length;
-            const isHot = st < 3 && ((isFT && hrs >= 18) || missedCnt > 0);
-            const tid = `tr_row_${idx}`;
-            touchHotspots.push({ id: tid, x: cx, y: cy, w: cw, h: ch, action: () => openChatForTask(t) });
-            const hov = hoveredHotspotId === tid;
+            ctx.fillStyle = '#0f172a'; ctx.font = `900 15px ${SANS}`;
+            let gTitle = `${activeGroup.name} (${activeGroup.items.length})`;
+            const maxGW = fw - 128;
+            while (gTitle.length > 6 && ctx.measureText(gTitle).width > maxGW) gTitle = gTitle.slice(0, -2) + '…';
+            ctx.fillText(gTitle, fx + 114, hdrY + 18);
 
-            drawPixelCardBox(cx, cy, cw, ch, hov ? '#fffbeb' : (st >= 3 ? '#f8fafc' : '#ffffff'), hov ? '#0d9488' : '#2b221a', '#ffffff', 'rgba(0,0,0,0.10)', 2);
-            px(cx + 2, cy + 2, 5, ch - 4, isHot ? '#ef4444' : stMeta.bar);
+            const perPage = 3;
+            const totalPages = Math.max(1, Math.ceil(activeGroup.items.length / perPage));
+            taskBoardPage = Math.max(0, Math.min(totalPages - 1, taskBoardPage));
+            const slice = activeGroup.items.slice(taskBoardPage * perPage, (taskBoardPage + 1) * perPage);
 
-            ctx.fillStyle = st >= 3 ? '#64748b' : '#0f172a'; ctx.font = `900 14px ${SANS}`;
-            const ttl = String(t.title || 'Task');
-            ctx.fillText(ttl.length > 30 ? ttl.slice(0, 29) + '…' : ttl, cx + 16, cy + 24);
-            ctx.fillStyle = '#94a3b8'; ctx.font = `700 11px ${SANS}`;
-            ctx.fillText(String(t.project_name || 'Chung'), cx + 16, cy + 43);
+            slice.forEach((t, idx) => {
+              const cy = fy + 118 + idx * 72, ch = 66, cw = fw - 24, cx = fx + 12;
+              const st = Number(t.stage ?? 1);
+              const stMeta = getVietnameseStageMeta(st, t.stage_label);
+              const hrs = Number(t.act_hours || t.est_hours || 0);
+              const missedCnt = (t.missed_req_notes || []).length;
+              const isHot = st < 3 && missedCnt > 0;
+              const tid = `tr_row_${idx}`;
+              touchHotspots.push({ id: tid, x: cx, y: cy, w: cw, h: ch, action: () => openChatForTask(t) });
+              const hov = hoveredHotspotId === tid;
 
-            let rightX = cx + cw - 12;
+              drawPixelCardBox(cx, cy, cw, ch, hov ? '#fffbeb' : '#ffffff', hov ? '#0d9488' : '#2b221a', '#ffffff', 'rgba(0,0,0,0.10)', 2);
+              px(cx + 2, cy + 2, 5, ch - 4, isHot ? '#ef4444' : stMeta.bar);
 
-            ctx.font = `900 11px ${SANS}`;
-            const stW = Math.max(76, Math.ceil(ctx.measureText(stMeta.label).width) + 18);
-            rightX -= stW;
-            px(rightX, cy + 16, stW, 24, stMeta.bg);
-            ctx.fillStyle = stMeta.fg;
-            ctx.fillText(stMeta.label, rightX + Math.round((stW - ctx.measureText(stMeta.label).width) / 2), cy + 32);
-
-            rightX -= 10;
-            if (missedCnt > 0) {
-              const mLbl = `Nợ ${missedCnt}`;
+              // Right-aligned stage badge + hours
               ctx.font = `900 11px ${SANS}`;
-              const mw = Math.ceil(ctx.measureText(mLbl).width) + 12;
-              rightX -= mw;
-              px(rightX, cy + 18, mw, 20, '#ede9fe');
-              ctx.fillStyle = '#6d28d9';
-              ctx.fillText(mLbl, rightX + 6, cy + 32);
-              rightX -= 8;
+              const stW = Math.max(76, Math.ceil(ctx.measureText(stMeta.label).width) + 16);
+              const rightBadgeX = cx + cw - 12 - stW;
+              px(rightBadgeX, cy + 12, stW, 24, stMeta.bg);
+              ctx.fillStyle = stMeta.fg;
+              ctx.fillText(stMeta.label, rightBadgeX + Math.round((stW - ctx.measureText(stMeta.label).width) / 2), cy + 28);
+
+              ctx.fillStyle = '#64748b'; ctx.font = `800 12px monospace`;
+              const hStr = hrs > 0 ? `${Math.round(hrs * 10) / 10}h` : '—';
+              ctx.fillText(hStr, cx + cw - 12 - ctx.measureText(hStr).width, cy + 52);
+
+              // Large 2-line wrapped task title using full available width!
+              const textW = rightBadgeX - (cx + 16) - 12;
+              ctx.fillStyle = st >= 3 ? '#1e293b' : '#0f172a';
+              ctx.font = `800 15px ${SANS}`;
+              const lines = wrapPixelLines(String(t._cleanTitle || t.title || 'Task'), Math.max(120, textW), 2);
+              lines.forEach((ln, li) => ctx.fillText(ln, cx + 16, cy + (lines.length === 1 ? 38 : 26 + li * 21)));
+            });
+
+            if (totalPages > 1) {
+              const py = fy + fh - 32, px0 = fx + fw - 134;
+              const prevB = { id: 'tb_prev', x: px0, y: py, w: 34, h: 24, action: () => { sfx('click'); taskBoardPage = (taskBoardPage - 1 + totalPages) % totalPages; lcdDirty = true; } };
+              const nextB = { id: 'tb_next', x: px0 + 88, y: py, w: 34, h: 24, action: () => { sfx('click'); taskBoardPage = (taskBoardPage + 1) % totalPages; lcdDirty = true; } };
+              touchHotspots.push(prevB, nextB);
+              [prevB, nextB].forEach((b, i) => {
+                const hov = hoveredHotspotId === b.id;
+                drawPixelCardBox(b.x, b.y, b.w, b.h, hov ? '#ffffff' : '#efe6d1', '#2b221a', null, 'rgba(0,0,0,0.14)', 2);
+                ctx.fillStyle = '#2b221a'; ctx.font = `900 12px ${SANS}`; ctx.fillText(i === 0 ? '◀' : '▶', b.x + 11, b.y + 16);
+              });
+              ctx.fillStyle = '#475569'; ctx.font = `900 12px monospace`;
+              ctx.fillText(`${taskBoardPage + 1}/${totalPages}`, px0 + 44, py + 16);
             }
-            if (st < 3 && isFT && (t.elapsed_working_hours != null || t.act_hours != null)) {
-              const hTxt = `${hrs}/21h`;
-              ctx.font = `900 12px monospace`;
-              const hw = Math.ceil(ctx.measureText(hTxt).width);
-              const hCol = hrs >= 18 ? '#dc2626' : (hrs >= 14 ? '#d97706' : '#0f766e');
-              rightX -= hw;
-              ctx.fillStyle = hCol; ctx.fillText(hTxt, rightX, cy + 30);
-              px(rightX, cy + 35, hw, 4, '#e2e8f0');
-              px(rightX, cy + 35, Math.round(hw * Math.min(1, hrs / 21)), 4, hCol);
-            } else if (st === 2 && t.stuck_days) {
-              const dTxt = `${t.stuck_days} ngày`;
-              ctx.font = `800 11px ${SANS}`;
-              const dw = Math.ceil(ctx.measureText(dTxt).width);
-              rightX -= dw;
-              ctx.fillStyle = '#d97706'; ctx.fillText(dTxt, rightX, cy + 32);
-            } else if (st >= 3 && t.act_hours != null) {
-              const dTxt = `${t.act_hours}h`;
-              ctx.font = `800 11px monospace`;
-              const dw = Math.ceil(ctx.measureText(dTxt).width);
-              rightX -= dw;
-              ctx.fillStyle = '#94a3b8'; ctx.fillText(dTxt, rightX, cy + 32);
-            }
+            return;
+          }
+
+          // Top-level view: Project group cards (big, bold, scannable!)
+          const perPage = 4;
+          const totalPages = Math.max(1, Math.ceil(groups.length / perPage));
+          taskBoardPage = Math.max(0, Math.min(totalPages - 1, taskBoardPage));
+          const slice = groups.slice(taskBoardPage * perPage, (taskBoardPage + 1) * perPage);
+
+          slice.forEach((g, idx) => {
+            const cy = fy + 86 + idx * 62, ch = 56, cw = fw - 24, cx = fx + 12;
+            const gid = `tr_grp_${idx}`;
+            touchHotspots.push({ id: gid, x: cx, y: cy, w: cw, h: ch, action: () => { sfx('click'); selectedTaskGroupKey = g.key; taskBoardPage = 0; lcdDirty = true; } });
+            const hov = hoveredHotspotId === gid;
+
+            drawPixelCardBox(cx, cy, cw, ch, hov ? '#fffbeb' : '#ffffff', hov ? '#0d9488' : '#2b221a', '#ffffff', 'rgba(0,0,0,0.10)', 2);
+            px(cx + 2, cy + 2, 6, ch - 4, g.hasHot ? '#ef4444' : (g.openCount > 0 ? '#0d9488' : '#22c55e'));
+
+            const badgeTxt = `${g.items.length} việc`;
+            ctx.font = `900 12px ${SANS}`;
+            const bW = Math.max(66, Math.ceil(ctx.measureText(badgeTxt).width) + 18);
+            const bX = cx + cw - 30 - bW;
+            px(bX, cy + 16, bW, 24, g.openCount > 0 ? '#ccfbf1' : '#dcfce7');
+            ctx.fillStyle = g.openCount > 0 ? '#0f766e' : '#15803d';
+            ctx.fillText(badgeTxt, bX + Math.round((bW - ctx.measureText(badgeTxt).width) / 2), cy + 32);
+
+            ctx.fillStyle = '#94a3b8'; ctx.font = `900 16px ${SANS}`;
+            ctx.fillText('›', cx + cw - 20, cy + 33);
+
+            // Bold 16px project name (full width, clear before clicking!)
+            ctx.fillStyle = '#0f172a'; ctx.font = `900 16px ${SANS}`;
+            const maxNW = bX - (cx + 18) - 10;
+            let pName = g.name;
+            while (pName.length > 4 && ctx.measureText(pName + '…').width > maxNW) pName = pName.slice(0, -1);
+            if (pName !== g.name) pName += '…';
+            ctx.fillText(pName, cx + 18, cy + 25);
+
+            // Clean subtitle: total hours & latest task preview
+            const hLabel = g.totalHours > 0 ? `${Math.round(g.totalHours * 10) / 10}h` : '0h';
+            const stLabel = g.openCount > 0
+              ? (g.doneCount > 0 ? `${g.openCount} đang làm · ${g.doneCount} xong` : `${g.openCount} đang làm`)
+              : 'Đã xong toàn bộ';
+            ctx.fillStyle = '#64748b'; ctx.font = `700 12px ${SANS}`;
+            ctx.fillText(`${hLabel} · ${stLabel}`, cx + 18, cy + 44);
           });
 
           if (totalPages > 1) {
-            const py = fy + fh - 34, px0 = fx + fw - 134;
-            const prevB = { id: 'tb_prev', x: px0, y: py, w: 34, h: 26, action: () => { sfx('click'); taskBoardPage = (taskBoardPage - 1 + totalPages) % totalPages; lcdDirty = true; } };
-            const nextB = { id: 'tb_next', x: px0 + 88, y: py, w: 34, h: 26, action: () => { sfx('click'); taskBoardPage = (taskBoardPage + 1) % totalPages; lcdDirty = true; } };
+            const py = fy + fh - 32, px0 = fx + fw - 134;
+            const prevB = { id: 'tb_prev', x: px0, y: py, w: 34, h: 24, action: () => { sfx('click'); taskBoardPage = (taskBoardPage - 1 + totalPages) % totalPages; lcdDirty = true; } };
+            const nextB = { id: 'tb_next', x: px0 + 88, y: py, w: 34, h: 24, action: () => { sfx('click'); taskBoardPage = (taskBoardPage + 1) % totalPages; lcdDirty = true; } };
             touchHotspots.push(prevB, nextB);
             [prevB, nextB].forEach((b, i) => {
               const hov = hoveredHotspotId === b.id;
               drawPixelCardBox(b.x, b.y, b.w, b.h, hov ? '#ffffff' : '#efe6d1', '#2b221a', null, 'rgba(0,0,0,0.14)', 2);
-              ctx.fillStyle = '#2b221a'; ctx.font = `900 12px ${SANS}`; ctx.fillText(i === 0 ? '◀' : '▶', b.x + 11, b.y + 18);
+              ctx.fillStyle = '#2b221a'; ctx.font = `900 12px ${SANS}`; ctx.fillText(i === 0 ? '◀' : '▶', b.x + 11, b.y + 16);
             });
             ctx.fillStyle = '#475569'; ctx.font = `900 12px monospace`;
-            const pgStr = `${taskBoardPage + 1}/${totalPages}`;
-            ctx.fillText(pgStr, px0 + 44, py + 17);
+            ctx.fillText(`${taskBoardPage + 1}/${totalPages}`, px0 + 44, py + 16);
           }
+        };
+
+        // ================= TAB 1: ACTIVE PROJECTS (ALL TASKS GROUPED TOGETHER) =================
+        if (nudgeLogTab === 'tasks') {
+          drawGroupedTaskList(activeGroups, 'Không có dự án đang chạy');
+          return;
+        }
+
+        // ================= TAB 3: COMPLETED PROJECTS (100% DONE) =================
+        if (nudgeLogTab === 'resolved' && doneGroups.length > 0 && resolvedLogs.length === 0) {
+          drawGroupedTaskList(doneGroups, 'Chưa có dự án hoàn thành');
           return;
         }
 
@@ -2274,7 +2374,8 @@
         if (miniTv.phase === 'ready' && !miniTv.demoMode) {
           if (miniTv._seekingPause) return true;
           if (!tvVideo.paused) {
-            if (miniTv._lastAdvanceAt > 0 && (now - miniTv._lastAdvanceAt) < 900) return false;
+            if (miniTv._lastAdvanceAt > 0 && (now - miniTv._lastAdvanceAt) < 1200) return false;
+            if (tvVideo.readyState >= 3 && !tvVideo.seeking) return false;
             return Boolean(tvVideo.seeking || tvVideo.readyState < 3);
           }
         }
@@ -2372,6 +2473,13 @@
       };
       tvVideo.onended = () => {
         if (!miniTv.active) return;
+        // Guard against WebKitGTK/GStreamer premature EOF while seeking long videos (e.g. 12m of 60m)
+        const dur = Number(tvVideo.duration || 0);
+        const cur = Number(tvVideo.currentTime || 0);
+        if (isFinite(dur) && dur > 5 && cur < dur - 3) {
+          lcdDirty = true;
+          return;
+        }
         miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
         miniTv.playing = false;
         miniTv.phase = 'ended';
@@ -2485,7 +2593,9 @@
             // Pre-seek audio silently in parallel while paused so it's 100% buffered & ready!
             tvAudio.currentTime = t;
           }
-          setTimeout(resumeAfterSeek, isDual ? 1500 : 700);
+          // Long videos (>5 min) need extra time for upstream GOP/keyframe fetch before calling play()
+          const seekFallbackMs = dur > 300 ? (isDual ? 2600 : 1800) : (isDual ? 1500 : 700);
+          setTimeout(resumeAfterSeek, seekFallbackMs);
         } catch (_) {
           miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
         }
@@ -2825,7 +2935,7 @@
             if (j && j.ok && j.stream_url) {
               miniTv.title = j.title || 'YouTube Mini-TV';
               miniTv.mode = j.mode || 'muxed';
-              miniTv.qualBadge = j.height ? `${j.height}p` : 'HD';
+              miniTv.qualBadge = (j.height ? `${j.height}p` : 'HD') + (miniTv.mode === 'dual' ? '·D' : (miniTv.mode === 'hls' ? '·H' : ''));
               miniTv.phase = 'ready';
 
               if (miniTv.mode === 'dual' && j.audio_url) {
@@ -3129,7 +3239,7 @@
           const curNow = Number(tvVideo.currentTime || 0);
           if (miniTv._prevRawTime >= 0) {
             const delta = curNow - miniTv._prevRawTime;
-            if (delta > 0.004 && delta < 0.5) {
+            if (delta > 0.004 && delta < 1.2) {
               miniTv._forwardAccum += delta;
               if (miniTv._forwardAccum >= 0.05) {
                 miniTv._lastPlayTime = curNow;
@@ -3146,7 +3256,7 @@
                   if (tvAudio.paused) tvAudio.play().catch(() => {});
                 }
               }
-            } else if (Math.abs(delta) >= 0.5) {
+            } else if (Math.abs(delta) >= 1.2) {
               // Seek jump detected -> reset forward accumulator until real playback starts
               miniTv._forwardAccum = 0;
             }
@@ -5314,6 +5424,231 @@
         }
       }
 
+      // ============================================================
+      // DAILY FUN FACT (2-column split UI matching Shop)
+      // ============================================================
+      const LS_FUNFACT_SEEN = 'mochi_funfact_seen_date_v1';
+      const FUNFACT_CAT_META = {
+        khoa_hoc:    { label: 'KHOA HỌC',    bg: '#dbeafe', fg: '#1d4ed8', bd: '#3b82f6' },
+        dong_vat:    { label: 'ĐỘNG VẬT',    bg: '#fef3c7', fg: '#b45309', bd: '#f59e0b' },
+        vu_tru:      { label: 'VŨ TRỤ',      bg: '#e0e7ff', fg: '#4338ca', bd: '#6366f1' },
+        co_the:      { label: 'CƠ THỂ',      bg: '#fce7f3', fg: '#be185d', bd: '#ec4899' },
+        tam_ly:      { label: 'TÂM LÝ',      bg: '#f3e8ff', fg: '#7e22ce', bd: '#a855f7' },
+        lich_su:     { label: 'LỊCH SỬ',     bg: '#ffedd5', fg: '#c2410c', bd: '#f97316' },
+        cong_nghe:   { label: 'CÔNG NGHỆ',   bg: '#cffafe', fg: '#0e7490', bd: '#06b6d4' },
+        thien_nhien: { label: 'THIÊN NHIÊN', bg: '#dcfce7', fg: '#15803d', bd: '#22c55e' },
+      };
+      const funFactState = {
+        loading: false,
+        openedFromMenu: false,
+        date: '',
+        date_label: '',
+        index: 0,
+        total: 0,
+        cat: 'khoa_hoc',
+        text: '',
+      };
+
+      function getLocalDateKeyVN() {
+        const now = new Date();
+        const vn = new Date(now.getTime() + (now.getTimezoneOffset() + 420) * 60000);
+        const y = vn.getFullYear();
+        const m = String(vn.getMonth() + 1).padStart(2, '0');
+        const d = String(vn.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+
+      function markFunFactSeenToday() {
+        const k = funFactState.date || getLocalDateKeyVN();
+        try { localStorage.setItem(LS_FUNFACT_SEEN, k); } catch (_) {}
+      }
+
+      async function fetchFunFact(mode = '') {
+        if (funFactState.loading) return;
+        funFactState.loading = true;
+        lcdDirty = true;
+        try {
+          if (window.ps && typeof window.ps.run === 'function') {
+            const cmd = mode === 'next' ? 'funfact next' : 'funfact';
+            const res = await window.ps.run(cmd);
+            const d = res && res.json ? res.json : null;
+            if (d && d.ok) {
+              funFactState.date = d.date || getLocalDateKeyVN();
+              funFactState.date_label = d.date_label || '';
+              funFactState.index = d.index || 1;
+              funFactState.total = d.total || 0;
+              funFactState.cat = d.cat || 'khoa_hoc';
+              funFactState.text = d.text || '';
+            }
+          }
+        } catch (_) {}
+        funFactState.loading = false;
+        lcdDirty = true;
+        lastLcdDraw = 0;
+      }
+
+      async function openFunFactScreen(fromMenu = false) {
+        funFactState.openedFromMenu = fromMenu;
+        screen = 'funfact';
+        lcdDirty = true;
+        lastLcdDraw = 0;
+        if (!funFactState.text || fromMenu) {
+          await fetchFunFact('');
+        }
+      }
+
+      function checkDailyFunFactOnBoot() {
+        const todayKey = getLocalDateKeyVN();
+        let seen = '';
+        try { seen = localStorage.getItem(LS_FUNFACT_SEEN) || ''; } catch (_) {}
+        if (seen === todayKey) return;
+        if (screen === 'main') {
+          openFunFactScreen(false);
+        }
+      }
+
+      function wrapFunFactLines(text, maxW, maxLines = 9) {
+        const words = String(text || '').trim().split(/\s+/).filter(Boolean);
+        const lines = [];
+        let cur = '';
+        for (const w of words) {
+          const test = cur ? (cur + ' ' + w) : w;
+          if (ctx.measureText(test).width <= maxW) {
+            cur = test;
+          } else {
+            if (cur) lines.push(cur);
+            cur = w;
+            if (lines.length >= maxLines - 1) break;
+          }
+        }
+        if (cur && lines.length < maxLines) lines.push(cur);
+        return lines;
+      }
+
+      function drawFunFactScreen(now) {
+        // LEFT: Live Mochi on background stage (same split framing as Shop!)
+        const targetX = 112;
+        petX += (targetX - petX) * 0.18;
+        petMoving = Math.abs(targetX - petX) > 3;
+        drawMochi(petX, GROUND_Y - 24, now, false);
+
+        // Date + Fact # pill above Mochi
+        const dLbl = funFactState.date_label || getLocalDateKeyVN().slice(5).split('-').reverse().join('/');
+        const pillTxt = funFactState.total > 0 ? `${dLbl} • #${funFactState.index}` : dLbl;
+        ctx.font = `900 13px ${SANS}`;
+        const pillW = Math.max(88, Math.ceil(ctx.measureText(pillTxt).width) + 22);
+        drawPixelCardBox(18, 56, pillW, 28, '#e0f2fe', '#2b221a', '#f0f9ff', 'rgba(43,34,26,0.22)', 2);
+        ctx.fillStyle = '#0369a1';
+        ctx.fillText(pillTxt, 29, 75);
+
+        // RIGHT: Warm Pixel Cartridge Fun Fact Card (216..626)
+        const rx = 216, ry = 52, rw = W - rx - 14, fh = H - ry - 10;
+        drawPixelCardBox(rx, ry, rw, fh, '#fdf8ec', '#2b221a', '#fffdf7', 'rgba(28,22,17,0.34)', 4);
+
+        // Teal Header Bar
+        const hh = 38;
+        px(rx + 2, ry + 2, rw - 4, hh, '#0f766e');
+        px(rx + 2, ry + 2, rw - 4, 4, 'rgba(255,255,255,0.25)');
+        px(rx + 2, ry + hh + 2, rw - 4, 2, '#2b221a');
+
+        if (funFactState.openedFromMenu) {
+          const bkB = { id: 'ff_back', x: rx + 8, y: ry + 7, w: 30, h: 28, action: () => { sfx('click'); markFunFactSeenToday(); screen = 'menu_hub'; lastLcdDraw = 0; } };
+          touchHotspots.push(bkB);
+          const bkH = hoveredHotspotId === 'ff_back';
+          drawPixelCardBox(bkB.x, bkB.y, bkB.w, bkB.h, bkH ? '#ffffff' : 'rgba(0,0,0,0.24)', '#2b221a', null, 'rgba(0,0,0,0.2)', 2);
+          ctx.fillStyle = bkH ? '#2b221a' : '#ffffff'; ctx.font = `900 14px ${SANS}`;
+          ctx.fillText('◀', bkB.x + 9, bkB.y + 19);
+        }
+
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 17px ${SANS}`;
+        ctx.fillText('FUN FACT HÔM NAY', rx + (funFactState.openedFromMenu ? 46 : 16), ry + 26);
+
+        const closeB = { id: 'ff_close', x: rx + rw - 38, y: ry + 7, w: 30, h: 28, action: () => { sfx('click'); markFunFactSeenToday(); goHome(); } };
+        touchHotspots.push(closeB);
+        const cH = hoveredHotspotId === 'ff_close';
+        drawPixelCardBox(closeB.x, closeB.y, closeB.w, closeB.h, cH ? '#ffffff' : 'rgba(0,0,0,0.24)', '#2b221a', null, 'rgba(0,0,0,0.2)', 2);
+        ctx.fillStyle = cH ? '#2b221a' : '#ffffff'; ctx.font = `900 14px ${SANS}`;
+        ctx.fillText('✕', closeB.x + 9, closeB.y + 19);
+
+        // Inner Category Badge
+        const catMeta = FUNFACT_CAT_META[funFactState.cat] || FUNFACT_CAT_META.khoa_hoc;
+        const badgeY = ry + hh + 16;
+        ctx.font = `900 11px ${SANS}`;
+        const badgeW = Math.ceil(ctx.measureText(catMeta.label).width) + 20;
+        drawPixelCardBox(rx + 18, badgeY, badgeW, 24, catMeta.bg, catMeta.bd, '#ffffff', 'rgba(43,34,26,0.10)', 1);
+        ctx.fillStyle = catMeta.fg;
+        ctx.fillText(catMeta.label, rx + 28, badgeY + 16);
+
+        if (funFactState.total > 0) {
+          ctx.fillStyle = '#9a8c77'; ctx.font = `700 11px ${SANS}`;
+          const cntTxt = `${funFactState.index} / ${funFactState.total}`;
+          ctx.fillText(cntTxt, rx + rw - 18 - Math.ceil(ctx.measureText(cntTxt).width), badgeY + 16);
+        }
+
+        // Body Text Box — auto-scale font size (26px -> 14px) so text fills card cleanly without clipping
+        const bodyX = rx + 20, bodyY = badgeY + 34, bodyW = rw - 40, bodyH = fh - (bodyY - ry) - 60;
+        if (funFactState.loading && !funFactState.text) {
+          ctx.fillStyle = '#78716c'; ctx.font = `700 16px ${SANS}`;
+          const lt = 'Đang lấy Fun Fact…';
+          ctx.fillText(lt, bodyX + Math.round((bodyW - ctx.measureText(lt).width) / 2), bodyY + Math.round(bodyH / 2));
+        } else {
+          const rawTxt = String(funFactState.text || 'Chưa tải được Fun Fact hôm nay.').trim();
+          const sizes = [26, 24, 22, 20, 18, 16, 14];
+          let chosenSize = 14, chosenLines = [], chosenLH = 20;
+          for (const sz of sizes) {
+            ctx.font = `800 ${sz}px ${SANS}`;
+            const lh = Math.round(sz * 1.38);
+            const maxL = Math.max(1, Math.floor(bodyH / lh));
+            const words = rawTxt.split(/\s+/).filter(Boolean);
+            const lines = [];
+            let cur = '';
+            let overflow = false;
+            for (const w of words) {
+              if (ctx.measureText(w).width > bodyW) { overflow = true; break; }
+              const test = cur ? (cur + ' ' + w) : w;
+              if (ctx.measureText(test).width <= bodyW) {
+                cur = test;
+              } else {
+                lines.push(cur);
+                cur = w;
+                if (lines.length >= maxL) { overflow = true; break; }
+              }
+            }
+            if (!overflow && cur) lines.push(cur);
+            if (!overflow && lines.length * lh <= bodyH) {
+              chosenSize = sz; chosenLines = lines; chosenLH = lh;
+              break;
+            }
+          }
+          if (!chosenLines.length) {
+            ctx.font = `800 14px ${SANS}`;
+            chosenLines = wrapFunFactLines(rawTxt, bodyW, Math.max(1, Math.floor(bodyH / 20)));
+            chosenLH = 20;
+          }
+          ctx.fillStyle = '#2b221a'; ctx.font = `800 ${chosenSize}px ${SANS}`;
+          const totalH = chosenLines.length * chosenLH;
+          let ty = bodyY + Math.round((bodyH - totalH) / 2) + Math.round(chosenSize * 0.88);
+          chosenLines.forEach((ln) => {
+            ctx.fillText(ln, bodyX, ty);
+            ty += chosenLH;
+          });
+        }
+
+        // Single Full-Width Primary Button ("Biết rồi") — 1 Fun Fact per day
+        const btnY = ry + fh - 48, btnH = 34;
+        const okB = { id: 'ff_ok', x: rx + 18, y: btnY, w: rw - 36, h: btnH, action: () => {
+          sfx('win');
+          markFunFactSeenToday();
+          goHome();
+        } };
+        touchHotspots.push(okB);
+        const oH = hoveredHotspotId === 'ff_ok';
+        drawPixelCardBox(okB.x, okB.y, okB.w, okB.h, oH ? '#14b8a6' : '#0f766e', '#2b221a', 'rgba(255,255,255,0.22)', 'rgba(43,34,26,0.22)', oH ? 3 : 2);
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 14px ${SANS}`;
+        const oTxt = '✓ Biết rồi';
+        ctx.fillText(oTxt, okB.x + Math.round((okB.w - ctx.measureText(oTxt).width) / 2), okB.y + 22);
+      }
+
       function drawShopScreen(now)      { drawUnifiedShop('shop', now); }
       function drawAurasScreen(now)     { drawUnifiedShop('auras', now); }
       function drawVipShellsScreen(now) { drawUnifiedShop('shells', now); }
@@ -6151,6 +6486,16 @@
           p(2, -1, 2, 2, '#ef4444'); p(4, 1, 2, 2, '#fbbf24');
           // Center select dots
           p(-1, 2, 2, 1, '#94a3b8');
+        } else if (kind === 'bulb') {
+          // Pixel Glowing Lightbulb (Fun Fact)
+          p(-4, -8, 8, 2, '#f59e0b');
+          p(-6, -6, 12, 6, '#fde047');
+          p(-5, 0, 10, 3, '#facc15');
+          p(-3, 3, 6, 3, '#94a3b8');
+          p(-2, 6, 4, 2, '#475569');
+          p(-3, -5, 2, 3, '#fef9c3');
+          p(0, -10, 1, 2, '#f59e0b');
+          p(-8, -4, 2, 1, '#f59e0b'); p(6, -4, 2, 1, '#f59e0b');
         } else if (kind === 'tv') {
           // Retro Pixel Mini-TV with antenna & play triangle
           p(-5, -9, 2, 3, '#475569'); p(3, -9, 2, 3, '#475569');
@@ -6625,6 +6970,7 @@
             { icon: 'trophy',  label: 'Hồ sơ',    tint: '#e0f2fe', accent: '#0284c7', dot: hasUnclaimedQ ? '#f97316' : null, action: () => { sfx('click'); screen = 'hourly'; } },
             { icon: 'scroll',  label: 'Theo dõi', tint: '#dcfce7', accent: '#0f766e', dot: MOCHI_CORE_STATE.unread_count > 0 ? '#ef4444' : null, action: () => openNudgeLog('tasks') },
             { icon: 'tv',      label: 'Mini TV',  tint: '#fee2e2', accent: '#dc2626', dot: miniTv.bossHidden ? '#ef4444' : null, action: () => openMiniTvFromHub() },
+            { icon: 'bulb',    label: 'Fun Fact', tint: '#e0f2fe', accent: '#0284c7', action: () => { sfx('click'); openFunFactScreen(true); } },
           ];
           if (cultUnlocked) {
             hubItems.splice(2, 0, {
@@ -6659,6 +7005,11 @@
             { icon: 'cactus', label: 'Xương rồng',   tint: '#ecfccb', accent: '#16a34a', badge: `★${S.pet.best_dino}`,        badgeBg: '#16a34a', action: () => startGame('dino') },
             { icon: 'arrows', label: 'Đoán hướng',   tint: '#fef3c7', accent: '#d97706', badge: `★${S.pet.best_guess}`,       badgeBg: '#d97706', action: () => startGame('guess') },
           ], 4, now, () => { sfx('click'); screen = 'menu_hub'; });
+          drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'funfact') {
+          drawFunFactScreen(now);
           drawInScreenSpeech(now);
           return;
         }
@@ -9734,9 +10085,22 @@
         }
 
         if (screen === 'mini_tv') {
+          if (id === 'tv_play') { toggleMiniTvPlay(); sfx('click'); return; }
+          if (id === 'tv_mute') {
+            miniTv.muted = !miniTv.muted;
+            tvVideo.muted = (miniTv.mode === 'dual') ? true : miniTv.muted;
+            if (miniTv.mode === 'dual') tvAudio.muted = miniTv.muted;
+            wakeTvHud(); lcdDirty = true; sfx('click'); return;
+          }
+          if (id === 'tv_seek_fwd') {
+            const cur = miniTv.demoMode ? (miniTv.demoElapsed || 0) : (tvVideo.currentTime || 0);
+            seekMiniTv(cur + 10); sfx('click'); return;
+          }
+          if (id === 'tv_boss') { toggleMiniTvBoss(); return; }
           if (id === 4) { goHome(); return; }
           suspendMiniTvState();
         }
+        if (typeof id === 'string' && id.startsWith('tv_')) return;
         dinoRun = false; catchRun = false; popRun = false; snakeRun = false; flappyRun = false; tetRun = false;
         const isClassicShell = (currentShellKey !== 'retro_pro');
         if (id === 1) {
@@ -10747,6 +11111,352 @@
         }, true);
       })();
 
+      // ============================================================
+      // RETRO CHROME CRT TV (Auto-swaps when screen === 'mini_tv')
+      // ============================================================
+      const retroTvGroup = new THREE.Group();
+      retroTvGroup.visible = false;
+      deviceGroup.add(retroTvGroup);
+      let isTvModelActive = false;
+      const tvKnobMeshes = [];
+
+      const TV_SCR_X = -0.58, TV_SCR_Y = 0.16, TV_SCR_Z = 0.892, TV_SCR_SCALE = 0.94;
+      (function buildRetroChromeTv() {
+        const tvChromeMat = new THREE.MeshPhysicalMaterial({
+          color: 0xe6ecf2, metalness: 0.94, roughness: 0.11,
+          clearcoat: 0.92, clearcoatRoughness: 0.05, envMapIntensity: 1.72,
+        });
+        const tvBrushedMat = new THREE.MeshPhysicalMaterial({
+          color: 0xcbd3dc, metalness: 0.84, roughness: 0.24,
+          clearcoat: 0.72, clearcoatRoughness: 0.12, envMapIntensity: 1.40,
+        });
+        const tvDarkPanelMat = new THREE.MeshStandardMaterial({
+          color: 0x262b33, metalness: 0.50, roughness: 0.44, envMapIntensity: 0.95,
+        });
+        const tvDeepMaskMat = new THREE.MeshStandardMaterial({
+          color: 0x101318, metalness: 0.28, roughness: 0.58,
+        });
+        const tvAccentDarkMat = new THREE.MeshStandardMaterial({
+          color: 0x3b424d, metalness: 0.65, roughness: 0.30,
+        });
+
+        // 1. Main Rounded Chrome TV Housing
+        const tvBodyGeo = new THREE.ExtrudeGeometry(roundedRectShape(5.40, 3.44, 0.52), {
+          depth: 1.15, bevelEnabled: true, bevelThickness: 0.24, bevelSize: 0.16, bevelSegments: 14, curveSegments: 30,
+        });
+        tvBodyGeo.translate(0, 0.02, -0.55);
+        const tvBodyMesh = new THREE.Mesh(tvBodyGeo, tvBrushedMat);
+        tvBodyMesh.castShadow = true; tvBodyMesh.receiveShadow = true;
+        retroTvGroup.add(tvBodyMesh);
+
+        // Rear tapered CRT cabinet bulge (authentic depth when rotating in 3D)
+        const rearGeo = new THREE.ExtrudeGeometry(roundedRectShape(4.35, 2.75, 0.42), {
+          depth: 0.82, bevelEnabled: true, bevelThickness: 0.22, bevelSize: 0.18, bevelSegments: 10, curveSegments: 24,
+        });
+        rearGeo.translate(0, 0.06, -1.42);
+        const rearMesh = new THREE.Mesh(rearGeo, tvAccentDarkMat);
+        retroTvGroup.add(rearMesh);
+
+        // Underside dark plinth strip
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(3.86, 0.16, 1.24), tvDeepMaskMat);
+        plinth.position.set(0, -1.86, -0.05);
+        retroTvGroup.add(plinth);
+
+        // Two short angled tapered chrome legs
+        const legGeo = new THREE.CylinderGeometry(0.115, 0.062, 0.46, 20);
+        const footGeo = new THREE.CylinderGeometry(0.065, 0.070, 0.05, 16);
+        [-1, 1].forEach((side) => {
+          const legPivot = new THREE.Group();
+          legPivot.position.set(side * 2.12, -1.84, 0.18);
+          legPivot.rotation.z = side * 0.28;
+          const leg = new THREE.Mesh(legGeo, tvChromeMat);
+          leg.position.y = -0.14;
+          legPivot.add(leg);
+          const foot = new THREE.Mesh(footGeo, tvDeepMaskMat);
+          foot.position.y = -0.37;
+          legPivot.add(foot);
+          retroTvGroup.add(legPivot);
+        });
+
+        // 2. V-Shaped Rabbit-Ear Telescoping Chrome Antennas + Dome Base
+        const dome = new THREE.Mesh(
+          new THREE.SphereGeometry(0.38, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.52),
+          tvChromeMat
+        );
+        dome.scale.set(1.18, 0.68, 0.92);
+        dome.position.set(0, 1.84, -0.02);
+        retroTvGroup.add(dome);
+
+        [-1, 1].forEach((side) => {
+          const antGroup = new THREE.Group();
+          antGroup.position.set(side * 0.14, 1.96, -0.02);
+          antGroup.rotation.z = side * -0.68;
+          // Thick lower sleeve
+          const rod1 = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.036, 0.86, 14), tvChromeMat);
+          rod1.position.y = 0.42;
+          antGroup.add(rod1);
+          // Thinner upper telescoping rod
+          const rod2 = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.024, 0.92, 12), tvChromeMat);
+          rod2.position.y = 1.24;
+          antGroup.add(rod2);
+          // Gleaming chrome ball tip
+          const tip = new THREE.Mesh(new THREE.SphereGeometry(0.056, 14, 12), tvChromeMat);
+          tip.position.y = 1.72;
+          antGroup.add(tip);
+          retroTvGroup.add(antGroup);
+        });
+
+        // 3. Wide Curved-Corner Chrome CRT Bezel (framing screenAssembly cleanly)
+        const outerRimShape = roundedRectShape(4.06, 2.82, 0.42);
+        outerRimShape.holes.push(roundedRectPath(3.66, 2.46, 0.26, true));
+        const outerRimMesh = new THREE.Mesh(
+          new THREE.ExtrudeGeometry(outerRimShape, {
+            depth: 0.058, bevelEnabled: true, bevelThickness: 0.032, bevelSize: 0.024, bevelSegments: 10, curveSegments: 32,
+          }),
+          tvChromeMat
+        );
+        outerRimMesh.position.set(TV_SCR_X, TV_SCR_Y, 0.842);
+        retroTvGroup.add(outerRimMesh);
+
+        // Inner recessed dark CRT mask collar
+        const innerMaskShape = roundedRectShape(3.78, 2.58, 0.30);
+        innerMaskShape.holes.push(roundedRectPath(3.62, 2.42, 0.24, true));
+        const innerMaskMesh = new THREE.Mesh(
+          new THREE.ExtrudeGeometry(innerMaskShape, {
+            depth: 0.052, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.010, bevelSegments: 4, curveSegments: 28,
+          }),
+          tvDeepMaskMat
+        );
+        innerMaskMesh.position.set(TV_SCR_X, TV_SCR_Y, 0.860);
+        retroTvGroup.add(innerMaskMesh);
+
+        // 4. Right-Hand Vertical Control Panel (retro dial rings + ribbed speaker grille)
+        const panelX = 2.00, panelY = 0.16;
+        const panelFrame = new THREE.Mesh(
+          new THREE.ExtrudeGeometry(roundedRectShape(1.12, 2.80, 0.14), {
+            depth: 0.024, bevelEnabled: true, bevelThickness: 0.016, bevelSize: 0.012, bevelSegments: 5,
+          }),
+          tvChromeMat
+        );
+        panelFrame.position.set(panelX, panelY, 0.832);
+        retroTvGroup.add(panelFrame);
+
+        const panelC = document.createElement('canvas');
+        panelC.width = 256; panelC.height = 680;
+        const pg = panelC.getContext('2d');
+        pg.fillStyle = '#252a32';
+        pg.fillRect(0, 0, 256, 680);
+
+        // Upper dark section with dial tick rings & retro markings
+        const drawDialTicks = (cx, cy, r, labels) => {
+          pg.strokeStyle = 'rgba(220,228,238,0.55)';
+          pg.lineWidth = 2;
+          pg.beginPath(); pg.arc(cx, cy, r, 0, Math.PI * 2); pg.stroke();
+          for (let i = 0; i < 24; i++) {
+            const a = (i / 24) * Math.PI * 2 - Math.PI / 2;
+            const len = (i % 3 === 0) ? 11 : 6;
+            pg.beginPath();
+            pg.moveTo(cx + Math.cos(a) * (r + 3), cy + Math.sin(a) * (r + 3));
+            pg.lineTo(cx + Math.cos(a) * (r + 3 + len), cy + Math.sin(a) * (r + 3 + len));
+            pg.stroke();
+          }
+          pg.fillStyle = 'rgba(226,232,240,0.82)';
+          pg.font = 'bold 16px monospace';
+          pg.textAlign = 'center';
+          pg.textBaseline = 'middle';
+          labels.forEach(([txt, deg]) => {
+            const a = (deg * Math.PI) / 180;
+            pg.fillText(txt, cx + Math.cos(a) * (r + 24), cy + Math.sin(a) * (r + 24));
+          });
+        };
+        drawDialTicks(128, 128, 76, [['VHF', -90], ['12', -30], ['6', 30], ['3', 90]]);
+        drawDialTicks(128, 326, 76, [['UHF', -90], ['85', 150], ['16', 195], ['10', 225]]);
+
+        // Small retro badge labels above grille
+        pg.fillStyle = 'rgba(220,228,238,0.75)';
+        pg.font = 'bold 15px monospace';
+        pg.textAlign = 'center';
+        pg.fillText('CH', 64, 428);
+        pg.fillText('MENU', 192, 428);
+
+        // Lower metallic ribbed speaker grille (lines 456..668)
+        pg.fillStyle = '#aeb6c0';
+        pg.fillRect(14, 456, 228, 208);
+        for (let y = 464; y < 658; y += 9) {
+          pg.fillStyle = '#313740';
+          pg.fillRect(20, y, 216, 4);
+          pg.fillStyle = '#dfe5ec';
+          pg.fillRect(20, y + 4, 216, 2);
+        }
+        const panelTex = new THREE.CanvasTexture(panelC);
+        panelTex.colorSpace = THREE.SRGBColorSpace;
+        const panelFace = new THREE.Mesh(
+          new THREE.PlaneGeometry(1.02, 2.70),
+          new THREE.MeshBasicMaterial({ map: panelTex })
+        );
+        panelFace.position.set(panelX, panelY, 0.875);
+        retroTvGroup.add(panelFace);
+
+        // Helper: add interactive TV button/knob
+        function addTvControl(id, x, y, z, buildFn, isKnob = false) {
+          const g = new THREE.Group();
+          g.position.set(x, y, z);
+          const { hitMesh, mat } = buildFn(g);
+          hitMesh.userData = { btnDef: { id }, btnGroup: g, baseZ: z, shellMode: 'tv', isTvKnob: isKnob };
+          g.userData = { baseZ: z, targetZ: z, targetScale: 1, def: { id }, mat, isTvKnob: isKnob, knobRot: 0, targetKnobRot: 0 };
+          if (isKnob) tvKnobMeshes.push(g);
+          retroTvGroup.add(g);
+          buttonMeshes.push(hitMesh);
+          btnGroups.push(g);
+          return g;
+        }
+
+        // Helper: knurled dial mesh builder
+        function makeKnurledDial(radius, depth, capColor, ptrColor) {
+          return (g) => {
+            const rimMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, metalness: 0.72, roughness: 0.34 });
+            const body = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 1.03, depth, 28), rimMat);
+            body.rotation.x = Math.PI / 2;
+            body.position.z = depth * 0.5;
+            g.add(body);
+            // Outer knurled teeth ring
+            const gear = new THREE.Mesh(
+              new THREE.TorusGeometry(radius * 0.94, radius * 0.08, 8, 28),
+              tvChromeMat
+            );
+            gear.position.z = depth * 0.82;
+            g.add(gear);
+            // Inner metallic brushed cap
+            const capMat = new THREE.MeshStandardMaterial({ color: capColor, metalness: 0.82, roughness: 0.28 });
+            const cap = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.66, radius * 0.68, depth * 0.38, 24), capMat);
+            cap.rotation.x = Math.PI / 2;
+            cap.position.z = depth * 0.95;
+            g.add(cap);
+            // Pointer indicator bar
+            const ptr = new THREE.Mesh(
+              new THREE.BoxGeometry(radius * 0.14, radius * 0.56, 0.025),
+              new THREE.MeshStandardMaterial({ color: ptrColor, metalness: 0.90, roughness: 0.16 })
+            );
+            ptr.position.set(0, radius * 0.22, depth * 1.15);
+            g.add(ptr);
+            return { hitMesh: body, mat: rimMat };
+          };
+        }
+
+        // Top Large Rotary Dial -> Chăm sóc (id: 1)
+        addTvControl(1, panelX, 0.98, 0.875, makeKnurledDial(0.30, 0.13, 0x8e98a6, 0xf1f5f9), true);
+        // Middle Large Rotary Dial -> Focus & Task Board (id: 6)
+        addTvControl(6, panelX, 0.20, 0.875, makeKnurledDial(0.30, 0.13, 0x8e98a6, 0xf1f5f9), true);
+        // Lower Speaker Grille Knob -> Menu (id: 11)
+        addTvControl(11, panelX, -0.78, 0.875, (g) => {
+          const bezel = new THREE.Mesh(new THREE.TorusGeometry(0.20, 0.032, 10, 24), tvChromeMat);
+          bezel.position.z = 0.02;
+          g.add(bezel);
+          const mat = new THREE.MeshStandardMaterial({ color: 0xc8d2de, metalness: 0.90, roughness: 0.18 });
+          const knob = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.18, 0.15, 24), mat);
+          knob.rotation.x = Math.PI / 2;
+          knob.position.z = 0.08;
+          g.add(knob);
+          const cap = new THREE.Mesh(new THREE.CylinderGeometry(0.125, 0.125, 0.02, 20), tvDarkPanelMat);
+          cap.rotation.x = Math.PI / 2;
+          cap.position.z = 0.155;
+          g.add(cap);
+          const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.24, 0.03), tvChromeMat);
+          ridge.position.z = 0.17;
+          ridge.rotation.z = -0.35;
+          g.add(ridge);
+          return { hitMesh: knob, mat };
+        }, true);
+
+        // 5. Bottom Chin Strip (toggle switch + horizontal vents + 2 mini knobs + 3 push buttons)
+        const chinY = -1.48;
+        const chinPlate = new THREE.Mesh(
+          new THREE.ExtrudeGeometry(roundedRectShape(4.84, 0.34, 0.06), {
+            depth: 0.018, bevelEnabled: true, bevelThickness: 0.008, bevelSize: 0.008, bevelSegments: 3,
+          }),
+          tvBrushedMat
+        );
+        chinPlate.position.set(0, chinY, 0.836);
+        retroTvGroup.add(chinPlate);
+
+        // Left Chrome Toggle Switch -> Boss Key ('tv_boss')
+        addTvControl('tv_boss', -1.96, chinY, 0.865, (g) => {
+          const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.075, 0.045, 16), tvDarkPanelMat);
+          collar.rotation.x = Math.PI / 2;
+          g.add(collar);
+          const mat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.94, roughness: 0.14 });
+          const lever = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.032, 0.14, 12), mat);
+          lever.rotation.x = Math.PI / 2 + 0.35;
+          lever.position.set(0, 0.025, 0.06);
+          g.add(lever);
+          return { hitMesh: lever, mat };
+        });
+
+        // Bottom-center horizontal louvered vents
+        for (let r = 0; r < 3; r++) {
+          for (let c = 0; c < 4; c++) {
+            const slot = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.026, 0.012), tvDeepMaskMat);
+            slot.position.set(-1.32 + c * 0.40, chinY - 0.065 + r * 0.065, 0.862);
+            retroTvGroup.add(slot);
+          }
+        }
+
+        // Two Small Mini-Knobs: Mute & Seek +10s
+        addTvControl('tv_mute', 0.68, chinY, 0.868, makeKnurledDial(0.115, 0.085, 0x4b5563, 0xe2e8f0), true);
+        addTvControl('tv_seek_fwd', 1.06, chinY, 0.868, makeKnurledDial(0.115, 0.085, 0x4b5563, 0xe2e8f0), true);
+
+        // Three Rectangular Silver Push Buttons: Chat (id: 7), Play/Pause ('tv_play'), Home/Off (id: 4)
+        const chinPushDefs = [
+          { id: 7,         x: 1.56, hex: 0xdbe3ec },
+          { id: 'tv_play', x: 1.88, hex: 0xdbe3ec },
+          { id: 4,         x: 2.20, hex: 0x39414c },
+        ];
+        const pushBtnGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.24, 0.16, 0.025), {
+          depth: 0.055, bevelEnabled: true, bevelThickness: 0.014, bevelSize: 0.012, bevelSegments: 4,
+        });
+        chinPushDefs.forEach((pd) => {
+          addTvControl(pd.id, pd.x, chinY, 0.862, (g) => {
+            const mat = new THREE.MeshPhysicalMaterial({
+              color: pd.hex, metalness: pd.id === 4 ? 0.55 : 0.85, roughness: 0.22,
+              emissive: 0x000000, emissiveIntensity: 0.0,
+            });
+            const m = new THREE.Mesh(pushBtnGeo, mat);
+            g.add(m);
+            return { hitMesh: m, mat };
+          });
+        });
+      })();
+
+      function syncDeviceModelForScreen() {
+        const wantTv = (screen === 'mini_tv');
+        if (wantTv === isTvModelActive) return;
+        isTvModelActive = wantTv;
+        const isRetro = (currentShellKey === 'retro_pro');
+        if (wantTv) {
+          classicHardwareGroup.visible = false;
+          retroHardwareGroup.visible = false;
+          retroTvGroup.visible = true;
+          keychainPivot.visible = false;
+          screenAssembly.position.set(TV_SCR_X, TV_SCR_Y, TV_SCR_Z);
+          screenAssembly.scale.set(TV_SCR_SCALE, TV_SCR_SCALE, 1.0);
+        } else {
+          retroTvGroup.visible = false;
+          classicHardwareGroup.visible = !isRetro;
+          retroHardwareGroup.visible = isRetro;
+          keychainPivot.visible = (Array.isArray(activeCharms) && activeCharms.length > 0);
+          if (isRetro) {
+            screenAssembly.position.set(0.0, 0.96, 0.386);
+            screenAssembly.scale.set(0.82, 0.82, 1.0);
+            keychainPivot.position.set(2.08, 2.48, 0.14);
+          } else {
+            screenAssembly.position.set(screenCenterX, screenCenterY, 0.728);
+            screenAssembly.scale.set(1.0, 1.0, 1.0);
+            keychainPivot.position.set(earCenter.x, earCenter.y, 0.08);
+          }
+        }
+        if (typeof onResize === 'function') onResize();
+      }
+
             // Detailed Silver Ball-Chain, Barrel Clasp, Interlocking Links & 4 Sculpted Charms (toggleable, max 3)
       const metalMat = new THREE.MeshStandardMaterial({ color: 0xf4f7fb, metalness: 0.95, roughness: 0.10, envMapIntensity: 1.9 });
       const keychainPivot = new THREE.Group();
@@ -11116,7 +11826,7 @@
         downX = e.clientX; downY = e.clientY; dragMoved = false;
         raycaster.setFromCamera(pointer, camera);
 
-        const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === (currentShellKey === 'retro_pro' ? 'retro' : 'classic'));
+        const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === (isTvModelActive ? 'tv' : (currentShellKey === 'retro_pro' ? 'retro' : 'classic')));
         const btnHits = raycaster.intersectObjects(activeBtnMeshes, false);
         if (btnHits.length > 0) {
           const bg = btnHits[0].object.userData.btnGroup;
@@ -11163,7 +11873,7 @@
           }
         }
 
-        const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === (currentShellKey === 'retro_pro' ? 'retro' : 'classic'));
+        const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === (isTvModelActive ? 'tv' : (currentShellKey === 'retro_pro' ? 'retro' : 'classic')));
         const btnHits = raycaster.intersectObjects(activeBtnMeshes, false);
         if (hoveredBtnGroup && (!btnHits.length || btnHits[0].object.userData.btnGroup !== hoveredBtnGroup)) {
           hoveredBtnGroup.userData.mat.emissive.setHex(0x000000);
@@ -11173,7 +11883,17 @@
 
         const btnHintEl = document.getElementById('btnHintTooltip');
         const isRetroHints = (currentShellKey === 'retro_pro');
-        const BTN_HINTS = isRetroHints ? {
+        const BTN_HINTS = isTvModelActive ? {
+          1: '🍙 Chăm sóc (rời Mini TV)',
+          6: '🍅 Focus Pomodoro & Task Board',
+          11: '⊞ Menu (Game · Shop · Hồ sơ)',
+          7: '💬 Chat AI với Mochi',
+          4: '🏠 Tắt TV / Về Home',
+          tv_play: '⏯ Phát / Tạm dừng Mini TV',
+          tv_mute: '🔇 Tắt / Bật tiếng',
+          tv_seek_fwd: '⏩ Tua tới +10s',
+          tv_boss: '🕶️ Boss Key (Ẩn nhanh TV)'
+        } : isRetroHints ? {
           1:  '🍙 Cho ăn & Uống nước',
           2:  '♥ Vuốt ve Mochi',
           3:  '🚿 Tắm & Lau kính',
@@ -11241,6 +11961,7 @@
           activeBtn.userData.targetZ = activeBtn.userData.baseZ;
           activeBtn.userData.targetScale = 1.0;
           if (activeBtn.userData.isKnob) retroKnobTargetRot -= Math.PI * 0.35;
+          if (activeBtn.userData.isTvKnob) activeBtn.userData.targetKnobRot -= Math.PI * 0.35;
           triggerButton(activeBtn.userData.def.id);
           activeBtn = null;
           return;
@@ -11630,17 +12351,19 @@
         faceMat.color.setHex((meta && meta.face) ? meta.face : 0xf8f0dc);
         rebuildShellStickers(isRetro ? null : meta);
 
-        classicHardwareGroup.visible = !isRetro;
-        retroHardwareGroup.visible = isRetro;
+        classicHardwareGroup.visible = !isTvModelActive && !isRetro;
+        retroHardwareGroup.visible = !isTvModelActive && isRetro;
 
-        if (isRetro) {
-          screenAssembly.position.set(0.0, 0.96, 0.386);
-          screenAssembly.scale.set(0.82, 0.82, 1.0);
-          keychainPivot.position.set(2.08, 2.48, 0.14);
-        } else {
-          screenAssembly.position.set(screenCenterX, screenCenterY, 0.728);
-          screenAssembly.scale.set(1.0, 1.0, 1.0);
-          keychainPivot.position.set(earCenter.x, earCenter.y, 0.08);
+        if (!isTvModelActive) {
+          if (isRetro) {
+            screenAssembly.position.set(0.0, 0.96, 0.386);
+            screenAssembly.scale.set(0.82, 0.82, 1.0);
+            keychainPivot.position.set(2.08, 2.48, 0.14);
+          } else {
+            screenAssembly.position.set(screenCenterX, screenCenterY, 0.728);
+            screenAssembly.scale.set(1.0, 1.0, 1.0);
+            keychainPivot.position.set(earCenter.x, earCenter.y, 0.08);
+          }
         }
         document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.shell === k));
         try { localStorage.setItem('pocket_pet_3d_shell_v1', k); } catch (e) {}
@@ -11729,9 +12452,13 @@
         const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
         const hasCharms = activeCharms.length > 0;
         const isRetro = (currentShellKey === 'retro_pro');
-        const zFitH = ((isRetro ? 5.55 : 3.84) * 0.5) / halfV;
-        const zFitW = ((isRetro ? (hasCharms ? 6.1 : 4.5) : (hasCharms ? 7.95 : 6.75)) * 0.5) / (halfV * aspect);
-        camera.position.set(isRetro ? (hasCharms ? 0.35 : 0.0) : (hasCharms ? 0.28 : -0.14), 0.02, Math.max(zFitH, zFitW) / zoomFactor);
+        const zFitH = ((isTvModelActive ? 5.35 : (isRetro ? 5.55 : 3.84)) * 0.5) / halfV;
+        const zFitW = ((isTvModelActive ? 6.25 : (isRetro ? (hasCharms ? 6.1 : 4.5) : (hasCharms ? 7.95 : 6.75))) * 0.5) / (halfV * aspect);
+        camera.position.set(
+          isTvModelActive ? 0.0 : (isRetro ? (hasCharms ? 0.35 : 0.0) : (hasCharms ? 0.28 : -0.14)),
+          isTvModelActive ? 0.32 : 0.02,
+          Math.max(zFitH, zFitW) / zoomFactor
+        );
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
         lcdDirty = true;
@@ -11740,7 +12467,7 @@
       if (typeof ResizeObserver !== 'undefined' && stageEl) {
         new ResizeObserver(() => onResize()).observe(stageEl);
       }
-      setTimeout(onResize, 120); setTimeout(onResize, 450); setTimeout(onResize, 1000); window.addEventListener('load', onResize); setTimeout(() => MochiCoreBridge.getContext(), 900);
+      setTimeout(onResize, 120); setTimeout(onResize, 450); setTimeout(onResize, 1000); window.addEventListener('load', onResize); setTimeout(() => MochiCoreBridge.getContext(), 900); setTimeout(checkDailyFunFactOnBoot, 1500);
       rebuildCharms();
 
       // ============================================================
@@ -11907,9 +12634,15 @@
         prevRotY = rotY; prevRotX = rotX;
         prevAngVelY = angVelY; prevAngVelX = angVelX;
 
+        syncDeviceModelForScreen();
         if (retroSmileyKnob) {
           retroSmileyKnob.rotation.z += (retroKnobTargetRot - retroSmileyKnob.rotation.z) * 0.16;
         }
+        tvKnobMeshes.forEach((kg) => {
+          const tgt = kg.userData.targetKnobRot || 0;
+          kg.userData.knobRot += (tgt - kg.userData.knobRot) * 0.18;
+          kg.rotation.z = kg.userData.knobRot;
+        });
         if (typeof statusLedMat !== 'undefined') {
           if (focusEndEpoch > Date.now() / 1000) {
             const p = 0.65 + 0.35 * Math.sin(now * 0.005);

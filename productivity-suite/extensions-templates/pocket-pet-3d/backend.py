@@ -11,10 +11,13 @@
 """
 
 import datetime as dt
+from datetime import datetime, timezone, timedelta
 import base64
 import hashlib
 import urllib.request
 import json
+import sqlite3
+import uuid
 import urllib.parse
 import os
 import random
@@ -28,6 +31,7 @@ from pathlib import Path
 
 DATA_DIR = Path.home() / ".local" / "share" / "productivity-suite" / "pocket-pet"
 TASK_BOARD_DIR = Path.home() / ".local" / "share" / "productivity-suite" / "task-board"
+SHARED_CORE_DB = Path.home() / ".local" / "share" / "productivity-suite" / "core.db"
 DB_PATH = DATA_DIR / "pet.json"
 
 ALL_ACCESSORIES = [
@@ -694,9 +698,46 @@ def read_task_board_snapshot():
         "kpi_grade": "A1",
         "below_a4": True,
     }
-    if tb_file.exists():
+    tasks = []
+    # 1. Primary source: shared Core v2 SQLite (core.db) — KPI-counted tasks (stage=3 or act_hours>0)
+    if SHARED_CORE_DB.exists():
         try:
-            tasks = json.loads(tb_file.read_text(encoding="utf-8"))
+            conn = get_shared_core_db(init_schema=False)
+            try:
+                rows = conn.execute(
+                    """SELECT title, kpi_code, start_date, end_date, est_hours, act_hours, nc_cost, updated_at, created_at
+                       FROM tasks
+                       WHERE month_key = ? AND (stage = 3 OR COALESCE(act_hours, 0) > 0)
+                       ORDER BY start_date ASC, created_at ASC, id ASC""",
+                    (month_key,),
+                ).fetchall()
+                for r in rows:
+                    tasks.append({
+                        "task": r["title"],
+                        "code": r["kpi_code"] or "DGN-RF",
+                        "date": r["end_date"] or r["start_date"] or "",
+                        "start_date": r["start_date"] or "",
+                        "end_date": r["end_date"] or "",
+                        "est": r["est_hours"] or 0,
+                        "act": r["act_hours"] or 0,
+                        "nc_cost": r["nc_cost"] or 0,
+                        "updated_at": r["updated_at"] or "",
+                        "created_at": r["created_at"] or "",
+                    })
+            finally:
+                conn.close()
+        except Exception:
+            tasks = []
+    # 2. Fallback: legacy JSON file if core.db has no rows for this month yet
+    if not tasks and tb_file.exists():
+        try:
+            loaded = json.loads(tb_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                tasks = loaded
+        except Exception:
+            tasks = []
+    if tasks:
+        try:
             if isinstance(tasks, list) and tasks:
                 info["count"] = len(tasks)
                 tot = 0.0
@@ -1160,15 +1201,143 @@ def build_payload(pet, sys_info, tb_info, notice="", music_info=None):
 
 
 # ============================================================
-# MOCHI CORE BRIDGE (Task Parser Ingest, Check-in & Nudge Logs)
+# MOCHI CORE BRIDGE (Shared SQLite core.db v2 + Local Nudge/Check-in)
 # ============================================================
 CORE_DB_PATH = DATA_DIR / "mochi_core.json"
+CORE_STAGE_NAMES = {0: "research", 1: "in_progress", 2: "finalize", 3: "released"}
+
+def get_shared_core_db(init_schema: bool = True):
+    SHARED_CORE_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(SHARED_CORE_DB), timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute("PRAGMA busy_timeout = 5000;")
+    conn.execute("PRAGMA foreign_keys = ON;")
+    if init_schema:
+        ensure_shared_core_schema(conn)
+    return conn
+
+def ensure_shared_core_schema(conn):
+    conn.executescript("""
+        CREATE TABLE IF NOT EXISTS projects (
+            id TEXT PRIMARY KEY,
+            parent_project_id TEXT,
+            name TEXT NOT NULL,
+            project_type TEXT NOT NULL DEFAULT 'finite',
+            status TEXT NOT NULL DEFAULT 'active',
+            status_entered_at TEXT,
+            last_activity_at TEXT,
+            review_at TEXT,
+            closed_at TEXT,
+            reopen_count INTEGER NOT NULL DEFAULT 0,
+            last_nudged_at TEXT,
+            snooze_until TEXT,
+            created_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS tasks (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL DEFAULT 'proj_general',
+            parent_missed_req_id TEXT,
+            title TEXT NOT NULL,
+            duration_tier TEXT NOT NULL DEFAULT 'fast_track',
+            entry_mode TEXT NOT NULL DEFAULT 'live',
+            stage INTEGER NOT NULL DEFAULT 1,
+            est_hours REAL DEFAULT 0.0,
+            act_hours REAL DEFAULT 0.0,
+            stage_entered_at TEXT,
+            started_at TEXT,
+            released_at TEXT,
+            release_outcome TEXT,
+            last_nudged_at TEXT,
+            snooze_until TEXT,
+            created_at TEXT,
+            kpi_code TEXT NOT NULL DEFAULT 'DGN-RF',
+            nc_cost REAL NOT NULL DEFAULT 0.0,
+            start_date TEXT,
+            end_date TEXT,
+            month_key TEXT,
+            updated_at TEXT,
+            FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE TABLE IF NOT EXISTS missed_reqs (
+            id TEXT PRIMARY KEY,
+            source_task_id TEXT NOT NULL,
+            project_id TEXT NOT NULL,
+            note TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            followup_task_id TEXT,
+            last_nudged_at TEXT,
+            snooze_until TEXT,
+            created_at TEXT,
+            resolved_at TEXT,
+            FOREIGN KEY (source_task_id) REFERENCES tasks(id) ON DELETE CASCADE,
+            FOREIGN KEY (project_id) REFERENCES projects(id)
+        );
+        CREATE TABLE IF NOT EXISTS stage_history (
+            id TEXT PRIMARY KEY,
+            entity_type TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            from_state TEXT,
+            to_state TEXT NOT NULL,
+            changed_at TEXT NOT NULL
+        );
+    """)
+    uv = conn.execute("PRAGMA user_version;").fetchone()[0]
+    if int(uv or 0) < 2:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks);").fetchall()}
+        alters = [
+            ("kpi_code", "TEXT NOT NULL DEFAULT 'DGN-RF'"),
+            ("nc_cost", "REAL NOT NULL DEFAULT 0.0"),
+            ("start_date", "TEXT"),
+            ("end_date", "TEXT"),
+            ("month_key", "TEXT"),
+            ("updated_at", "TEXT"),
+        ]
+        for cname, cdef in alters:
+            if cname not in cols:
+                conn.execute(f"ALTER TABLE tasks ADD COLUMN {cname} {cdef};")
+        conn.execute("UPDATE stage_history SET from_state = 'finalize' WHERE from_state = 'upd_doc';")
+        conn.execute("UPDATE stage_history SET to_state = 'finalize' WHERE to_state = 'upd_doc';")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key);")
+        conn.execute("PRAGMA user_version = 2;")
+    else:
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key);")
+    conn.execute("""
+        INSERT OR IGNORE INTO projects (
+            id, parent_project_id, name, project_type, status,
+            status_entered_at, last_activity_at, created_at
+        ) VALUES (
+            'proj_general', NULL, 'Vận hành chung', 'ongoing', 'active',
+            datetime('now', 'localtime'), datetime('now', 'localtime'), datetime('now', 'localtime')
+        );
+    """)
+    conn.commit()
+
+def _mark_daily_checkin_reported(conn):
+    try:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daily_checkins';"
+        ).fetchone()
+        if has_tbl:
+            dkey = dt.date.today().isoformat()
+            cur = conn.execute(
+                "UPDATE daily_checkins SET user_reported_today = 1 WHERE date_key = ?;",
+                (dkey,),
+            )
+            if cur.rowcount == 0:
+                conn.execute(
+                    "INSERT OR IGNORE INTO daily_checkins (date_key, user_reported_today) VALUES (?, 1);",
+                    (dkey,),
+                )
+    except Exception:
+        pass
 
 def default_core_db():
     return {
         "projects": [],
         "tasks": [],
         "nudge_logs": [],
+        "stage_labels": {},
         "checkin": {
             "date": today_str(),
             "morning_asked": False,
@@ -1180,27 +1349,279 @@ def default_core_db():
 
 def load_core_db():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    base = default_core_db()
     if CORE_DB_PATH.exists():
         try:
             d = json.loads(CORE_DB_PATH.read_text(encoding="utf-8"))
             if isinstance(d, dict):
-                base = default_core_db()
-                base.update(d)
-                ck = base.get("checkin") or {}
+                base["nudge_logs"] = d.get("nudge_logs") or []
+                base["stage_labels"] = d.get("stage_labels") or {}
+                ck = d.get("checkin") or base["checkin"]
                 if ck.get("date") != today_str():
                     ck["date"] = today_str()
                     ck["morning_asked"] = False
                     ck["evening_asked"] = False
                     ck["user_reported_today"] = 0
                 base["checkin"] = ck
-                return base
         except Exception:
             pass
-    return default_core_db()
+
+    # Load live projects, tasks & open missed_reqs directly from shared core.db (Core v2)
+    try:
+        conn = get_shared_core_db(init_schema=True)
+        try:
+            prows = conn.execute(
+                "SELECT * FROM projects ORDER BY COALESCE(last_activity_at, created_at) DESC, id ASC;"
+            ).fetchall()
+            base["projects"] = [
+                {
+                    "id": r["id"],
+                    "name": r["name"],
+                    "project_type": r["project_type"] or "finite",
+                    "status": r["status"] or "active",
+                    "reopen_count": int(r["reopen_count"] or 0),
+                    "updated_at": r["last_activity_at"] or r["created_at"] or "",
+                }
+                for r in prows
+            ]
+            # Map open missed_reqs by source_task_id
+            mr_map = {}
+            for mr in conn.execute("SELECT source_task_id, note FROM missed_reqs WHERE status = 'open';").fetchall():
+                mr_map.setdefault(mr["source_task_id"], []).append(mr["note"])
+
+            trows = conn.execute(
+                """SELECT t.*, COALESCE(p.name, 'Vận hành chung') AS project_name
+                   FROM tasks t
+                   LEFT JOIN projects p ON p.id = t.project_id
+                   ORDER BY
+                     CASE WHEN t.stage < 3 THEN 0 ELSE 1 END ASC,
+                     COALESCE(t.updated_at, t.released_at, t.created_at, t.start_date) DESC,
+                     t.id DESC
+                   LIMIT 120;"""
+            ).fetchall()
+            stage_labels = base.get("stage_labels") or {}
+            tasks_out = []
+            for r in trows:
+                st = int(r["stage"] if r["stage"] is not None else 3)
+                tid = r["id"]
+                tasks_out.append({
+                    "id": tid,
+                    "project_id": r["project_id"] or "proj_general",
+                    "project_name": r["project_name"] or "Vận hành chung",
+                    "title": r["title"] or "",
+                    "entry_mode": r["entry_mode"] or ("retroactive" if st >= 3 else "live"),
+                    "stage": st,
+                    "stage_label": stage_labels.get(tid) if st == 2 else None,
+                    "duration_tier": r["duration_tier"] or "fast_track",
+                    "est_hours": float(r["est_hours"]) if r["est_hours"] is not None else 0.0,
+                    "act_hours": float(r["act_hours"]) if r["act_hours"] is not None else 0.0,
+                    "kpi_code": r["kpi_code"] or "DGN-RF",
+                    "start_date": r["start_date"] or "",
+                    "end_date": r["end_date"] or "",
+                    "month_key": r["month_key"] or "",
+                    "missed_req_notes": mr_map.get(tid, []),
+                    "release_outcome": r["release_outcome"],
+                    "created_at": r["created_at"] or "",
+                    "updated_at": r["updated_at"] or r["released_at"] or r["created_at"] or "",
+                })
+            base["tasks"] = tasks_out
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return base
 
 def save_core_db(db):
+    """Save Mochi-local nudge logs, stage labels, and check-in flags (tasks/projects live in core.db)."""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    CORE_DB_PATH.write_text(json.dumps(db, ensure_ascii=False, indent=2), encoding="utf-8")
+    local_only = {
+        "nudge_logs": db.get("nudge_logs") or [],
+        "stage_labels": db.get("stage_labels") or {},
+        "checkin": db.get("checkin") or default_core_db()["checkin"],
+    }
+    CORE_DB_PATH.write_text(json.dumps(local_only, ensure_ascii=False, indent=2), encoding="utf-8")
+
+def _core_upsert_project_and_task(parsed, db):
+    """Write Mochi chat-ingested task & project directly into shared SQLite core.db (Core v2)."""
+    now_dt = datetime.now()
+    now_iso = now_dt.isoformat(timespec="seconds")
+    today_iso = now_dt.date().isoformat()
+    month_key = now_dt.strftime("%Y-%m")
+
+    proj_name = (parsed.get("project_name") or "").strip()
+    match_pid = parsed.get("project_match_id") or parsed.get("match_id")
+
+    stage = int(parsed["stage"]) if parsed.get("stage") is not None else (3 if parsed.get("act_hours") is not None else 1)
+    stage_label = (parsed.get("stage_label") or "").strip() or None
+    entry_mode = parsed.get("entry_mode") or ("retroactive" if stage >= 3 else "live")
+    est_h = float(parsed["est_hours"]) if parsed.get("est_hours") is not None else 0.0
+    act_h = float(parsed["act_hours"]) if parsed.get("act_hours") is not None else 0.0
+    dur_tier = parsed.get("duration_tier") or ("fast_track" if (0 < est_h <= 21) else "standard")
+    missed = [str(x).strip() for x in (parsed.get("missed_req_notes") or []) if str(x).strip()]
+    outcome = ("has_missed_reqs" if missed else (parsed.get("release_outcome") or "clean")) if stage >= 3 else None
+
+    conn = get_shared_core_db(init_schema=True)
+    try:
+        proj_row = None
+        if match_pid:
+            proj_row = conn.execute("SELECT * FROM projects WHERE id = ?;", (match_pid,)).fetchone()
+        if not proj_row and proj_name and proj_name.lower() not in ("chung", "vận hành chung", "general"):
+            proj_row = conn.execute("SELECT * FROM projects WHERE LOWER(name) = LOWER(?);", (proj_name,)).fetchone()
+            if not proj_row:
+                pid = f"p_{uuid.uuid4().hex[:8]}"
+                ptype = parsed.get("project_type") or "finite"
+                conn.execute(
+                    """INSERT INTO projects (id, parent_project_id, name, project_type, status, status_entered_at, last_activity_at, created_at)
+                       VALUES (?, NULL, ?, ?, 'active', ?, ?, ?);""",
+                    (pid, proj_name, ptype, now_iso, now_iso, now_iso),
+                )
+                proj_row = conn.execute("SELECT * FROM projects WHERE id = ?;", (pid,)).fetchone()
+        if not proj_row:
+            proj_row = conn.execute("SELECT * FROM projects WHERE id = 'proj_general';").fetchone()
+
+        pid = proj_row["id"]
+        pname = proj_row["name"]
+        pstatus = proj_row["status"]
+
+        # Project auto-reopen / activity rules (Core v2 spec)
+        if stage < 3 and pstatus != "active":
+            is_closed = str(pstatus).startswith("closed")
+            conn.execute(
+                """UPDATE projects
+                   SET status = 'active', status_entered_at = ?, last_activity_at = ?,
+                       reopen_count = reopen_count + ?, closed_at = CASE WHEN ? THEN NULL ELSE closed_at END
+                   WHERE id = ?;""",
+                (now_iso, now_iso, 1 if is_closed else 0, 1 if is_closed else 0, pid),
+            )
+            conn.execute(
+                "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'project', ?, ?, 'active', ?);",
+                (uuid.uuid4().hex[:10], pid, pstatus, now_iso),
+            )
+        elif pstatus == "active":
+            conn.execute("UPDATE projects SET last_activity_at = ? WHERE id = ?;", (now_iso, pid))
+
+        task_id = parsed.get("task_id")
+        existing = conn.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone() if task_id else None
+        if existing:
+            old_stage = int(existing["stage"] if existing["stage"] is not None else 1)
+            new_est = est_h if parsed.get("est_hours") is not None else float(existing["est_hours"] or 0.0)
+            new_act = act_h if parsed.get("act_hours") is not None else float(existing["act_hours"] or 0.0)
+            rel_at = now_iso if stage >= 3 else existing["released_at"]
+            end_d = today_iso if (stage >= 3 and not existing["end_date"]) else existing["end_date"]
+            conn.execute(
+                """UPDATE tasks
+                   SET stage = ?, est_hours = ?, act_hours = ?, stage_entered_at = ?,
+                       released_at = ?, release_outcome = COALESCE(?, release_outcome),
+                       end_date = ?, updated_at = ?
+                   WHERE id = ?;""",
+                (stage, new_est, new_act, now_iso if stage != old_stage else existing["stage_entered_at"],
+                 rel_at, outcome, end_d, now_iso, existing["id"]),
+            )
+            if stage != old_stage:
+                conn.execute(
+                    "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, ?, ?, ?);",
+                    (uuid.uuid4().hex[:10], existing["id"], CORE_STAGE_NAMES.get(old_stage, "in_progress"), CORE_STAGE_NAMES.get(stage, "in_progress"), now_iso),
+                )
+            tid = existing["id"]
+        else:
+            tid = uuid.uuid4().hex[:8]
+            title = (parsed.get("title") or "Task mới").strip()
+            kpi_code = (parsed.get("kpi_code") or parsed.get("code") or "DGN-RF").strip()
+            rel_at = now_iso if stage >= 3 else None
+            conn.execute(
+                """INSERT INTO tasks (
+                       id, project_id, parent_missed_req_id, title, duration_tier, entry_mode,
+                       stage, est_hours, act_hours, stage_entered_at, started_at, released_at,
+                       release_outcome, created_at, kpi_code, nc_cost, start_date, end_date, month_key, updated_at
+                   ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?);""",
+                (tid, pid, title, dur_tier, entry_mode, stage, est_h, act_h, now_iso, now_iso, rel_at,
+                 outcome, now_iso, kpi_code, today_iso, today_iso, month_key, now_iso),
+            )
+            conn.execute(
+                "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, NULL, ?, ?);",
+                (uuid.uuid4().hex[:10], tid, CORE_STAGE_NAMES.get(stage, "in_progress"), now_iso),
+            )
+
+        for note in missed:
+            conn.execute(
+                """INSERT INTO missed_reqs (id, source_task_id, project_id, note, status, created_at)
+                   VALUES (?, ?, ?, ?, 'open', ?);""",
+                (uuid.uuid4().hex[:8], tid, pid, note, now_iso),
+            )
+
+        _mark_daily_checkin_reported(conn)
+        conn.commit()
+
+        # Store optional user stage_label locally for stage 2 display
+        sl = db.setdefault("stage_labels", {})
+        if stage == 2 and stage_label:
+            sl[tid] = stage_label
+        elif stage != 2 and tid in sl:
+            sl.pop(tid, None)
+
+        return tid, {"id": pid, "name": pname}
+    finally:
+        conn.close()
+
+def _core_mutate_task_or_project(tid=None, pid=None, aid=""):
+    """Apply Mochi task/project action directly to shared core.db."""
+    now_iso = datetime.now().isoformat(timespec="seconds")
+    today_iso = dt.date.today().isoformat()
+    conn = get_shared_core_db(init_schema=True)
+    try:
+        if tid:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?;", (tid,)).fetchone()
+            if row:
+                cur_st = int(row["stage"] if row["stage"] is not None else 1)
+                new_st = cur_st
+                if aid == "next_stage":
+                    new_st = min(3, cur_st + 1)
+                elif aid == "prev_stage":
+                    new_st = max(0, cur_st - 1)
+                elif aid in ("release", "release_clean"):
+                    new_st = 3
+                elif aid in ("clear_missed", "create_missed_task", "wont_do"):
+                    conn.execute(
+                        "UPDATE missed_reqs SET status = 'wont_do', resolved_at = ? WHERE source_task_id = ? AND status = 'open';",
+                        (now_iso, tid),
+                    )
+                    conn.execute("UPDATE tasks SET release_outcome = 'clean', updated_at = ? WHERE id = ?;", (now_iso, tid))
+                if new_st != cur_st:
+                    rel_at = now_iso if new_st >= 3 else row["released_at"]
+                    end_d = today_iso if (new_st >= 3 and not row["end_date"]) else row["end_date"]
+                    conn.execute(
+                        "UPDATE tasks SET stage = ?, stage_entered_at = ?, released_at = ?, end_date = ?, updated_at = ? WHERE id = ?;",
+                        (new_st, now_iso, rel_at, end_d, now_iso, tid),
+                    )
+                    conn.execute(
+                        "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, ?, ?, ?);",
+                        (uuid.uuid4().hex[:10], tid, CORE_STAGE_NAMES.get(cur_st, "in_progress"), CORE_STAGE_NAMES.get(new_st, "in_progress"), now_iso),
+                    )
+                    if new_st >= 3:
+                        _mark_daily_checkin_reported(conn)
+        if pid:
+            prow = conn.execute("SELECT * FROM projects WHERE id = ?;", (pid,)).fetchone()
+            if prow:
+                old_p = prow["status"]
+                new_p = None
+                if aid == "park_project": new_p = "parked"
+                elif aid == "close_project": new_p = "closed_completed"
+                elif aid == "reopen_project": new_p = "active"
+                elif aid == "drop_project": new_p = "closed_dropped"
+                if new_p and new_p != old_p:
+                    closed_at = now_iso if new_p.startswith("closed") else None
+                    reopen_inc = 1 if (new_p == "active" and str(old_p).startswith("closed")) else 0
+                    conn.execute(
+                        "UPDATE projects SET status = ?, status_entered_at = ?, last_activity_at = ?, closed_at = ?, reopen_count = reopen_count + ? WHERE id = ?;",
+                        (new_p, now_iso, now_iso, closed_at, reopen_inc, pid),
+                    )
+                    conn.execute(
+                        "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'project', ?, ?, ?, ?);",
+                        (uuid.uuid4().hex[:10], pid, old_p, new_p, now_iso),
+                    )
+        conn.commit()
+    finally:
+        conn.close()
 
 def is_quiet_hours(now_dt=None):
     dt = now_dt or datetime.now()
@@ -1311,7 +1732,7 @@ def ensure_ytdlp_cmd():
 
 
 TV_PROXY_META = DATA_DIR / "tv_proxy.json"
-TV_PROXY_VER = 7
+TV_PROXY_VER = 10
 YT_STREAM_CACHE = DATA_DIR / "yt_stream_cache.json"
 
 
@@ -1424,9 +1845,25 @@ def _run_tv_proxy_server(port: int):
                     hdrs["Range"] = "bytes=0-0"
                 elif self.headers.get("Range"):
                     hdrs["Range"] = self.headers["Range"]
+                try:
+                    import socket as _sock
+                    self.connection.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
+                except Exception:
+                    pass
                 req = urllib.request.Request(target, headers=hdrs, method="GET")
                 try:
-                    with urllib.request.urlopen(req, timeout=20) as resp:
+                    _resp_obj = None
+                    for _attempt in range(2):
+                        try:
+                            _resp_obj = urllib.request.urlopen(req, timeout=15)
+                            break
+                        except urllib.error.HTTPError:
+                            raise
+                        except Exception:
+                            if _attempt == 1:
+                                raise
+                            time.sleep(0.15)
+                    with _resp_obj as resp:
                         if head_only:
                             self.send_response(200)
                             self._cors()
@@ -1587,12 +2024,14 @@ def _pick_streams_from_info(info: dict):
         and f.get("acodec") not in (None, "none")
         and "m3u8" not in str(f.get("protocol") or "")
     ]
+    dur_sec = float(info.get("duration") or 0)
+    is_long_video = dur_sec > 300
     if muxed:
         muxed.sort(key=lambda f: (
             codec_rank(f.get("vcodec")),
             0 if f.get("ext") == "mp4" else 1,
-            0 if (f.get("height") or 0) <= 720 else 1,
-            -(f.get("height") or 0),
+            abs((f.get("height") or 360) - 360) if is_long_video else (0 if (f.get("height") or 0) <= 720 else 1),
+            0 if is_long_video else -(f.get("height") or 0),
         ))
         best = muxed[0]
         return {
@@ -1658,7 +2097,7 @@ def _load_yt_cache(vid: str):
     try:
         cache = json.loads(YT_STREAM_CACHE.read_text(encoding="utf-8"))
         item = cache.get(vid)
-        if item and int(item.get("v") or 0) >= 2 and (time.time() - float(item.get("ts") or 0)) < 1500:
+        if item and int(item.get("v") or 0) >= 3 and (time.time() - float(item.get("ts") or 0)) < 1500:
             return item
     except Exception:
         pass
@@ -1677,9 +2116,9 @@ def _save_yt_cache(vid: str, data: dict):
             except Exception:
                 cache = {}
         now = time.time()
-        cache = {k: v for k, v in cache.items() if int(v.get("v") or 0) >= 2 and now - float(v.get("ts") or 0) < 1800}
+        cache = {k: v for k, v in cache.items() if int(v.get("v") or 0) >= 3 and now - float(v.get("ts") or 0) < 1800}
         entry = dict(data)
-        entry["v"] = 2
+        entry["v"] = 3
         entry["ts"] = now
         cache[vid] = entry
         YT_STREAM_CACHE.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
@@ -2398,71 +2837,13 @@ def main():
             parsed = json.loads(arg or "{}")
         except Exception:
             parsed = {}
-        now_iso = datetime.now().isoformat(timespec="seconds")
-        proj_name = (parsed.get("project_name") or "Chung").strip()
-        match_pid = parsed.get("project_match_id") or parsed.get("match_id")
-        proj = None
-        if match_pid:
-            proj = next((p for p in db["projects"] if p.get("id") == match_pid), None)
-        if not proj:
-            proj = next((p for p in db["projects"] if p.get("name", "").lower() == proj_name.lower()), None)
-        if not proj:
-            pid = f"p_{int(time.time()*1000)%1000000}"
-            proj = {
-                "id": pid,
-                "name": proj_name,
-                "project_type": parsed.get("project_type") or "finite",
-                "status": "active",
-                "updated_at": now_iso,
-            }
-            db["projects"].insert(0, proj)
-        else:
-            proj["status"] = "active"
-            proj["updated_at"] = now_iso
-
-        task_id = parsed.get("task_id")
-        task = next((t for t in db["tasks"] if t.get("id") == task_id), None) if task_id else None
-        stage = int(parsed["stage"]) if parsed.get("stage") is not None else (3 if parsed.get("act_hours") is not None else 1)
-        stage_label = (parsed.get("stage_label") or "").strip() or None
-        entry_mode = parsed.get("entry_mode") or ("retroactive" if stage >= 3 else "live")
-        est_h = parsed.get("est_hours")
-        act_h = parsed.get("act_hours")
-        dur_tier = parsed.get("duration_tier") or ("fast_track" if (est_h is not None and float(est_h) <= 21) else "standard")
-        missed = parsed.get("missed_req_notes") or []
-        outcome = parsed.get("release_outcome") or ("has_missed_reqs" if missed else "clean")
-
-        if task:
-            task["stage"] = stage
-            if stage_label: task["stage_label"] = stage_label
-            elif stage != 2: task["stage_label"] = None
-            task["updated_at"] = now_iso
-            if est_h is not None: task["est_hours"] = est_h
-            if act_h is not None: task["act_hours"] = act_h
-            if missed: task["missed_req_notes"] = list(set((task.get("missed_req_notes") or []) + missed))
-            task["release_outcome"] = outcome
-        else:
-            tid = f"t_{int(time.time()*1000)%1000000}"
-            task = {
-                "id": tid,
-                "project_id": proj["id"],
-                "project_name": proj["name"],
-                "title": (parsed.get("title") or "Task mới").strip(),
-                "entry_mode": entry_mode,
-                "stage": stage,
-                "stage_label": stage_label,
-                "duration_tier": dur_tier,
-                "est_hours": est_h,
-                "act_hours": act_h,
-                "missed_req_notes": missed,
-                "release_outcome": outcome,
-                "created_at": now_iso,
-                "updated_at": now_iso,
-            }
-            db["tasks"].insert(0, task)
-
+        tid, proj = _core_upsert_project_and_task(parsed, db)
         db["checkin"]["user_reported_today"] = 1
         db["checkin"]["consecutive_ignored"] = 0
         save_core_db(db)
+        db = load_core_db()
+        task = next((t for t in db["tasks"] if t.get("id") == tid), None) or {"id": tid}
+        stage = int(task.get("stage", 1))
         pet["coins"] = int(pet.get("coins", 0)) + 12
         pet["xp"] = int(pet.get("xp", 0)) + 8
         save_pet(pet)
@@ -2523,20 +2904,9 @@ def main():
             target["resolved_at"] = datetime.now().isoformat(timespec="seconds")
             target["resolved_label"] = f"{alabel} · {now_str}"
             # Apply state mutation to linked task/project if present
-            tid = target.get("task_id")
-            pid = target.get("project_id")
-            task = next((t for t in db["tasks"] if t.get("id") == tid), None) if tid else None
-            proj = next((p for p in db["projects"] if p.get("id") == pid), None) if pid else None
-            if task:
-                if aid == "next_stage": task["stage"] = min(3, int(task.get("stage", 1)) + 1)
-                elif aid in ("release_clean", "release"): task["stage"] = 3
-                elif aid in ("create_missed_task", "wont_do"): task["missed_req_notes"] = []
-            if proj:
-                if aid == "park_project": proj["status"] = "parked"
-                elif aid == "close_project": proj["status"] = "closed"
-                elif aid == "reopen_project": proj["status"] = "active"
-                elif aid == "drop_project": proj["status"] = "dropped"
+            _core_mutate_task_or_project(target.get("task_id"), target.get("project_id"), aid)
         save_core_db(db)
+        db = load_core_db()
         pet["coins"] = int(pet.get("coins", 0)) + 8
         pet["xp"] = int(pet.get("xp", 0)) + 5
         save_pet(pet)
@@ -2551,23 +2921,12 @@ def main():
             req = {}
         tid = req.get("task_id")
         aid = req.get("action_id") or "next_stage"
-        now_iso = datetime.now().isoformat(timespec="seconds")
-        task = next((t for t in db["tasks"] if t.get("id") == tid), None) if tid else None
-        if task:
-            cur_st = int(task.get("stage", 1))
-            if aid == "next_stage":
-                task["stage"] = min(3, cur_st + 1)
-            elif aid == "prev_stage":
-                task["stage"] = max(1, cur_st - 1)
-            elif aid in ("release", "release_clean"):
-                task["stage"] = 3
-            elif aid == "clear_missed":
-                task["missed_req_notes"] = []
-                task["release_outcome"] = "clean"
-            task["updated_at"] = now_iso
-            if task["stage"] >= 3:
+        if tid:
+            _core_mutate_task_or_project(tid=tid, aid=aid)
+            if aid in ("release", "release_clean"):
                 db["checkin"]["user_reported_today"] = 1
         save_core_db(db)
+        db = load_core_db()
         pet["coins"] = int(pet.get("coins", 0)) + 6
         pet["xp"] = int(pet.get("xp", 0)) + 4
         save_pet(pet)
@@ -2592,6 +2951,38 @@ def main():
         elif mode == "ignored": db["checkin"]["consecutive_ignored"] = int(db["checkin"].get("consecutive_ignored", 0)) + 1
         save_core_db(db)
         print(json.dumps({"ok": True, "core": build_core_payload(db)}, ensure_ascii=False))
+        return
+
+    elif cmd == "funfact":
+        facts_path = Path(__file__).resolve().parent / "funfacts.json"
+        facts = []
+        if facts_path.exists():
+            try:
+                loaded = json.loads(facts_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    facts = [f for f in loaded if isinstance(f, dict) and f.get("text")]
+            except Exception:
+                facts = []
+        if not facts:
+            print(json.dumps({"ok": False, "error": "Chưa có dữ liệu funfacts.json"}, ensure_ascii=False))
+            return
+        # Deterministic daily index in Vietnam timezone (UTC+7)
+        vn_now = datetime.now(timezone(timedelta(hours=7)))
+        date_key = vn_now.strftime("%Y-%m-%d")
+        date_label = vn_now.strftime("%d/%m")
+        day_num = vn_now.toordinal()
+        total = len(facts)
+        idx = day_num % total
+        fact = facts[idx]
+        print(json.dumps({
+            "ok": True,
+            "date": date_key,
+            "date_label": date_label,
+            "index": idx + 1,
+            "total": total,
+            "cat": fact.get("cat", "khoa_hoc"),
+            "text": fact.get("text", ""),
+        }, ensure_ascii=False))
         return
 
     elif cmd == "rename" and arg:
