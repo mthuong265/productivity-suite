@@ -365,6 +365,40 @@
       table-layout: fixed;
     }
 
+    th.col-task-th {
+      position: sticky;
+      top: 0;
+      padding-right: 12px;
+    }
+
+    .col-resizer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      width: 7px;
+      height: 100%;
+      cursor: col-resize;
+      user-select: none;
+      z-index: 12;
+    }
+
+    .col-resizer::after {
+      content: '';
+      position: absolute;
+      top: 6px;
+      bottom: 6px;
+      right: 2px;
+      width: 2px;
+      border-radius: 2px;
+      background: rgba(255, 255, 255, 0.14);
+      transition: background 0.12s;
+    }
+
+    .col-resizer:hover::after,
+    .col-resizer.dragging::after {
+      background: #38bdf8;
+    }
+
     thead th {
       position: sticky;
       top: 0;
@@ -535,6 +569,7 @@
         <button id="btnSync" type="button" style="display:none">Sync</button>
         <button id="btnPull" type="button" style="display:none" title="Tải dữ liệu từ Google Sheet về máy">Pull</button>
         <button id="btnCopy" type="button">Copy Excel</button>
+        <button id="btnUndo" type="button" disabled title="Hoàn tác thao tác gần nhất (Ctrl+Z)">Hoàn tác</button>
         <button id="btnCsv" type="button">CSV</button>
         <button id="btnCfg" type="button" title="Cấu hình Google Sheet URL &amp; Token">⚙</button>
       </div>
@@ -616,20 +651,20 @@
     <div class="table-wrap">
       <table>
         <colgroup>
-          <col style="width:32px" />
-          <col style="width:auto" />
-          <col style="width:86px" />
-          <col style="width:90px" />
-          <col style="width:90px" />
-          <col style="width:62px" />
-          <col style="width:62px" />
-          <col style="width:62px" />
           <col style="width:30px" />
+          <col id="colTask" style="width:auto" />
+          <col style="width:82px" />
+          <col style="width:86px" />
+          <col style="width:86px" />
+          <col style="width:52px" />
+          <col style="width:52px" />
+          <col style="width:52px" />
+          <col style="width:28px" />
         </colgroup>
         <thead>
           <tr>
             <th class="ctr">#</th>
-            <th>Task</th>
+            <th class="col-task-th">Task<span id="taskResizer" class="col-resizer" title="Kéo để chỉnh độ rộng cột Task (double-click để đặt lại)"></span></th>
             <th>Code</th>
             <th>Start</th>
             <th>End</th>
@@ -698,7 +733,9 @@
       }
 
       function fmtH(n) {
-        const f = Number(n) || 0;
+        if (n === null || n === undefined || String(n).trim() === '' || String(n).trim() === '-') return '';
+        const f = Number(n);
+        if (!isFinite(f)) return '';
         return Number.isInteger(f) ? String(f) : f.toFixed(1);
       }
 
@@ -748,7 +785,7 @@
             const data = (res && res.json) ? res.json : (res && res.text ? JSON.parse(res.text) : null);
             if (data && data.kpi && myEpoch === syncEpoch && S.month === targetMonth) {
               S = data;
-              render();
+                      render();
             } else if (myEpoch !== syncEpoch) {
               scheduleAutoSync();
             }
@@ -858,12 +895,12 @@
           return `
             <tr data-row="${rowNum}">
               <td class="ctr row-idx">${rowNum}</td>
-              <td><input class="cell-input" data-field="task" value="${esc(t.task)}" /></td>
+              <td><input class="cell-input" data-field="task" value="${esc(t.task)}" title="${esc(t.task)}" /></td>
               <td><select class="cell-select" data-field="code">${codeOpts(t.code || 'DGN-RF')}</select></td>
               <td><input class="cell-input mono" data-field="start_date" value="${esc(t.start_date)}" /></td>
               <td><input class="cell-input mono" data-field="end_date" value="${esc(t.end_date)}" /></td>
-              <td><input class="cell-input num" data-field="est" value="${esc(fmtH(t.est))}" /></td>
-              <td><input class="cell-input num" data-field="act" value="${esc(fmtH(t.act))}" /></td>
+              <td><input class="cell-input num" data-field="est" value="${esc(fmtH(t.est))}" placeholder="-" /></td>
+              <td><input class="cell-input num" data-field="act" value="${esc(fmtH(t.act))}" placeholder="-" /></td>
               <td><input class="cell-input num" data-field="nc_cost" value="${esc(ncVal)}" /></td>
               <td class="ctr"><button class="btn-del" data-del="${rowNum}" type="button" title="Xóa dòng">×</button></td>
             </tr>
@@ -877,8 +914,8 @@
             <td><select id="addCode" class="cell-select">${codeOpts('DGN-RF')}</select></td>
             <td><input id="addStart" class="cell-input mono" value="${esc(S.today_str)}" /></td>
             <td><input id="addEnd" class="cell-input mono" value="${esc(S.today_str)}" /></td>
-            <td><input id="addEst" class="cell-input num" placeholder="8" /></td>
-            <td><input id="addAct" class="cell-input num" placeholder="8" /></td>
+            <td><input id="addEst" class="cell-input num" placeholder="-" /></td>
+            <td><input id="addAct" class="cell-input num" placeholder="-" /></td>
             <td><input id="addNc" class="cell-input num" placeholder="-" /></td>
             <td class="ctr"><button id="btnAddRow" type="button" style="padding:2px 7px">+</button></td>
           </tr>
@@ -900,6 +937,57 @@
       document.getElementById('btnSync').addEventListener('click', () => callBackend(`push ${S.month}`));
       document.getElementById('btnPull').addEventListener('click', () => callBackend(`pull ${S.month}`));
       document.getElementById('btnCsv').addEventListener('click', () => callBackend(`export_csv ${S.month}`));
+
+      // In-memory Undo stack (up to 25 steps) + block accidental native cell text drag-drop
+      const undoStack = [];
+      function syncUndoBtn() {
+        const b = document.getElementById('btnUndo');
+        if (!b) return;
+        b.disabled = undoStack.length === 0;
+        b.textContent = undoStack.length > 0 ? `Hoàn tác (${undoStack.length})` : 'Hoàn tác';
+      }
+      function pushUndo(entry) {
+        undoStack.push(entry);
+        if (undoStack.length > 25) undoStack.shift();
+        syncUndoBtn();
+      }
+      async function performUndo() {
+        if (isBusy || !undoStack.length) return;
+        const item = undoStack.pop();
+        syncUndoBtn();
+        if (item.type === 'update') {
+          const payload = { id: item.id, month: item.month };
+          payload[item.field] = (item.prevVal === null || item.prevVal === undefined) ? '' : item.prevVal;
+          await callBackend('update ' + JSON.stringify(payload));
+          toast('Đã hoàn tác chỉnh sửa');
+        } else if (item.type === 'delete') {
+          await callBackend('add ' + JSON.stringify({
+            month: item.month,
+            task: item.task.task,
+            code: item.task.code || 'DGN-RF',
+            start_date: item.task.start_date,
+            end_date: item.task.end_date,
+            est: item.task.est === null || item.task.est === undefined ? '' : item.task.est,
+            act: item.task.act === null || item.task.act === undefined ? '' : item.task.act,
+            nc_cost: item.task.nc_cost || '-',
+            stage: item.task.stage,
+          }));
+          toast('Đã khôi phục dòng vừa xóa');
+        } else if (item.type === 'add') {
+          await callBackend('delete ' + JSON.stringify({ id: item.id, month: item.month }));
+          toast('Đã hoàn tác thêm dòng');
+        }
+      }
+      document.getElementById('btnUndo').addEventListener('click', performUndo);
+      document.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+          const tag = (document.activeElement && document.activeElement.tagName) || '';
+          if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT') {
+            e.preventDefault();
+            performUndo();
+          }
+        }
+      });
 
       document.getElementById('btnCfg').addEventListener('click', () => {
         document.getElementById('cfgDrawer').classList.toggle('open');
@@ -957,13 +1045,23 @@
       // Table delegation (inline update, delete, quick-add)
       const tbody = document.getElementById('taskBody');
 
+      // Prevent accidental native drag-and-drop overwriting another cell
+      ['dragstart', 'dragover', 'drop'].forEach((ev) => {
+        tbody.addEventListener(ev, (e) => { e.preventDefault(); });
+      });
+
       tbody.addEventListener('change', (e) => {
         const el = e.target;
         const tr = el.closest('tr[data-row]');
         if (!tr) return;
         const field = el.dataset.field;
         if (!field) return;
-        const payload = { row: Number(tr.dataset.row), month: S.month };
+        const rowNum = Number(tr.dataset.row);
+        const prevTask = (S.tasks || [])[rowNum - 1];
+        if (prevTask && prevTask.id) {
+          pushUndo({ type: 'update', id: prevTask.id, month: S.month, field, prevVal: prevTask[field] });
+        }
+        const payload = { row: rowNum, month: S.month };
         payload[field] = el.value;
         callBackend('update ' + JSON.stringify(payload));
       });
@@ -984,6 +1082,10 @@
         const delBtn = e.target.closest('[data-del]');
         if (delBtn) {
           const rowNum = Number(delBtn.dataset.del);
+          const prevTask = (S.tasks || [])[rowNum - 1];
+          if (prevTask) {
+            pushUndo({ type: 'delete', month: S.month, task: Object.assign({}, prevTask) });
+          }
           callBackend('delete ' + JSON.stringify({ row: rowNum, month: S.month }));
           return;
         }
@@ -1006,13 +1108,80 @@
           code: document.getElementById('addCode').value || 'DGN-RF',
           start_date: document.getElementById('addStart').value || S.today_str,
           end_date: document.getElementById('addEnd').value || S.today_str,
-          est: document.getElementById('addEst').value || 0,
-          act: document.getElementById('addAct').value || 0,
+          est: document.getElementById('addEst').value.trim(),
+          act: document.getElementById('addAct').value.trim(),
           nc_cost: document.getElementById('addNc').value || '-',
         };
         addInput.value = '';
-        callBackend('add ' + JSON.stringify(payload));
+        callBackend('add ' + JSON.stringify(payload)).then((res) => {
+          const list = res && Array.isArray(res.tasks) ? res.tasks : [];
+          if (list.length) {
+            const added = list[list.length - 1];
+            if (added && added.id) pushUndo({ type: 'add', id: added.id, month: payload.month });
+          }
+        });
       }
+
+      // Drag-resize ONLY the Task column (WebKitGTK-safe mousedown/mousemove + th width measure)
+      (function initTaskColResizer() {
+        const LS_TASK_W = 'kpi_task_col_w_v1';
+        const colTask = document.getElementById('colTask');
+        const resizer = document.getElementById('taskResizer');
+        const thTask = resizer ? resizer.closest('th') : null;
+        const tbl = colTask ? colTask.closest('table') : null;
+        if (!colTask || !resizer || !thTask || !tbl) return;
+        const FIXED_SUM = 30 + 82 + 86 + 86 + 52 + 52 + 52 + 28; // 468px
+        function applyTaskWidth(wPx) {
+          if (!wPx || !isFinite(wPx)) {
+            colTask.style.width = '';
+            thTask.style.width = '';
+            tbl.style.width = '100%';
+            return;
+          }
+          const clamped = Math.max(120, Math.min(900, Math.round(wPx)));
+          colTask.style.width = clamped + 'px';
+          thTask.style.width = clamped + 'px';
+          tbl.style.width = (FIXED_SUM + clamped) + 'px';
+        }
+        try {
+          const saved = Number(localStorage.getItem(LS_TASK_W));
+          if (saved >= 120 && saved <= 900) applyTaskWidth(saved);
+        } catch (_) {}
+
+        let startX = 0, startW = 0, resizing = false;
+        resizer.addEventListener('mousedown', (e) => {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          e.stopPropagation();
+          resizing = true;
+          startX = e.clientX;
+          startW = Math.round(thTask.getBoundingClientRect().width) || Math.max(160, Math.round(tbl.getBoundingClientRect().width) - FIXED_SUM);
+          resizer.classList.add('dragging');
+          document.body.style.userSelect = 'none';
+          document.body.style.cursor = 'col-resize';
+        });
+        window.addEventListener('mousemove', (e) => {
+          if (!resizing) return;
+          e.preventDefault();
+          applyTaskWidth(startW + (e.clientX - startX));
+        });
+        window.addEventListener('mouseup', () => {
+          if (!resizing) return;
+          resizing = false;
+          resizer.classList.remove('dragging');
+          document.body.style.userSelect = '';
+          document.body.style.cursor = '';
+          const curW = Math.round(thTask.getBoundingClientRect().width);
+          if (curW >= 120 && curW <= 900) {
+            try { localStorage.setItem(LS_TASK_W, String(curW)); } catch (_) {}
+          }
+        });
+        resizer.addEventListener('dblclick', (e) => {
+          e.preventDefault();
+          applyTaskWidth(null);
+          try { localStorage.removeItem(LS_TASK_W); } catch (_) {}
+        });
+      })();
 
       render();
       if (window.ps && typeof window.ps.run === 'function') {

@@ -1,18 +1,18 @@
 {
   "id": "kpi-task-board",
   "title": "Personal KPI Task Board",
-  "version": "2.2.1",
+  "version": "2.3.6",
   "keyword": "task",
   "mode": "webview",
   "icon": "icon.svg",
   "category": "Productivity",
   "author": "thuongbm",
-  "description": "Single-user monthly KPI task board (CUR/NCR/OTD + iPMS Score A1-6) with Google Sheets Auto-Sync.",
+  "description": "Single-user monthly KPI task board (CUR/NCR/OTD + iPMS Score A1-6) sharing Core v2 SQLite DB (core.db) with Core App & Mochi, plus Google Sheets Sync.",
   "entry": "ui.html",
   "backend": "backend.py",
   "ai_hint": [
     "Manage single user's personal KPI task board (auto-computes CUR/NCR/OTD via Fibonacci & iPMS Score A1-6, syncs Google Sheet). Commands via `query`:",
-    "- add {\"task\":\"...\",\"code\":\"<BEST_CODE>\",\"start_date\":\"DD/MM/YYYY\",\"end_date\":\"DD/MM/YYYY\",\"est\":8,\"act\":8,\"nc_cost\":\"-\"}",
+    "- add {\"task\":\"...\",\"code\":\"<BEST_CODE>\",\"start_date\":\"DD/MM/YYYY\",\"end_date\":\"DD/MM/YYYY\",\"est\":8,\"act\":8,\"nc_cost\":\"-\",\"project\":\"...\",\"project_id\":\"...\",\"stage\":0|1|2|3,\"missed_req_notes\":[\"...\"]}",
     "  Defaults: start_date/end_date = today (DD/MM/YYYY), nc_cost = \"-\".",
     "  ALWAYS compare the task content against the standard Codes below (or call `codes` if unsure) to pick the most accurate code:",
     "  * DSC-BA: business/task requirements, market/competitor analysis, content audit",
@@ -46,9 +46,13 @@
     "  (2) ROLE & LIFECYCLE STAGE: Match `user.title` from `list`/`state` (if BA, act strictly as BA — never log pure Designer tasks like \"Thiết kế UI/UX, mockup, prototype\", instead use BA phrasing like \"Làm việc với designer...\" or \"Cập nhật document...\"; if Designer, use Designer phrasing). Match each feature's CURRENT lifecycle stage (`DSC -> DEF -> DGN-RF/IR -> DGN-CO -> DPL`) — NEVER jump ahead to `DGN-CO` (handoff/implement/QC verify) or `DPL` if latest logs are still in `DSC`/`DEF`/`DGN-RF`.",
     "  (3) NO RAW PLACEHOLDERS: Never write literal \"thông tin/chi tiết cho FE/BE/QC\" — pick concrete wording matching the feature context. Format all titles with TITLE ONTOLOGY above.",
     "- state [YYYY-MM] | list [YYYY-MM] | kpi [YYYY-MM] | codes | dedup [YYYY-MM]",
-    "- update {\"row\":1,\"month\":\"YYYY-MM\",\"task\":\"...\",\"code\":\"...\",\"est\":8,\"act\":9,\"nc_cost\":1}",
-    "- delete {\"row\":1,\"month\":\"YYYY-MM\"}",
+    "- update {\"id\":\"...\",\"row\":1,\"month\":\"YYYY-MM\",\"task\":\"...\",\"code\":\"...\",\"est\":8,\"act\":9,\"nc_cost\":1,\"project\":\"...\",\"stage\":0|1|2|3,\"missed_req_notes\":[\"...\"]}",
+    "- delete {\"id\":\"...\",\"row\":1,\"month\":\"YYYY-MM\"}",
     "- set_capacity <hours> [YYYY-MM] | set_reviewed <score|auto> [YYYY-MM]",
-    "- sync [YYYY-MM] | pull [YYYY-MM] | push [YYYY-MM] | export_csv [YYYY-MM] | export_tsv [YYYY-MM]"
+    "- sync [YYYY-MM] | pull [YYYY-MM] | push [YYYY-MM] | export_csv [YYYY-MM] | export_tsv [YYYY-MM]",
+    "- projects | upsert_project {\"id\":\"...\",\"name\":\"...\",\"project_type\":\"finite|ongoing\",\"status\":\"active|parked|closed_completed|closed_dropped\",\"review_at\":\"...\",\"month\":\"YYYY-MM\"}",
+    "- set_stage {\"id\":\"...\",\"stage\":0..3,\"act\":6,\"missed_req_notes\":[\"...\"],\"month\":\"YYYY-MM\"}",
+    "- convert_missed_req {\"req_id\":\"...\",\"est\":4,\"title\":\"...\",\"code\":\"...\",\"month\":\"YYYY-MM\"}",
+    "- wont_do_missed_req {\"req_id\":\"...\",\"month\":\"YYYY-MM\"}"
   ]
 }
