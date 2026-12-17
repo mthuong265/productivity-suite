@@ -173,6 +173,35 @@
       pointer-events: none;
     }
     #dropOverlay.show { display: flex; }
+  
+    #tvPasteModal {
+      position: fixed; inset: 0; z-index: 95;
+      display: none; align-items: center; justify-content: center;
+      background: rgba(2, 6, 23, 0.58); backdrop-filter: blur(4px);
+      padding: 12px;
+    }
+    #tvPasteModal.open { display: flex; }
+    .tv-paste-box {
+      width: min(380px, 92vw);
+      background: #0f172a; border: 2px solid #14b8a6; border-radius: 14px;
+      padding: 14px; box-shadow: 0 18px 40px rgba(0,0,0,0.55);
+      color: #f8fafc; font-family: system-ui, -apple-system, sans-serif;
+    }
+    .tv-paste-title { font-size: 14px; font-weight: 800; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+    .tv-paste-input {
+      width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px;
+      border: 1.5px solid #334155; background: #1e293b; color: #f8fafc;
+      font-size: 13px; outline: none; margin-bottom: 10px;
+    }
+    .tv-paste-input:focus { border-color: #2dd4bf; }
+    .tv-paste-actions { display: flex; gap: 8px; justify-content: flex-end; }
+    .tv-paste-btn {
+      padding: 7px 14px; border-radius: 8px; border: 0; font-weight: 800;
+      font-size: 12px; cursor: pointer;
+    }
+    .tv-paste-btn.go { background: #0d9488; color: #fff; }
+    .tv-paste-btn.cancel { background: #334155; color: #e2e8f0; }
+
   </style>
 </head>
 <body>
@@ -216,6 +245,17 @@
   </div>
 
   <input class="lcd-ime-input" id="chatInput" type="text" maxlength="220" autocomplete="off" />
+  <div id="tvPasteModal" aria-hidden="true">
+    <div class="tv-paste-box">
+      <div class="tv-paste-title"><span>📺 Dán link YouTube / MP4</span></div>
+      <input id="tvPasteInput" class="tv-paste-input" type="url" placeholder="Ctrl+V dán link YouTube vào đây…" autocomplete="off" />
+      <div class="tv-paste-actions">
+        <button id="tvPasteCancel" class="tv-paste-btn cancel" type="button">Đóng</button>
+        <button id="tvPasteGo" class="tv-paste-btn go" type="button">▶ Xem ngay</button>
+      </div>
+    </div>
+  </div>
+
 
   <div id="btnHintTooltip"></div>
   <div id="loadingOverlay">Loading...</div>
@@ -1341,6 +1381,1919 @@
       // Flappy Mochi (Flappy Bird legend)
       let flappyY = 200, flappyVy = 0, flappyPipes = [], flappyScore = 0, flappyRun = false, flappyStarted = false, flappyScroll = 0;
       let lcdDirty = true;
+
+      // ============================================================
+      // MOCHI CORE BRIDGE, CHAT PARSER, PERSONA NUDGE & NUDGE LOG UI
+      // ============================================================
+      const MOCHI_CORE_STATE = {
+        existing_projects: [],
+        open_tasks: [],
+        all_tasks: [],
+        nudge_logs: [],
+        pending_nudge: null,
+        unread_count: 0,
+        pending_count: 0,
+        checkin_due: null,
+        quiet_hours: false,
+      };
+      let activeFloatingNudge = null;
+      let floatingNudgeShownAt = 0;
+      let nudgeLogTab = 'tasks'; // 'tasks' | 'pending' | 'resolved'
+      let taskViewMode = 'list'; // 'list' | 'pipeline'
+      let taskBoardPage = 0;
+      let nudgeLogPage = 0;
+      let quickReplyContextNudge = null;
+
+      const NUDGE_RULE_META = {
+        fast_track_cap:         { tag: '≤ 21H',      bg: '#dc2626', fg: '#ffffff' },
+        task_stuck:             { tag: 'STUCK',      bg: '#ea580c', fg: '#ffffff' },
+        missed_req_untracked:   { tag: 'MISSED REQ', bg: '#7c3aed', fg: '#ffffff' },
+        project_stale:          { tag: 'STALE',      bg: '#d97706', fg: '#ffffff' },
+        project_ready_to_close: { tag: 'CLOSE',      bg: '#059669', fg: '#ffffff' },
+        checkin:                { tag: 'CHECK-IN',   bg: '#0284c7', fg: '#ffffff' },
+      };
+
+      function defaultActionsForRule(ruleCode, subStatus = '') {
+        if (ruleCode === 'fast_track_cap') return [
+          { id: 'next_stage', label: 'Chuyển bước' },
+          { id: 'release_clean', label: 'Release sạch' },
+          { id: 'snooze_4h', label: 'Hoãn 4h' },
+        ];
+        if (ruleCode === 'task_stuck') return [
+          { id: 'next_stage', label: 'Chuyển bước' },
+          { id: 'release', label: 'Release' },
+          { id: 'snooze_7d', label: 'Hoãn 7 ngày' },
+        ];
+        if (ruleCode === 'missed_req_untracked') return [
+          { id: 'create_missed_task', label: 'Tạo task bù' },
+          { id: 'wont_do', label: "Won't Do" },
+          { id: 'snooze_7d', label: 'Hoãn 7 ngày' },
+        ];
+        if (ruleCode === 'project_stale') {
+          if (subStatus === 'parked') return [
+            { id: 'reopen_project', label: 'Mở lại Active' },
+            { id: 'drop_project', label: 'Hủy Dropped' },
+            { id: 'snooze_30d', label: 'Ngâm 30 ngày' },
+          ];
+          return [
+            { id: 'add_task', label: 'Thêm task' },
+            { id: 'park_project', label: 'Cất kho Parked' },
+            { id: 'close_project', label: 'Chốt Close' },
+          ];
+        }
+        if (ruleCode === 'project_ready_to_close') return [
+          { id: 'close_project', label: 'Close dự án' },
+          { id: 'keep_open', label: 'Giữ mở làm tiếp' },
+        ];
+        return [{ id: 'ack', label: 'Đã hiểu' }];
+      }
+
+      function buildOfflineNudgeText(c) {
+        const rc = c.rule_code || 'task_stuck';
+        const title = c.title || c.project_name || 'Task';
+        const proj = c.project_name || title;
+        if (rc === 'fast_track_cap') return `Task ${title} đã chạy ${c.elapsed_working_hours ?? 19.5}/21h hành chính rồi, cập nhật tiến độ nhé!`;
+        if (rc === 'task_stuck') return `Task ${title} đang kẹt ở ${c.stage_label || c.stage_name || 'chờ duyệt'} quá lâu rồi, cập nhật tiếp nhé?`;
+        if (rc === 'missed_req_untracked') return `Task ${title} còn ${c.missed_reqs_open_count || 1} missed req chưa tạo task bù cho sprint sau.`;
+        if (rc === 'project_stale') {
+          if (c.project_status === 'parked') return `Dự án ${proj} đã tạm dừng quá lâu, bạn muốn mở lại hay hủy luôn?`;
+          return `Dự án ${proj} đang mở nhưng 30 ngày chưa có hoạt động mới.`;
+        }
+        if (rc === 'project_ready_to_close') return `Dự án ${proj} đã hoàn tất toàn bộ task và không còn nợ, đóng dự án nhé?`;
+        return c.generated_message || `Cập nhật tiến độ cho ${title} nhé!`;
+      }
+
+      function applyCorePayload(coreData) {
+        if (!coreData || typeof coreData !== 'object') return;
+        MOCHI_CORE_STATE.existing_projects = coreData.existing_projects || [];
+        MOCHI_CORE_STATE.open_tasks = coreData.open_tasks || [];
+        MOCHI_CORE_STATE.all_tasks = coreData.all_tasks || coreData.open_tasks || [];
+        MOCHI_CORE_STATE.nudge_logs = coreData.nudge_logs || [];
+        MOCHI_CORE_STATE.pending_nudge = coreData.pending_nudge || null;
+        MOCHI_CORE_STATE.unread_count = Number(coreData.unread_count || 0);
+        MOCHI_CORE_STATE.pending_count = Number(coreData.pending_count || 0);
+        MOCHI_CORE_STATE.checkin_due = coreData.checkin_due || null;
+        MOCHI_CORE_STATE.quiet_hours = Boolean(coreData.quiet_hours);
+        lcdDirty = true;
+      }
+
+      function recomputeLocalCoreCounts() {
+        const logs = MOCHI_CORE_STATE.nudge_logs || [];
+        const pending = logs.filter(n => (n.status === 'unread' || n.status === 'read') && !n.stale);
+        const unread = pending.filter(n => n.status === 'unread');
+        MOCHI_CORE_STATE.pending_count = pending.length;
+        MOCHI_CORE_STATE.unread_count = unread.length;
+        MOCHI_CORE_STATE.pending_nudge = unread[0] || null;
+        lcdDirty = true;
+      }
+
+      const MochiCoreBridge = {
+        async getContext() {
+          if (window.ps && window.ps.core && typeof window.ps.core.getContext === 'function') {
+            const d = await window.ps.core.getContext();
+            applyCorePayload(d); return MOCHI_CORE_STATE;
+          }
+          if (window.ps && typeof window.ps.run === 'function') {
+            try {
+              const res = await window.ps.run('core_context');
+              if (res && res.json && res.json.core) applyCorePayload(res.json.core);
+            } catch (_) {}
+          }
+          return MOCHI_CORE_STATE;
+        },
+        async ingestParsedChat(parsedJson) {
+          if (window.ps && window.ps.core && typeof window.ps.core.ingestParsedChat === 'function') {
+            const res = await window.ps.core.ingestParsedChat(parsedJson);
+            if (res && res.core) applyCorePayload(res.core);
+            return res;
+          }
+          if (window.ps && typeof window.ps.run === 'function') {
+            try {
+              const res = await window.ps.run(`core_ingest ${JSON.stringify(parsedJson)}`);
+              if (res && res.json) {
+                if (res.json.core) applyCorePayload(res.json.core);
+                if (typeof res.json.coins === 'number') { S.pet.coins = res.json.coins; updateHud(); }
+                return res.json;
+              }
+            } catch (_) {}
+          }
+          // In-memory fallback (for Canvas preview / offline)
+          const pid = parsedJson.project_match_id || parsedJson.match_id || `p_${Date.now() % 100000}`;
+          const pname = parsedJson.project_name || 'Chung';
+          if (!MOCHI_CORE_STATE.existing_projects.some(p => p.name.toLowerCase() === pname.toLowerCase())) {
+            MOCHI_CORE_STATE.existing_projects.unshift({ id: pid, name: pname, project_type: parsedJson.project_type || 'finite', status: 'active' });
+          }
+          const stage = Number(parsedJson.stage || (parsedJson.act_hours != null ? 3 : 1));
+          const task = {
+            id: parsedJson.task_id || `t_${Date.now() % 100000}`,
+            project_id: pid, project_name: pname,
+            title: parsedJson.title || 'Task mới',
+            entry_mode: parsedJson.entry_mode || (stage >= 3 ? 'retroactive' : 'live'),
+            stage, stage_label: parsedJson.stage_label || null, duration_tier: parsedJson.duration_tier || ((parsedJson.est_hours != null && parsedJson.est_hours <= 21) ? 'fast_track' : 'standard'),
+            est_hours: parsedJson.est_hours ?? null, act_hours: parsedJson.act_hours ?? null,
+            missed_req_notes: parsedJson.missed_req_notes || [],
+            release_outcome: parsedJson.release_outcome || 'clean',
+          };
+          MOCHI_CORE_STATE.all_tasks = [task, ...(MOCHI_CORE_STATE.all_tasks || []).filter(x => x.id !== task.id)];
+          MOCHI_CORE_STATE.open_tasks = MOCHI_CORE_STATE.all_tasks.filter(x => Number(x.stage || 1) < 3);
+          S.pet.coins += 12; S.pet.xp += 8; updateHud();
+          return { ok: true, task, project: { id: pid, name: pname }, ask_next_step: stage >= 3 };
+        },
+        async saveNudgeLog(entry) {
+          if (window.ps && window.ps.core && typeof window.ps.core.saveNudgeLog === 'function') {
+            const res = await window.ps.core.saveNudgeLog(entry);
+            if (res && res.core) applyCorePayload(res.core);
+            return entry;
+          }
+          if (window.ps && typeof window.ps.run === 'function') {
+            try {
+              const res = await window.ps.run(`core_save_nudge ${JSON.stringify(entry)}`);
+              if (res && res.json && res.json.core) applyCorePayload(res.json.core);
+              return entry;
+            } catch (_) {}
+          }
+          const idx = MOCHI_CORE_STATE.nudge_logs.findIndex(x => x.id === entry.id);
+          if (idx >= 0) MOCHI_CORE_STATE.nudge_logs[idx] = { ...MOCHI_CORE_STATE.nudge_logs[idx], ...entry };
+          else MOCHI_CORE_STATE.nudge_logs.unshift(entry);
+          recomputeLocalCoreCounts();
+          return entry;
+        },
+        async executeNudgeAction(nudgeId, actionObj) {
+          const aid = actionObj.id || actionObj;
+          const alabel = actionObj.label || aid;
+          if (window.ps && window.ps.core && typeof window.ps.core.executeNudgeAction === 'function') {
+            const res = await window.ps.core.executeNudgeAction(nudgeId, aid);
+            if (res && res.core) applyCorePayload(res.core);
+            return res;
+          }
+          if (window.ps && typeof window.ps.run === 'function') {
+            try {
+              const res = await window.ps.run(`core_exec_action ${JSON.stringify({ nudge_id: nudgeId, action_id: aid, action_label: alabel })}`);
+              if (res && res.json) {
+                if (res.json.core) applyCorePayload(res.json.core);
+                if (typeof res.json.coins === 'number') { S.pet.coins = res.json.coins; updateHud(); }
+                return res.json;
+              }
+            } catch (_) {}
+          }
+          const nowHM = new Date().toTimeString().slice(0, 5);
+          const item = MOCHI_CORE_STATE.nudge_logs.find(x => x.id === nudgeId);
+          if (item) {
+            item.status = 'resolved';
+            item.resolved_at = new Date().toISOString();
+            item.resolved_label = `${alabel} · ${nowHM}`;
+          }
+          S.pet.coins += 8; updateHud();
+          recomputeLocalCoreCounts();
+          return { ok: true };
+        },
+        async markNudgeRead(nudgeId) {
+          if (window.ps && window.ps.core && typeof window.ps.core.markNudgeRead === 'function') {
+            await window.ps.core.markNudgeRead(nudgeId);
+          } else if (window.ps && typeof window.ps.run === 'function') {
+            window.ps.run(`core_mark_read ${nudgeId || ''}`).catch(() => {});
+          }
+          MOCHI_CORE_STATE.nudge_logs.forEach(x => {
+            if ((!nudgeId || x.id === nudgeId) && x.status === 'unread') x.status = 'read';
+          });
+          recomputeLocalCoreCounts();
+        },
+        async updateTaskStage(taskId, actionId = 'next_stage') {
+          if (window.ps && window.ps.core && typeof window.ps.core.updateTaskStage === 'function') {
+            const res = await window.ps.core.updateTaskStage(taskId, actionId);
+            if (res && res.core) applyCorePayload(res.core);
+            return res;
+          }
+          if (window.ps && typeof window.ps.run === 'function') {
+            try {
+              const res = await window.ps.run(`core_task_action ${JSON.stringify({ task_id: taskId, action_id: actionId })}`);
+              if (res && res.json) {
+                if (res.json.core) applyCorePayload(res.json.core);
+                if (typeof res.json.coins === 'number') { S.pet.coins = res.json.coins; updateHud(); }
+                return res.json;
+              }
+            } catch (_) {}
+          }
+          const list = MOCHI_CORE_STATE.all_tasks || [];
+          const t = list.find(x => x.id === taskId) || (MOCHI_CORE_STATE.open_tasks || []).find(x => x.id === taskId);
+          if (t) {
+            const cur = Number(t.stage || 1);
+            if (actionId === 'next_stage') t.stage = Math.min(3, cur + 1);
+            else if (actionId === 'prev_stage') t.stage = Math.max(1, cur - 1);
+            else if (actionId === 'release' || actionId === 'release_clean') t.stage = 3;
+            else if (actionId === 'clear_missed') { t.missed_req_notes = []; t.release_outcome = 'clean'; }
+            t.updated_at = new Date().toISOString();
+            if (t.stage >= 3) {
+              (MOCHI_CORE_STATE.nudge_logs || []).forEach(n => {
+                if (n.task_id === t.id && n.status !== 'resolved' && (n.rule_code === 'fast_track_cap' || n.rule_code === 'task_stuck')) {
+                  n.stale = true;
+                }
+              });
+            }
+          }
+          MOCHI_CORE_STATE.open_tasks = list.filter(x => Number(x.stage || 1) < 3);
+          S.pet.coins += 6; S.pet.xp += 4; updateHud();
+          recomputeLocalCoreCounts();
+          return { ok: true };
+        },
+      };
+
+      async function generatePersonaNudgeMessage(candidate) {
+        const actions = (candidate.available_actions && candidate.available_actions.length)
+          ? candidate.available_actions.slice(0, 3)
+          : defaultActionsForRule(candidate.rule_code, candidate.project_status);
+        const fallback = buildOfflineNudgeText(candidate);
+        let msg = fallback;
+        if (window.ps && typeof window.ps.askAi === 'function') {
+          const labels = actions.map(a => `[${a.label}]`).join(', ');
+          const sysPrompt = [
+            'Bạn là Mochi — trợ lý ảo đồng hành quản lý công việc trên desktop.',
+            'Tính cách: Thân thiện, lanh lợi, cà khịa nhẹ nhàng như đồng nghiệp thân thiết ở Việt Nam.',
+            'Nhiệm vụ: Viết 1 câu nhắc nhở ngắn gọn (tối đa 25 từ) dựa trên dữ liệu cảnh báo từ hệ thống.',
+            `Dữ liệu cảnh báo: ${JSON.stringify(candidate)}`,
+            'Quy tắc bắt buộc:',
+            '- Phải nhắc chính xác tên task hoặc project và con số thời gian (số giờ hoặc số ngày) có trong dữ liệu.',
+            '- Không thêm lời chào mở đầu ("Chào bạn", "Xin chào") và không giải thích dài dòng.',
+            `- Phù hợp với ngữ cảnh nút bấm hành động đi kèm: ${labels}.`,
+          ].join('\n');
+          try {
+            const raceRes = await Promise.race([
+              window.ps.askAi(sysPrompt, 'Trả về đúng 1 câu thoại <= 25 từ'),
+              new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2000)),
+            ]);
+            const txt = (raceRes && raceRes.text ? raceRes.text : '').trim().replace(/^["']|["']$/g, '');
+            if (txt && txt.length >= 8 && txt.length <= 180) msg = txt;
+          } catch (_) {
+            msg = fallback;
+          }
+        }
+        return { msg, actions };
+      }
+
+      async function handleCoreNudgeTriggered(candidate) {
+        if (!candidate || typeof candidate !== 'object') return;
+        const { msg, actions } = await generatePersonaNudgeMessage(candidate);
+        const entry = {
+          id: candidate.id || `n_${Date.now() % 1000000}`,
+          rule_code: candidate.rule_code || 'task_stuck',
+          task_id: candidate.task_id || null,
+          project_id: candidate.project_id || null,
+          title: candidate.title || candidate.project_name || 'Task',
+          project_name: candidate.project_name || candidate.title || '',
+          generated_message: msg,
+          available_actions: actions,
+          status: 'unread',
+          resolved_label: '',
+          created_at: candidate.created_at || new Date().toISOString(),
+          resolved_at: null,
+          stale: false,
+        };
+        await MochiCoreBridge.saveNudgeLog(entry);
+        // Respect Quiet Hours & never interrupt Focus / Games / Modals / Music Deck
+        const canPopup = !MOCHI_CORE_STATE.quiet_hours && screen === 'main' && !showMusicDeck() && !chatOpen;
+        if (canPopup) {
+          activeFloatingNudge = entry;
+          floatingNudgeShownAt = performance.now();
+          sfx('click');
+        }
+        lcdDirty = true;
+      }
+      window.addEventListener('core:nudge_triggered', (e) => handleCoreNudgeTriggered(e.detail));
+      window.triggerMochiNudge = handleCoreNudgeTriggered;
+
+      // Bảng từ đồng nghĩa cho stage = 2 (giữ nguyên cụm từ gốc của người dùng)
+      const STAGE2_SYNONYMS = [
+        'upd doc', 'update doc', 'viết doc', 'viết spec', 'làm spec', 'handoff',
+        'chờ review pr', 'review pr', 'chờ review design', 'chờ review',
+        'chờ merge', 'chờ qc', 'chờ test', 'chờ staging',
+        'chờ sếp duyệt', 'chờ duyệt', 'đợi duyệt', 'chờ confirm', 'chờ phản hồi', 'chờ khách hàng'
+      ];
+
+      function extractStage2Phrase(text) {
+        const low = String(text || '').toLowerCase();
+        for (const phrase of STAGE2_SYNONYMS) {
+          const idx = low.indexOf(phrase);
+          if (idx >= 0) {
+            return text.slice(idx, idx + phrase.length).trim();
+          }
+        }
+        return null;
+      }
+
+      function getVietnameseStageMeta(stage, stageLabel = '') {
+        const st = Number(stage ?? 1);
+        if (st <= 0) return { label: 'Chờ làm', bg: '#f1f5f9', fg: '#475569', bar: '#94a3b8' };
+        if (st === 1) return { label: 'Đang làm', bg: '#ccfbf1', fg: '#0f766e', bar: '#0d9488' };
+        if (st === 2) {
+          const raw = String(stageLabel || '').trim();
+          const lbl = raw ? (raw.length > 16 ? raw.slice(0, 15) + '…' : raw) : 'Chờ duyệt';
+          return { label: lbl, bg: '#fef3c7', fg: '#b45309', bar: '#d97706' };
+        }
+        return { label: 'Đã xong', bg: '#dcfce7', fg: '#15803d', bar: '#16a34a' };
+      }
+
+      function detectWorkChatHeuristic(text) {
+        const low = text.toLowerCase();
+        if (extractStage2Phrase(text)) return true;
+        return /(task|dự án|project|sprint|release|hotfix|banner|ước tính|thực tế|missed req|sót req|chuyển bước|chờ làm|backlog|làm\s+\d+\s*(h|tiếng|giờ)|mất\s+\d+\s*(h|tiếng|giờ)|xong\s+(ui|task|banner|feature))/.test(low);
+      }
+
+      function offlineParseWorkChat(text) {
+        const low = text.toLowerCase();
+        const actM = low.match(/(?:thực tế|mất|hết|làm mất)\s*(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
+        const estM = low.match(/(?:ước tính|est|nhắm|dự kiến)\s*(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
+        const anyH = low.match(/(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
+        const actH = actM ? parseFloat(actM[1].replace(',', '.')) : null;
+        const estH = estM ? parseFloat(estM[1].replace(',', '.')) : (actH == null && anyH ? parseFloat(anyH[1].replace(',', '.')) : null);
+        const isDone = /(xong rồi|đã xong|đã làm|hoàn thành|release|thực tế)/.test(low) || actH !== null;
+        const st2Phrase = extractStage2Phrase(text);
+        const isBacklog = /(chờ làm|backlog|lên kế hoạch|sắp tới|để sau)/.test(low);
+        const stage = isDone ? 3 : (st2Phrase ? 2 : (isBacklog ? 0 : 1));
+        const entryMode = isDone ? 'retroactive' : 'live';
+        const hasMissed = /(sót|thiếu|missed|chưa kịp|sprint sau|nợ req)/.test(low);
+        const projM = text.match(/(?:cho|dự án|project)\s+([A-Za-zÀ-ỹ0-9][A-Za-zÀ-ỹ0-9\s]{1,22}?)(?=\s+(?:ước|thực|mất|khoảng|nhắm|đã|xong|,|\.|$))/i);
+        const projName = projM ? projM[1].trim() : 'Chung';
+        const isOngoing = /(sme|fpt play core|vận hành|hotfix|banner)/i.test(projName + ' ' + text);
+        const durTier = ((estH !== null && estH <= 21) || /(banner|hotfix|ui nhỏ)/i.test(text)) ? 'fast_track' : 'standard';
+        const cleanTitle = text.replace(/^(nay|hôm nay|sáng nay|chiều nay|mình|tôi|em)\s+/i, '').slice(0, 44).trim();
+        return {
+          intent: 'work_log',
+          project_match_id: null,
+          project_name: projName,
+          project_type: isOngoing ? 'ongoing' : 'finite',
+          task_id: null,
+          title: cleanTitle || 'Task mới',
+          entry_mode: entryMode,
+          stage,
+          stage_label: stage === 2 ? st2Phrase : null,
+          duration_tier: durTier,
+          est_hours: estH,
+          act_hours: actH,
+          missed_req_notes: hasMissed ? [text.slice(0, 60)] : [],
+          release_outcome: hasMissed ? 'has_missed_reqs' : 'clean',
+        };
+      }
+
+      async function tryParseAndIngestWorkChat(userMsg) {
+        if (!detectWorkChatHeuristic(userMsg) && !quickReplyContextNudge) return null;
+        let parsed = null;
+        if (window.ps && typeof window.ps.askAi === 'function') {
+          const parserPrompt = [
+            'Bạn là bộ phân tích dữ liệu công việc (Task Parser) cho hệ thống quản lý dự án.',
+            'Nhiệm vụ: Chuyển đổi tin nhắn tự nhiên của người dùng thành JSON chuẩn để lưu vào Core Database.',
+            `Danh sách Project hiện có trong DB: ${JSON.stringify(MOCHI_CORE_STATE.existing_projects)}`,
+            `Danh sách Task đang mở trong DB: ${JSON.stringify(MOCHI_CORE_STATE.open_tasks)}`,
+            `Thời gian hiện tại: ${new Date().toISOString()}`,
+            `Tin nhắn người dùng: "${userMsg}"`,
+            'Quy tắc trích xuất:',
+            '0. Nếu tin nhắn chỉ là trò chuyện phiếm không liên quan công việc/task, trả về {"intent":"chitchat"}. Ngược lại đặt "intent":"work_log".',
+            '1. Khớp tên dự án với danh sách existing_projects_json (nếu gần giống, trả về project_match_id; nếu dự án hoàn toàn mới, để project_match_id = null).',
+            '2. Xác định 4 stage của task và stage_label:',
+            '   - stage = 0 (Chờ làm): việc mới lên kế hoạch/backlog chưa bắt đầu.',
+            '   - stage = 1 (Đang làm): đang thực hiện hoặc hôm nay bắt đầu làm (entry_mode = "live").',
+            `   - stage = 2 (Chờ duyệt / từ đồng nghĩa: ${STAGE2_SYNONYMS.join(', ')}): giữ task_id cũ, cập nhật stage = 2 và BẮT BUỘC lưu nguyên cụm từ gốc của người dùng vào "stage_label" (VD: "upd doc", "viết spec", "review PR", "chờ sếp duyệt").`,
+            '   - stage = 3 (Đã xong): báo đã hoàn thành hoặc có giờ thực tế act_hours (entry_mode = "retroactive").',
+            '3. Xác định duration_tier: Nếu est_hours <= 21 hoặc thuộc nhóm vận hành/hotfix/banner: "fast_track"; ngược lại "standard".',
+            '4. Phân loại project_type: vận hành liên tục (SME, FPT Play Core, Vận hành UI) -> "ongoing"; chiến dịch/tính năng có điểm kết thúc -> "finite".',
+            '5. Nếu có phần việc bị sót cho sprint sau: đưa vào missed_req_notes và release_outcome = "has_missed_reqs"; ngược lại "clean".',
+            '6. Không bịa số liệu giờ nếu user không nêu (để null).',
+            'Chỉ trả về JSON hợp lệ theo schema: {"intent","project_match_id","project_name","project_type","task_id","title","entry_mode","stage","stage_label","duration_tier","est_hours","act_hours","missed_req_notes","release_outcome"}. Không giải thích thêm.',
+          ].join('\n');
+          try {
+            const res = await window.ps.askAi(parserPrompt, 'Strict JSON output only');
+            const raw = (res && res.text ? res.text : '').trim();
+            const m = raw.match(/\{[\s\S]*\}/);
+            if (m) parsed = JSON.parse(m[0]);
+          } catch (_) {}
+        }
+        if (!parsed) parsed = offlineParseWorkChat(userMsg);
+        if (!parsed || parsed.intent === 'chitchat') return null;
+        if (parsed.stage === 2 && !parsed.stage_label) {
+          parsed.stage_label = extractStage2Phrase(userMsg);
+        }
+
+        const saved = await MochiCoreBridge.ingestParsedChat(parsed);
+        if (quickReplyContextNudge) {
+          await MochiCoreBridge.executeNudgeAction(quickReplyContextNudge.id, { id: 'quick_reply', label: 'Đã trả lời nhanh' });
+          quickReplyContextNudge = null;
+        }
+        const stMeta = getVietnameseStageMeta(parsed.stage, parsed.stage_label);
+        const hrs = [];
+        if (parsed.est_hours != null) hrs.push(`est ${parsed.est_hours}h`);
+        if (parsed.act_hours != null) hrs.push(`thực tế ${parsed.act_hours}h`);
+        const missedTxt = (parsed.missed_req_notes && parsed.missed_req_notes.length) ? ' (đã ghi nhận missed req)' : '';
+        let reply = `Đã lưu "${parsed.title}" [${parsed.project_name || 'Chung'} · ${stMeta.label}${hrs.length ? ' · ' + hrs.join(', ') : ''}]${missedTxt} (+12 Xu)!`;
+        if (saved && saved.ask_next_step) {
+          reply += ` Dự án ${parsed.project_name || 'này'} còn đầu việc tiếp theo không hay tạm dừng?`;
+        }
+        return reply;
+      }
+
+      async function onNudgeActionClick(nudge, action) {
+        sfx('win');
+        await MochiCoreBridge.executeNudgeAction(nudge.id, action);
+        if (activeFloatingNudge && activeFloatingNudge.id === nudge.id) activeFloatingNudge = null;
+        spawnParticles(petX, 240, 'spark', 8);
+        lcdDirty = true;
+      }
+
+      function openQuickReplyForNudge(nudge) {
+        sfx('click');
+        quickReplyContextNudge = nudge;
+        activeFloatingNudge = null;
+        screen = 'chat';
+        setChatOpen(true);
+        chatHistory.push({ role: 'mochi', text: `[${nudge.title || nudge.project_name}] ${nudge.generated_message}` });
+        lcdDirty = true;
+      }
+
+      function openNudgeLog(preferredTab = null) {
+        sfx('click');
+        activeFloatingNudge = null;
+        if (chatOpen) setChatOpen(false);
+        if (preferredTab) nudgeLogTab = preferredTab;
+        else nudgeLogTab = (MOCHI_CORE_STATE.unread_count > 0) ? 'pending' : 'tasks';
+        screen = 'nudge_log';
+        nudgeLogPage = 0;
+        taskBoardPage = 0;
+        MochiCoreBridge.getContext();
+        lcdDirty = true;
+      }
+
+      function formatNudgeTime(iso) {
+        if (!iso) return '';
+        try {
+          const d = new Date(iso);
+          const now = new Date();
+          const hm = d.toTimeString().slice(0, 5);
+          if (d.toDateString() === now.toDateString()) return `${hm} hôm nay`;
+          const yest = new Date(now.getTime() - 86400000);
+          if (d.toDateString() === yest.toDateString()) return `${hm} hôm qua`;
+          return `${String(d.getDate()).padStart(2,'0')}/${String(d.getMonth()+1).padStart(2,'0')} ${hm}`;
+        } catch (_) { return ''; }
+      }
+
+      function wrapPixelLines(text, maxW, maxLines = 2) {
+        const words = String(text || '').split(/\s+/);
+        const lines = [];
+        let cur = '';
+        for (const w of words) {
+          const test = cur ? `${cur} ${w}` : w;
+          if (ctx.measureText(test).width > maxW && cur) {
+            lines.push(cur);
+            cur = w;
+            if (lines.length >= maxLines - 1) break;
+          } else cur = test;
+        }
+        if (cur) lines.push(cur);
+        if (lines.length > maxLines) lines.length = maxLines;
+        return lines;
+      }
+
+      function drawFloatingNudge(now) {
+        if (!activeFloatingNudge || screen !== 'main' || showMusicDeck() || chatOpen) return;
+        // Auto-Archive after 15 seconds if untouched
+        if (now - floatingNudgeShownAt >= 15000) {
+          activeFloatingNudge = null;
+          lcdDirty = true;
+          return;
+        }
+        const n = activeFloatingNudge;
+        const meta = NUDGE_RULE_META[n.rule_code] || NUDGE_RULE_META.task_stuck;
+        const bx = 22, by = 96, bw = W - 44, bh = 136;
+        drawPixelCardBox(bx, by, bw, bh, '#fffdf7', '#2b221a', '#ffffff', 'rgba(15,23,42,0.34)', 4);
+        // Header strip
+        px(bx + 2, by + 2, bw - 4, 28, '#fef3c7');
+        px(bx + 2, by + 30, bw - 4, 2, '#e2e8f0');
+        // Rule badge
+        ctx.font = `900 11px ${SANS}`;
+        const tagW = Math.ceil(ctx.measureText(meta.tag).width) + 12;
+        px(bx + 8, by + 7, tagW, 18, meta.bg);
+        ctx.fillStyle = meta.fg; ctx.fillText(meta.tag, bx + 14, by + 20);
+        // Task/Project title
+        ctx.fillStyle = '#1e293b'; ctx.font = `900 13px ${SANS}`;
+        const headTitle = (n.title || n.project_name || 'Nhắc việc').slice(0, 34);
+        ctx.fillText(headTitle, bx + 16 + tagW, by + 21);
+        // Dismiss X (auto-archives to Nhật ký as unresolved)
+        const dBtn = { id: 'fn_dismiss', x: bx + bw - 32, y: by + 5, w: 24, h: 22, action: () => { sfx('click'); activeFloatingNudge = null; lcdDirty = true; } };
+        touchHotspots.push(dBtn);
+        px(dBtn.x, dBtn.y, dBtn.w, dBtn.h, hoveredHotspotId === dBtn.id ? '#ef4444' : '#e2e8f0');
+        ctx.fillStyle = hoveredHotspotId === dBtn.id ? '#ffffff' : '#334155';
+        ctx.font = `900 13px ${SANS}`; ctx.fillText('✕', dBtn.x + 7, dBtn.y + 15);
+
+        // Message body (2 lines max)
+        ctx.fillStyle = '#0f172a'; ctx.font = `700 14px ${SANS}`;
+        const lines = wrapPixelLines(n.generated_message, bw - 24, 2);
+        lines.forEach((ln, i) => ctx.fillText(ln, bx + 12, by + 52 + i * 20));
+
+        // Bottom 1-tap action bar (max 3 actions + Quick Reply button)
+        const acts = (n.available_actions || []).slice(0, 3);
+        const qrW = 38, gap = 6, actAreaW = bw - 24 - qrW - gap;
+        const btnW = acts.length ? Math.floor((actAreaW - gap * (acts.length - 1)) / acts.length) : 0;
+        const ay = by + bh - 40;
+        acts.forEach((a, idx) => {
+          const ax = bx + 12 + idx * (btnW + gap);
+          const hid = `fn_act_${idx}`;
+          touchHotspots.push({ id: hid, x: ax, y: ay, w: btnW, h: 30, action: () => onNudgeActionClick(n, a) });
+          const hov = hoveredHotspotId === hid;
+          const bg = idx === 0 ? (hov ? '#0f766e' : '#0d9488') : (hov ? '#334155' : '#e2e8f0');
+          drawPixelCardBox(ax, ay, btnW, 30, bg, '#2b221a', null, 'rgba(0,0,0,0.14)', 2);
+          ctx.fillStyle = (idx === 0 || hov) ? '#ffffff' : '#1e293b';
+          ctx.font = `800 12px ${SANS}`;
+          const lbl = a.label.length > 16 ? a.label.slice(0, 15) + '…' : a.label;
+          ctx.fillText(lbl, ax + Math.round((btnW - ctx.measureText(lbl).width) / 2), ay + 19);
+        });
+        const qrBtn = { id: 'fn_qr', x: bx + bw - 12 - qrW, y: ay, w: qrW, h: 30, action: () => openQuickReplyForNudge(n) };
+        touchHotspots.push(qrBtn);
+        const qh = hoveredHotspotId === qrBtn.id;
+        drawPixelCardBox(qrBtn.x, qrBtn.y, qrBtn.w, qrBtn.h, qh ? '#4f46e5' : '#e0e7ff', '#2b221a', null, 'rgba(0,0,0,0.14)', 2);
+        ctx.fillStyle = qh ? '#ffffff' : '#312e81'; ctx.font = `900 14px ${SANS}`;
+        ctx.fillText('💬', qrBtn.x + 10, qrBtn.y + 20);
+      }
+
+      function taskDaysSince(iso) {
+        if (!iso) return 0;
+        try {
+          const ms = Date.now() - new Date(iso).getTime();
+          return Math.max(0, Math.floor(ms / 86400000));
+        } catch (_) { return 0; }
+      }
+
+      function projectBadgeColor(name) {
+        const s = String(name || 'X');
+        let h = 0;
+        for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 6;
+        const pal = [
+          { bg: '#dbeafe', fg: '#1d4ed8' },
+          { bg: '#fce7f3', fg: '#be185d' },
+          { bg: '#ede9fe', fg: '#6d28d9' },
+          { bg: '#ccfbf1', fg: '#0f766e' },
+          { bg: '#ffedd5', fg: '#c2410c' },
+          { bg: '#dcfce7', fg: '#15803d' },
+        ];
+        return pal[h];
+      }
+
+      function openChatForTask(task) {
+        sfx('click');
+        quickReplyContextNudge = null;
+        screen = 'chat';
+        setChatOpen(true);
+        const st = getVietnameseStageMeta(task.stage, task.stage_label);
+        chatHistory.push({
+          role: 'mochi',
+          text: `[${task.project_name || 'Chung'} · ${st.label}] "${task.title}" — nhắn mình tiến độ mới để mình tự cập nhật nhé!`
+        });
+        lcdDirty = true;
+      }
+
+      function drawNudgeLogScreen(now) {
+        const fx = 18, fy = 52, fw = W - 36, fh = H - 64;
+        drawPixelCardBox(fx, fy, fw, fh, '#fdf8ec', '#2b221a', '#fffdf7', 'rgba(28,22,17,0.32)', 4);
+        px(fx + 2, fy + 2, fw - 4, 38, '#1e293b');
+        px(fx + 2, fy + 2, fw - 4, 4, 'rgba(255,255,255,0.16)');
+        px(fx + 2, fy + 40, fw - 4, 2, '#2b221a');
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 17px ${SANS}`;
+        ctx.fillText('📋 THEO DÕI', fx + 14, fy + 27);
+
+        const cB = { id: 'nl_close', x: fx + fw - 42, y: fy + 7, w: 32, h: 26, action: () => goHome() };
+        touchHotspots.push(cB);
+        const cH = hoveredHotspotId === cB.id;
+        drawPixelCardBox(cB.x, cB.y, cB.w, cB.h, cH ? '#ffffff' : 'rgba(255,255,255,0.16)', '#2b221a', null, 'rgba(0,0,0,0.2)', 2);
+        ctx.fillStyle = cH ? '#0f172a' : '#ffffff'; ctx.font = `900 14px ${SANS}`;
+        ctx.fillText('✕', cB.x + 9, cB.y + 18);
+
+        if (nudgeLogTab === 'pending' && MOCHI_CORE_STATE.unread_count > 0) {
+          const mrB = { id: 'nl_markall', x: fx + fw - 122, y: fy + 7, w: 72, h: 26, action: () => { sfx('click'); MochiCoreBridge.markNudgeRead(''); } };
+          touchHotspots.push(mrB);
+          const mh = hoveredHotspotId === mrB.id;
+          drawPixelCardBox(mrB.x, mrB.y, mrB.w, mrB.h, mh ? '#ffffff' : 'rgba(255,255,255,0.16)', '#0f172a', null, 'rgba(0,0,0,0.18)', 2);
+          ctx.fillStyle = mh ? '#0f172a' : '#e2e8f0'; ctx.font = `800 11px ${SANS}`;
+          ctx.fillText('✓ Đọc', mrB.x + 18, mrB.y + 17);
+        }
+
+        const allTasks = (MOCHI_CORE_STATE.all_tasks && MOCHI_CORE_STATE.all_tasks.length)
+          ? MOCHI_CORE_STATE.all_tasks
+          : (MOCHI_CORE_STATE.open_tasks || []);
+        const openTasks = allTasks.filter(t => Number(t.stage ?? 1) < 3);
+        const allLogs = MOCHI_CORE_STATE.nudge_logs || [];
+        const pendingLogs = allLogs.filter(n => (n.status === 'unread' || n.status === 'read') && !n.stale);
+        const resolvedLogs = allLogs.filter(n => n.status === 'resolved' || n.stale);
+
+        const tabs = [
+          { id: 'tasks',    lbl: `Việc (${openTasks.length})` },
+          { id: 'pending',  lbl: `Nhắc (${pendingLogs.length})`, dot: MOCHI_CORE_STATE.unread_count > 0 },
+          { id: 'resolved', lbl: `Xong (${resolvedLogs.length})` },
+        ];
+        const tabY = fy + 48, tabGap = 8, tw = Math.floor((fw - 24 - tabGap * 2) / 3);
+        tabs.forEach((t, i) => {
+          const tx = fx + 12 + i * (tw + tabGap);
+          const tid = `nl_tab_${t.id}`;
+          touchHotspots.push({ id: tid, x: tx, y: tabY, w: tw, h: 28, action: () => { sfx('click'); nudgeLogTab = t.id; nudgeLogPage = 0; taskBoardPage = 0; lcdDirty = true; } });
+          const act = (nudgeLogTab === t.id), hov = hoveredHotspotId === tid;
+          drawPixelCardBox(tx, tabY, tw, 28, act ? '#0d9488' : (hov ? '#ffffff' : '#efe6d1'), '#2b221a', null, 'rgba(0,0,0,0.14)', act ? 3 : 2);
+          ctx.fillStyle = act ? '#ffffff' : '#334155'; ctx.font = `900 13px ${SANS}`;
+          ctx.fillText(t.lbl, tx + Math.round((tw - ctx.measureText(t.lbl).width) / 2), tabY + 18);
+          if (t.dot && !act) px(tx + tw - 12, tabY + 5, 7, 7, '#ef4444');
+        });
+
+        // ================= TAB 1: CALM READ-ONLY TASK TRACKER =================
+        if (nudgeLogTab === 'tasks') {
+          if (!allTasks.length) {
+            ctx.fillStyle = '#94a3b8'; ctx.font = `800 15px ${SANS}`;
+            const em = 'Chưa có đầu việc nào';
+            ctx.fillText(em, fx + Math.round((fw - ctx.measureText(em).width) / 2), fy + 210);
+            return;
+          }
+
+          const orderWeight = (s) => (s === 1 ? 0 : (s === 2 ? 1 : (s === 0 ? 2 : 3)));
+          const sortedTasks = [...allTasks].sort((a, b) => orderWeight(Number(a.stage ?? 1)) - orderWeight(Number(b.stage ?? 1)));
+          const perPage = 4;
+          const totalPages = Math.max(1, Math.ceil(sortedTasks.length / perPage));
+          taskBoardPage = Math.max(0, Math.min(totalPages - 1, taskBoardPage));
+          const slice = sortedTasks.slice(taskBoardPage * perPage, (taskBoardPage + 1) * perPage);
+
+          slice.forEach((t, idx) => {
+            const cy = fy + 86 + idx * 62, ch = 56, cw = fw - 24, cx = fx + 12;
+            const st = Number(t.stage ?? 1);
+            const stMeta = getVietnameseStageMeta(st, t.stage_label);
+            const isFT = t.duration_tier === 'fast_track';
+            const hrs = Number(t.elapsed_working_hours ?? t.act_hours ?? 0);
+            const missedCnt = (t.missed_req_notes || []).length;
+            const isHot = st < 3 && ((isFT && hrs >= 18) || missedCnt > 0);
+            const tid = `tr_row_${idx}`;
+            touchHotspots.push({ id: tid, x: cx, y: cy, w: cw, h: ch, action: () => openChatForTask(t) });
+            const hov = hoveredHotspotId === tid;
+
+            drawPixelCardBox(cx, cy, cw, ch, hov ? '#fffbeb' : (st >= 3 ? '#f8fafc' : '#ffffff'), hov ? '#0d9488' : '#2b221a', '#ffffff', 'rgba(0,0,0,0.10)', 2);
+            px(cx + 2, cy + 2, 5, ch - 4, isHot ? '#ef4444' : stMeta.bar);
+
+            ctx.fillStyle = st >= 3 ? '#64748b' : '#0f172a'; ctx.font = `900 14px ${SANS}`;
+            const ttl = String(t.title || 'Task');
+            ctx.fillText(ttl.length > 30 ? ttl.slice(0, 29) + '…' : ttl, cx + 16, cy + 24);
+            ctx.fillStyle = '#94a3b8'; ctx.font = `700 11px ${SANS}`;
+            ctx.fillText(String(t.project_name || 'Chung'), cx + 16, cy + 43);
+
+            let rightX = cx + cw - 12;
+
+            ctx.font = `900 11px ${SANS}`;
+            const stW = Math.max(76, Math.ceil(ctx.measureText(stMeta.label).width) + 18);
+            rightX -= stW;
+            px(rightX, cy + 16, stW, 24, stMeta.bg);
+            ctx.fillStyle = stMeta.fg;
+            ctx.fillText(stMeta.label, rightX + Math.round((stW - ctx.measureText(stMeta.label).width) / 2), cy + 32);
+
+            rightX -= 10;
+            if (missedCnt > 0) {
+              const mLbl = `Nợ ${missedCnt}`;
+              ctx.font = `900 11px ${SANS}`;
+              const mw = Math.ceil(ctx.measureText(mLbl).width) + 12;
+              rightX -= mw;
+              px(rightX, cy + 18, mw, 20, '#ede9fe');
+              ctx.fillStyle = '#6d28d9';
+              ctx.fillText(mLbl, rightX + 6, cy + 32);
+              rightX -= 8;
+            }
+            if (st < 3 && isFT && (t.elapsed_working_hours != null || t.act_hours != null)) {
+              const hTxt = `${hrs}/21h`;
+              ctx.font = `900 12px monospace`;
+              const hw = Math.ceil(ctx.measureText(hTxt).width);
+              const hCol = hrs >= 18 ? '#dc2626' : (hrs >= 14 ? '#d97706' : '#0f766e');
+              rightX -= hw;
+              ctx.fillStyle = hCol; ctx.fillText(hTxt, rightX, cy + 30);
+              px(rightX, cy + 35, hw, 4, '#e2e8f0');
+              px(rightX, cy + 35, Math.round(hw * Math.min(1, hrs / 21)), 4, hCol);
+            } else if (st === 2 && t.stuck_days) {
+              const dTxt = `${t.stuck_days} ngày`;
+              ctx.font = `800 11px ${SANS}`;
+              const dw = Math.ceil(ctx.measureText(dTxt).width);
+              rightX -= dw;
+              ctx.fillStyle = '#d97706'; ctx.fillText(dTxt, rightX, cy + 32);
+            } else if (st >= 3 && t.act_hours != null) {
+              const dTxt = `${t.act_hours}h`;
+              ctx.font = `800 11px monospace`;
+              const dw = Math.ceil(ctx.measureText(dTxt).width);
+              rightX -= dw;
+              ctx.fillStyle = '#94a3b8'; ctx.fillText(dTxt, rightX, cy + 32);
+            }
+          });
+
+          if (totalPages > 1) {
+            const py = fy + fh - 34, px0 = fx + fw - 134;
+            const prevB = { id: 'tb_prev', x: px0, y: py, w: 34, h: 26, action: () => { sfx('click'); taskBoardPage = (taskBoardPage - 1 + totalPages) % totalPages; lcdDirty = true; } };
+            const nextB = { id: 'tb_next', x: px0 + 88, y: py, w: 34, h: 26, action: () => { sfx('click'); taskBoardPage = (taskBoardPage + 1) % totalPages; lcdDirty = true; } };
+            touchHotspots.push(prevB, nextB);
+            [prevB, nextB].forEach((b, i) => {
+              const hov = hoveredHotspotId === b.id;
+              drawPixelCardBox(b.x, b.y, b.w, b.h, hov ? '#ffffff' : '#efe6d1', '#2b221a', null, 'rgba(0,0,0,0.14)', 2);
+              ctx.fillStyle = '#2b221a'; ctx.font = `900 12px ${SANS}`; ctx.fillText(i === 0 ? '◀' : '▶', b.x + 11, b.y + 18);
+            });
+            ctx.fillStyle = '#475569'; ctx.font = `900 12px monospace`;
+            const pgStr = `${taskBoardPage + 1}/${totalPages}`;
+            ctx.fillText(pgStr, px0 + 44, py + 17);
+          }
+          return;
+        }
+
+        // ================= TAB 2 & 3: PENDING / RESOLVED NUDGES =================
+        const list = (nudgeLogTab === 'pending') ? pendingLogs : resolvedLogs;
+        const perPage = 2;
+        const totalPages = Math.max(1, Math.ceil(list.length / perPage));
+        nudgeLogPage = Math.max(0, Math.min(totalPages - 1, nudgeLogPage));
+        const slice = list.slice(nudgeLogPage * perPage, (nudgeLogPage + 1) * perPage);
+
+        if (!slice.length) {
+          ctx.fillStyle = '#94a3b8'; ctx.font = `800 15px ${SANS}`;
+          const emptyTxt = nudgeLogTab === 'pending' ? 'Không có lời nhắc mới' : 'Chưa có lịch sử';
+          ctx.fillText(emptyTxt, fx + Math.round((fw - ctx.measureText(emptyTxt).width) / 2), fy + 210);
+          return;
+        }
+
+        slice.forEach((n, idx) => {
+          const cy = fy + 88 + idx * 118, ch = 110, cw = fw - 24, cx = fx + 12;
+          const meta = NUDGE_RULE_META[n.rule_code] || NUDGE_RULE_META.task_stuck;
+          drawPixelCardBox(cx, cy, cw, ch, n.status === 'unread' ? '#fffbeb' : '#ffffff', n.status === 'unread' ? '#d97706' : '#2b221a', '#ffffff', 'rgba(0,0,0,0.14)', 3);
+
+          ctx.font = `900 10px ${SANS}`;
+          const twB = Math.ceil(ctx.measureText(meta.tag).width) + 10;
+          px(cx + 8, cy + 8, twB, 17, meta.bg);
+          ctx.fillStyle = meta.fg; ctx.fillText(meta.tag, cx + 13, cy + 20);
+          ctx.fillStyle = '#0f172a'; ctx.font = `900 13px ${SANS}`;
+          ctx.fillText((n.title || n.project_name || '').slice(0, 32), cx + 16 + twB, cy + 21);
+
+          const tm = formatNudgeTime(n.created_at);
+          ctx.fillStyle = '#64748b'; ctx.font = `700 11px ${SANS}`;
+          ctx.fillText(tm, cx + cw - ctx.measureText(tm).width - 10, cy + 20);
+
+          ctx.fillStyle = '#1e293b'; ctx.font = `700 13px ${SANS}`;
+          const lines = wrapPixelLines(n.generated_message, cw - 20, 2);
+          lines.forEach((ln, li) => ctx.fillText(ln, cx + 10, cy + 44 + li * 17));
+
+          const footY = cy + ch - 34;
+          if (n.status === 'resolved' || n.stale) {
+            const lbl = n.stale ? '✓ Đã được cập nhật' : `✓ ${n.resolved_label || 'Đã xử lý'}`;
+            ctx.font = `800 12px ${SANS}`;
+            const pw = Math.ceil(ctx.measureText(lbl).width) + 16;
+            px(cx + 10, footY + 2, pw, 22, n.stale ? '#e0f2fe' : '#dcfce7');
+            ctx.strokeStyle = n.stale ? '#0284c7' : '#16a34a'; ctx.lineWidth = 1.5;
+            ctx.strokeRect(cx + 10.5, footY + 2.5, pw - 1, 21);
+            ctx.fillStyle = n.stale ? '#0369a1' : '#15803d';
+            ctx.fillText(lbl, cx + 18, footY + 17);
+          } else {
+            const acts = (n.available_actions || []).slice(0, 3);
+            const qrW = 36, dmW = 32, gap = 6;
+            const actAreaW = cw - 20 - qrW - dmW - gap * 2;
+            const bW = acts.length ? Math.floor((actAreaW - gap * (acts.length - 1)) / acts.length) : 0;
+            acts.forEach((a, ai) => {
+              const ax = cx + 10 + ai * (bW + gap);
+              const hid = `nl_act_${idx}_${ai}`;
+              touchHotspots.push({ id: hid, x: ax, y: footY, w: bW, h: 26, action: () => onNudgeActionClick(n, a) });
+              const hov = hoveredHotspotId === hid;
+              const bg = ai === 0 ? (hov ? '#0f766e' : '#0d9488') : (hov ? '#334155' : '#e2e8f0');
+              drawPixelCardBox(ax, footY, bW, 26, bg, '#2b221a', null, 'rgba(0,0,0,0.12)', 2);
+              ctx.fillStyle = (ai === 0 || hov) ? '#ffffff' : '#1e293b'; ctx.font = `800 11px ${SANS}`;
+              const lbl = a.label.length > 15 ? a.label.slice(0, 14) + '…' : a.label;
+              ctx.fillText(lbl, ax + Math.round((bW - ctx.measureText(lbl).width) / 2), footY + 17);
+            });
+            const qrB = { id: `nl_qr_${idx}`, x: cx + cw - 10 - qrW - dmW - gap, y: footY, w: qrW, h: 26, action: () => openQuickReplyForNudge(n) };
+            const dmB = { id: `nl_dm_${idx}`, x: cx + cw - 10 - dmW, y: footY, w: dmW, h: 26, action: () => { sfx('click'); MochiCoreBridge.markNudgeRead(n.id); } };
+            touchHotspots.push(qrB, dmB);
+            const qh = hoveredHotspotId === qrB.id, dh = hoveredHotspotId === dmB.id;
+            drawPixelCardBox(qrB.x, qrB.y, qrB.w, qrB.h, qh ? '#4f46e5' : '#e0e7ff', '#2b221a', null, 'rgba(0,0,0,0.12)', 2);
+            ctx.fillStyle = qh ? '#ffffff' : '#312e81'; ctx.font = `900 13px ${SANS}`; ctx.fillText('💬', qrB.x + 9, qrB.y + 18);
+            drawPixelCardBox(dmB.x, dmB.y, dmB.w, dmB.h, dh ? '#0f172a' : '#f1f5f9', '#2b221a', null, 'rgba(0,0,0,0.12)', 2);
+            ctx.fillStyle = dh ? '#ffffff' : '#475569'; ctx.font = `900 12px ${SANS}`; ctx.fillText('✓', dmB.x + 10, dmB.y + 17);
+          }
+        });
+
+        if (totalPages > 1) {
+          const py = fy + fh - 34, px0 = fx + fw - 134;
+          const prevB = { id: 'nl_prev', x: px0, y: py, w: 34, h: 26, action: () => { sfx('click'); nudgeLogPage = (nudgeLogPage - 1 + totalPages) % totalPages; lcdDirty = true; } };
+          const nextB = { id: 'nl_next', x: px0 + 88, y: py, w: 34, h: 26, action: () => { sfx('click'); nudgeLogPage = (nudgeLogPage + 1) % totalPages; lcdDirty = true; } };
+          touchHotspots.push(prevB, nextB);
+          [prevB, nextB].forEach((b, i) => {
+            const hov = hoveredHotspotId === b.id;
+            drawPixelCardBox(b.x, b.y, b.w, b.h, hov ? '#ffffff' : '#efe6d1', '#2b221a', null, 'rgba(0,0,0,0.14)', 2);
+            ctx.fillStyle = '#2b221a'; ctx.font = `900 12px ${SANS}`; ctx.fillText(i === 0 ? '◀' : '▶', b.x + 11, b.y + 18);
+          });
+          ctx.fillStyle = '#475569'; ctx.font = `900 12px monospace`;
+          const pgStr = `${nudgeLogPage + 1}/${totalPages}`;
+          ctx.fillText(pgStr, px0 + 44, py + 17);
+        }
+      }
+      // ============================================================
+      // MOCHI MINI-TV — 100% TRUE 3D IN-LCD VIDEO PLAYER (ZERO OVERLAY!)
+      // ============================================================
+      const tvVideo = document.createElement('video');
+      tvVideo.playsInline = true;
+      tvVideo.crossOrigin = 'anonymous';
+      tvVideo.preload = 'auto';
+
+      const tvAudio = document.createElement('audio');
+      tvAudio.preload = 'auto';
+
+      let clipYtPrompt = null; // { url, videoId, quip, shownAt, isSwitch }
+      let lastPromptedYtId = null;
+      const TV_SPEEDS = [1, 1.25, 1.5, 2];
+
+      // Clean, minimal single-source-of-truth Mini TV state
+      // phase: 'idle' | 'resolving' | 'ready' | 'ended' | 'error'
+      const miniTv = {
+        active: false,
+        bossHidden: false,
+        phase: 'idle',
+        error: '',
+        url: '',
+        videoId: '',
+        title: 'Mochi Mini-TV',
+        qualBadge: 'TV',
+        mode: 'muxed', // 'muxed' (preferred) | 'dual' | 'hls'
+        fitCover: true,
+        muted: false,
+        playing: false,
+        speedIdx: 0,
+        hudUntil: 0,
+        nextLoading: false,
+        playedIds: [],
+        demoMode: false,
+        demoSec: 0,
+        demoLastTick: 0,
+        _retriedFresh: false,
+        _seekGen: 0,
+        _seekingPause: false,
+        _awaitVideoStartForAudio: false,
+        _lastPlayTime: -1,
+        _prevRawTime: -1,
+        _forwardAccum: 0,
+        _lastAdvanceAt: 0,
+      };
+
+      // Derived live spinner state: NEVER stays stuck when video frames are actually advancing!
+      function isTvSpinningNow(now = performance.now()) {
+        if (miniTv.phase === 'resolving' || miniTv.nextLoading) return true;
+        if (miniTv.phase === 'ready' && !miniTv.demoMode) {
+          if (miniTv._seekingPause) return true;
+          if (!tvVideo.paused) {
+            if (miniTv._lastAdvanceAt > 0 && (now - miniTv._lastAdvanceAt) < 900) return false;
+            return Boolean(tvVideo.seeking || tvVideo.readyState < 3);
+          }
+        }
+        return false;
+      }
+
+      function getAdaptiveLcdUiScale() {
+        const vw = Math.max(220, window.innerWidth || (stageEl ? stageEl.clientWidth : 640));
+        const vh = Math.max(180, window.innerHeight || (stageEl ? stageEl.clientHeight : 432));
+        const effW = Math.min(vw, vh * 1.48);
+        return Math.max(1.0, Math.min(1.65, 620 / effW));
+      }
+
+      let lastTvWakeAt = 0;
+      function wakeTvHud(force = true) {
+        const t = performance.now();
+        miniTv.hudUntil = t + 2200;
+        if (force || t - lastTvWakeAt > 200) {
+          lastTvWakeAt = t;
+          lcdDirty = true;
+        }
+      }
+
+      window.addEventListener('pointerleave', () => {
+        lcdPointer.inside = false;
+        if (screen === 'mini_tv') {
+          miniTv.hudUntil = 0;
+          lcdDirty = true;
+        }
+      });
+
+      // Inline paste modal (reliable on Ubuntu WebKitGTK)
+      const tvPasteModalEl = document.getElementById('tvPasteModal');
+      const tvPasteInputEl = document.getElementById('tvPasteInput');
+      const tvPasteGoEl = document.getElementById('tvPasteGo');
+      const tvPasteCancelEl = document.getElementById('tvPasteCancel');
+
+      function openTvPasteModal(prefill = '') {
+        if (!tvPasteModalEl || !tvPasteInputEl) return;
+        tvPasteInputEl.value = prefill || '';
+        tvPasteModalEl.classList.add('open');
+        setTimeout(() => { tvPasteInputEl.focus(); tvPasteInputEl.select(); }, 30);
+      }
+      function closeTvPasteModal() {
+        if (tvPasteModalEl) tvPasteModalEl.classList.remove('open');
+      }
+      if (tvPasteGoEl) {
+        tvPasteGoEl.addEventListener('click', () => {
+          const val = (tvPasteInputEl?.value || '').trim();
+          closeTvPasteModal();
+          if (val) startMiniTv(val);
+        });
+      }
+      if (tvPasteCancelEl) tvPasteCancelEl.addEventListener('click', () => closeTvPasteModal());
+      if (tvPasteInputEl) {
+        tvPasteInputEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            const val = tvPasteInputEl.value.trim();
+            closeTvPasteModal();
+            if (val) startMiniTv(val);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            closeTvPasteModal();
+          }
+        });
+      }
+      if (tvPasteModalEl) {
+        tvPasteModalEl.addEventListener('click', (e) => { if (e.target === tvPasteModalEl) closeTvPasteModal(); });
+      }
+
+      // Ultra-simple media bindings: ONLY 4 core events, NEVER pause audio on video waiting!
+      tvVideo.onplay = () => {
+        miniTv._seekingPause = false;
+        miniTv.playing = true;
+        if (miniTv.mode === 'dual' && tvAudio.src) {
+          tvAudio.playbackRate = tvVideo.playbackRate;
+          tvAudio.muted = miniTv.muted;
+          tvAudio.volume = 1.0;
+          // During post-seek video-first handoff, wait for first video frame advance before unpausing audio!
+          if (!miniTv._awaitVideoStartForAudio && tvAudio.paused) {
+            tvAudio.play().catch(() => {});
+          }
+        } else {
+          tvVideo.muted = miniTv.muted;
+          tvVideo.volume = 1.0;
+        }
+        lcdDirty = true;
+      };
+      tvVideo.onpause = () => {
+        if (miniTv._seekingPause) return;
+        miniTv.playing = false;
+        if (miniTv.mode === 'dual' && !tvAudio.paused) tvAudio.pause();
+        lcdDirty = true;
+      };
+      tvVideo.onended = () => {
+        if (!miniTv.active) return;
+        miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        miniTv.playing = false;
+        miniTv.phase = 'ended';
+        try { tvVideo.pause(); } catch (_) {}
+        try { if (miniTv.mode === 'dual') tvAudio.pause(); } catch (_) {}
+        wakeTvHud();
+        lcdDirty = true;
+      };
+      tvVideo.onerror = () => {
+        if (!miniTv.active) return;
+        miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        if (!miniTv._retriedFresh && miniTv.url) {
+          miniTv._retriedFresh = true;
+          startMiniTv(miniTv.url, true);
+          return;
+        }
+        const ec = tvVideo.error ? tvVideo.error.code : 0;
+        miniTv.playing = false;
+        miniTv.phase = 'error';
+        miniTv.error = `Video không giải mã được [E${ec}] (thử link khác nhé)`;
+        lcdDirty = true;
+      };
+      tvAudio.onwaiting = null;
+      tvAudio.onseeked = null;
+      tvAudio.oncanplay = null;
+
+      // Lightweight safety sync ONLY if a video falls back to dual-stream (runs every 1s)
+      // Note: intentionally does NOT bail on tvVideo.seeking (WebKitGTK can leave seeking=true while playing)
+      setInterval(() => {
+        if (!miniTv.active || miniTv.mode !== 'dual' || miniTv.phase !== 'ready' || !tvAudio.src) return;
+        if (tvVideo.paused || miniTv._seekingPause || miniTv._awaitVideoStartForAudio) return;
+        const videoIsAdvancing = (miniTv._lastAdvanceAt > 0 && (performance.now() - miniTv._lastAdvanceAt) < 750);
+        if (!videoIsAdvancing) {
+          // Video is buffering/stalled -> pause audio silently instead of looping!
+          if (!tvAudio.paused) { try { tvAudio.pause(); } catch (_) {} }
+          miniTv._awaitVideoStartForAudio = true;
+          miniTv._forwardAccum = 0;
+          return;
+        }
+        if (tvAudio.paused) {
+          try { tvAudio.currentTime = tvVideo.currentTime; } catch (_) {}
+          tvAudio.muted = miniTv.muted;
+          tvAudio.volume = 1.0;
+          tvAudio.play().catch(() => {});
+          return;
+        }
+        if (!tvAudio.seeking && tvAudio.readyState >= 2) {
+          const drift = Math.abs((tvAudio.currentTime || 0) - (tvVideo.currentTime || 0));
+          if (drift > 0.35) {
+            try { tvAudio.currentTime = tvVideo.currentTime; } catch (_) {}
+          }
+        }
+      }, 600);
+
+      // Clean PAUSED-seek: pause -> seek -> preroll -> play so WebKitGTK/GStreamer cleanly prerolls BOTH audio & video!
+      function seekMiniTv(targetSec) {
+        const dur = miniTv.demoMode ? 180 : (isFinite(tvVideo.duration) && tvVideo.duration > 0 ? tvVideo.duration : 0);
+        if (dur <= 0) return;
+        const t = Math.max(0, Math.min(dur - 0.3, targetSec));
+        wakeTvHud();
+        if (miniTv.demoMode) {
+          miniTv.phase = 'ready';
+          miniTv.demoSec = t;
+          lcdDirty = true;
+          return;
+        }
+        const wasEnded = (miniTv.phase === 'ended');
+        const shouldPlay = wasEnded || !tvVideo.paused || miniTv.playing;
+        const seekGen = ++miniTv._seekGen;
+        miniTv.phase = 'ready';
+        miniTv._lastPlayTime = t;
+        miniTv._prevRawTime = -1;
+        miniTv._forwardAccum = 0;
+        miniTv._lastAdvanceAt = 0;
+
+        const isDual = (miniTv.mode === 'dual' && Boolean(tvAudio.src));
+        miniTv._awaitVideoStartForAudio = Boolean(isDual && shouldPlay);
+
+        const resumeAfterSeek = () => {
+          if (seekGen !== miniTv._seekGen) return;
+          tvVideo.removeEventListener('seeked', resumeAfterSeek);
+          miniTv._seekingPause = false;
+          if (!miniTv.active || screen !== 'mini_tv') {
+            miniTv._awaitVideoStartForAudio = false;
+            return;
+          }
+          if (shouldPlay) {
+            const sp = TV_SPEEDS[miniTv.speedIdx];
+            tvVideo.playbackRate = sp;
+            if (!isDual) {
+              tvVideo.muted = miniTv.muted;
+              tvVideo.volume = 1.0;
+            }
+            // Start video first; for dual-stream, audio unpauses on the exact frame video advances (0ms lock!)
+            tvVideo.play().catch(() => {});
+          }
+          lcdDirty = true;
+        };
+
+        try {
+          if (shouldPlay) {
+            miniTv._seekingPause = true;
+            try { tvVideo.pause(); } catch (_) {}
+            if (isDual) {
+              try { tvAudio.pause(); } catch (_) {}
+            }
+          }
+          tvVideo.addEventListener('seeked', resumeAfterSeek, { once: true });
+          tvVideo.currentTime = t;
+          if (isDual) {
+            // Pre-seek audio silently in parallel while paused so it's 100% buffered & ready!
+            tvAudio.currentTime = t;
+          }
+          setTimeout(resumeAfterSeek, isDual ? 1500 : 700);
+        } catch (_) {
+          miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        }
+        lcdDirty = true;
+      }
+
+      // Global Boss Key Toggle ('B' or 'Escape' to hide; 'B' on Home to resume in 0ms!)
+      window.addEventListener('keydown', (e) => {
+        if (chatOpen || tvPasteModalEl?.classList.contains('open') || document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return;
+        if (screen === 'mini_tv' && (e.key === 'b' || e.key === 'B' || e.key === 'Escape')) {
+          e.preventDefault(); sfx('click'); stopMiniTv(true); return;
+        }
+        if (screen === 'main' && miniTv.bossHidden && (e.key === 'b' || e.key === 'B')) {
+          e.preventDefault(); sfx('click'); resumeMiniTvFromBoss(); return;
+        }
+        if (screen === 'mini_tv' && e.key === ' ') {
+          e.preventDefault(); toggleMiniTvPlay(); return;
+        }
+      });
+
+      const SNEAK_YT_QUIPS = [
+        'Ơ kìa, vừa copy link YouTube hả? Muốn xem lén trong giờ làm không?',
+        'Bắt quả tang copy link YouTube nha! Mở TV mini xem lén chút không?',
+        'Thấy mùi YouTube trong clipboard rồi đó… Xem lén với Mochi không?',
+      ];
+      const SWITCH_YT_QUIPS = [
+        'Vừa copy link YouTube mới kìa! Đổi sang video này luôn không?',
+        'Phát hiện link YouTube khác trong clipboard! Chuyển kênh ngay nhé?',
+      ];
+
+      function extractYtIdClient(text) {
+        if (!text) return null;
+        const m = String(text).match(/(https?:\/\/(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?[^\s]*v=|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})[^\s]*)/i);
+        return m ? { url: m[1].trim(), videoId: m[2] } : null;
+      }
+
+      async function readClipboardYouTubeNow() {
+        if (window.ps && typeof window.ps.run === 'function') {
+          try {
+            const res = await window.ps.run('clip_yt');
+            const j = res && res.json ? res.json : null;
+            if (j && j.url && j.video_id) return { url: j.url, videoId: j.video_id };
+          } catch (_) {}
+        }
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          try {
+            const txt = await navigator.clipboard.readText();
+            const yt = extractYtIdClient(txt);
+            if (yt) return yt;
+          } catch (_) {}
+        }
+        return null;
+      }
+
+      function triggerSneakWatchPrompt(url, videoId, isSwitch = false) {
+        if (!url || !videoId) return;
+        if (!isSwitch && videoId === lastPromptedYtId) return;
+        if (isSwitch && (videoId === miniTv.videoId || videoId === lastPromptedYtId)) return;
+        lastPromptedYtId = videoId;
+        const pool = isSwitch ? SWITCH_YT_QUIPS : SNEAK_YT_QUIPS;
+        clipYtPrompt = {
+          url,
+          videoId,
+          isSwitch: Boolean(isSwitch),
+          quip: pool[Math.floor(Math.random() * pool.length)],
+          shownAt: performance.now(),
+        };
+        activeFloatingNudge = null;
+        if (screen === 'mini_tv') wakeTvHud();
+        sfx('click');
+        lcdDirty = true;
+      }
+
+      async function pollClipboardForYouTube() {
+        const allowScreen = (screen === 'main' || screen === 'mini_tv' || screen === 'menu_hub');
+        if (!allowScreen || showMusicDeck() || chatOpen || clipYtPrompt || tvPasteModalEl?.classList.contains('open')) return;
+        const yt = await readClipboardYouTubeNow();
+        if (!yt) return;
+        if (screen === 'mini_tv' && miniTv.phase !== 'idle') {
+          if (yt.videoId !== miniTv.videoId && yt.videoId !== lastPromptedYtId) {
+            triggerSneakWatchPrompt(yt.url, yt.videoId, true);
+          }
+        } else if (yt.videoId !== lastPromptedYtId) {
+          triggerSneakWatchPrompt(yt.url, yt.videoId, false);
+        }
+      }
+      setInterval(pollClipboardForYouTube, 4500);
+      window.addEventListener('focus', () => pollClipboardForYouTube());
+
+      window.addEventListener('paste', (ev) => {
+        if (chatOpen || tvPasteModalEl?.classList.contains('open')) return;
+        const txt = (ev.clipboardData && ev.clipboardData.getData('text')) || '';
+        const yt = extractYtIdClient(txt);
+        if (yt) {
+          const isSw = (screen === 'mini_tv' && miniTv.phase !== 'idle' && yt.videoId !== miniTv.videoId);
+          triggerSneakWatchPrompt(yt.url, yt.videoId, isSw);
+        }
+      });
+
+      function replayMiniTv() {
+        sfx('click');
+        miniTv.phase = 'ready';
+        miniTv.nextLoading = false;
+        wakeTvHud();
+        if (miniTv.demoMode) {
+          miniTv.demoSec = 0;
+          miniTv.demoLastTick = performance.now();
+          miniTv.playing = true;
+          lcdDirty = true;
+          return;
+        }
+        try {
+          const isDual = (miniTv.mode === 'dual' && Boolean(tvAudio.src));
+          miniTv._prevRawTime = -1;
+          miniTv._forwardAccum = 0;
+          miniTv._lastAdvanceAt = 0;
+          miniTv._awaitVideoStartForAudio = isDual;
+          if (isDual) { tvAudio.pause(); tvAudio.currentTime = 0; }
+          tvVideo.currentTime = 0;
+          tvVideo.play().catch(() => {});
+          miniTv.playing = true;
+        } catch (_) {}
+        lcdDirty = true;
+      }
+
+      async function playNextMiniTv() {
+        if (miniTv.nextLoading) return;
+        sfx('click');
+        wakeTvHud();
+        if (miniTv.demoMode || !window.ps || typeof window.ps.run !== 'function') {
+          miniTv.phase = 'ready';
+          miniTv.demoSec = 0;
+          miniTv.demoLastTick = performance.now();
+          miniTv.playing = true;
+          miniTv.title = 'Lofi Beats · Bài tiếp theo (Demo)';
+          lcdDirty = true;
+          return;
+        }
+        if (!miniTv.videoId) { smartPasteOrCheckMiniTv(); return; }
+        miniTv.nextLoading = true;
+        lcdDirty = true;
+        try {
+          const excl = (miniTv.playedIds || []).slice(-10).join(',');
+          const res = await window.ps.run(`yt_next ${miniTv.videoId} ${excl}`);
+          const j = res && res.json ? res.json : null;
+          miniTv.nextLoading = false;
+          if (j && j.ok && j.url) { startMiniTv(j.url); return; }
+          showSpeech('Không tìm thấy bài tiếp theo — dán link mới nhé!', 2200);
+          openTvPasteModal('');
+        } catch (_) {
+          miniTv.nextLoading = false;
+          openTvPasteModal('');
+        }
+        lcdDirty = true;
+      }
+
+      function toggleMiniTvPlay() {
+        sfx('click');
+        wakeTvHud();
+        if (miniTv.phase === 'idle' || miniTv.phase === 'resolving') return;
+        if (miniTv.phase === 'ended') { replayMiniTv(); return; }
+        if (miniTv.demoMode) {
+          miniTv.playing = !miniTv.playing;
+          miniTv.demoLastTick = performance.now();
+        } else if (tvVideo.paused) {
+          const isDual = (miniTv.mode === 'dual' && Boolean(tvAudio.src));
+          miniTv._prevRawTime = -1;
+          miniTv._forwardAccum = 0;
+          miniTv._awaitVideoStartForAudio = isDual;
+          if (isDual) {
+            try { tvAudio.pause(); tvAudio.currentTime = tvVideo.currentTime; } catch (_) {}
+          }
+          tvVideo.play().catch(() => {});
+          miniTv.playing = true;
+        } else {
+          tvVideo.pause();
+          if (miniTv.mode === 'dual') tvAudio.pause();
+          miniTv.playing = false;
+        }
+        lcdDirty = true;
+      }
+
+      function suspendMiniTvState() {
+        miniTv._seekGen++;
+        miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        if (miniTv.phase === 'idle') {
+          miniTv.active = false;
+          return;
+        }
+        try { tvVideo.pause(); } catch (_) {}
+        try { tvAudio.pause(); } catch (_) {}
+        miniTv.active = false;
+        miniTv.playing = false;
+        miniTv.bossHidden = Boolean(tvVideo.currentSrc || tvVideo.src || miniTv.demoMode);
+      }
+
+      function stopMiniTv(bossKey = false, quiet = false) {
+        clipYtPrompt = null;
+        if (bossKey && miniTv.phase !== 'idle') {
+          suspendMiniTvState();
+          screen = 'main';
+          if (!quiet) {
+            showSpeech('Suỵt! Đã giấu TV rồi — bấm B hoặc mở Mini TV là xem tiếp đúng giây đó!', 2400);
+          }
+          lcdDirty = true;
+          return;
+        }
+        miniTv._seekGen++;
+        miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        miniTv._lastPlayTime = -1; miniTv._prevRawTime = -1; miniTv._forwardAccum = 0;
+        miniTv._lastAdvanceAt = 0;
+        try { tvVideo.pause(); tvVideo.removeAttribute('src'); tvVideo.load(); } catch (_) {}
+        try { tvAudio.pause(); tvAudio.removeAttribute('src'); tvAudio.load(); } catch (_) {}
+        miniTv.active = false;
+        miniTv.bossHidden = false;
+        miniTv.phase = 'idle';
+        miniTv.playing = false;
+        miniTv.nextLoading = false;
+        miniTv.demoMode = false;
+        miniTv.error = '';
+        screen = 'main';
+        lcdDirty = true;
+      }
+
+      function resumeMiniTvFromBoss() {
+        if (!miniTv.bossHidden) return false;
+        miniTv.bossHidden = false;
+        miniTv.active = true;
+        screen = 'mini_tv';
+        wakeTvHud();
+        if (miniTv.demoMode) {
+          miniTv.playing = true;
+          miniTv.demoLastTick = performance.now();
+          lcdDirty = true;
+          return true;
+        }
+        const isDual = (miniTv.mode === 'dual' && Boolean(tvAudio.src));
+        miniTv._prevRawTime = -1;
+        miniTv._forwardAccum = 0;
+        miniTv._lastAdvanceAt = 0;
+        miniTv._awaitVideoStartForAudio = isDual;
+        if (isDual) {
+          try { tvAudio.pause(); tvAudio.currentTime = tvVideo.currentTime; } catch (_) {}
+        }
+        tvVideo.play().catch(() => {});
+        miniTv.playing = true;
+        lcdDirty = true;
+        return true;
+      }
+
+      async function openMiniTvFromHub() {
+        sfx('click');
+        const clipYt = await readClipboardYouTubeNow();
+        if (miniTv.bossHidden) {
+          resumeMiniTvFromBoss();
+          if (clipYt && clipYt.videoId && clipYt.videoId !== miniTv.videoId) {
+            lastPromptedYtId = null;
+            triggerSneakWatchPrompt(clipYt.url, clipYt.videoId, true);
+          }
+          return;
+        }
+        if (clipYt && clipYt.url) {
+          lastPromptedYtId = clipYt.videoId;
+          startMiniTv(clipYt.url);
+          return;
+        }
+        screen = 'mini_tv';
+        miniTv.active = true;
+        miniTv.phase = 'idle';
+        miniTv.error = '';
+        miniTv.playing = false;
+        wakeTvHud();
+        lcdDirty = true;
+      }
+
+      async function smartPasteOrCheckMiniTv() {
+        sfx('click');
+        const clipYt = await readClipboardYouTubeNow();
+        if (clipYt && clipYt.url && clipYt.videoId !== miniTv.videoId) {
+          lastPromptedYtId = clipYt.videoId;
+          startMiniTv(clipYt.url);
+          return;
+        }
+        openTvPasteModal(clipYt ? clipYt.url : (miniTv.url || ''));
+      }
+
+      async function startMiniTv(urlInput, forceFresh = false) {
+        const rawUrl = String(urlInput || '').trim();
+        clipYtPrompt = null;
+        closeTvPasteModal();
+        if (chatOpen) setChatOpen(false);
+        try { tvVideo.pause(); tvAudio.pause(); } catch (_) {}
+
+        screen = 'mini_tv';
+        miniTv.active = true;
+        miniTv.bossHidden = false;
+        miniTv.phase = 'resolving';
+        miniTv._retriedFresh = Boolean(forceFresh);
+        miniTv.error = '';
+        miniTv.demoMode = false;
+        miniTv.nextLoading = false;
+        miniTv.playing = false;
+        miniTv._seekGen++;
+        miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        miniTv._lastPlayTime = -1; miniTv._prevRawTime = -1; miniTv._forwardAccum = 0;
+        miniTv._lastAdvanceAt = 0;
+        miniTv.url = rawUrl;
+        const yt = extractYtIdClient(rawUrl);
+        miniTv.videoId = yt ? yt.videoId : '';
+        if (yt) {
+          lastPromptedYtId = yt.videoId;
+          if (!miniTv.playedIds.includes(yt.videoId)) {
+            miniTv.playedIds.push(yt.videoId);
+            if (miniTv.playedIds.length > 16) miniTv.playedIds.shift();
+          }
+        }
+        miniTv.title = yt ? 'YouTube Mini-TV' : (rawUrl ? rawUrl.split('/').pop().slice(0, 36) : 'Mochi Mini-TV');
+        wakeTvHud();
+
+        if (/\.(mp4|webm|ogg)(\?|$)/i.test(rawUrl)) {
+          miniTv.mode = 'muxed';
+          miniTv.qualBadge = 'MP4';
+          miniTv.phase = 'ready';
+          tvAudio.removeAttribute('src');
+          tvVideo.src = rawUrl;
+          tvVideo.muted = miniTv.muted;
+          tvVideo.playbackRate = TV_SPEEDS[miniTv.speedIdx];
+          try { await tvVideo.play(); miniTv.playing = true; } catch (_) {}
+          lcdDirty = true;
+          return;
+        }
+
+        if (window.ps && typeof window.ps.run === 'function' && rawUrl) {
+          try {
+            const res = await window.ps.run(`yt_stream ${forceFresh ? '--fresh ' : ''}${rawUrl}`);
+            const j = res && res.json ? res.json : null;
+            if (j && j.ok && j.stream_url) {
+              miniTv.title = j.title || 'YouTube Mini-TV';
+              miniTv.mode = j.mode || 'muxed';
+              miniTv.qualBadge = j.height ? `${j.height}p` : 'HD';
+              miniTv.phase = 'ready';
+
+              if (miniTv.mode === 'dual' && j.audio_url) {
+                miniTv._awaitVideoStartForAudio = true;
+                tvVideo.src = j.stream_url;
+                tvAudio.src = j.audio_url;
+                tvAudio.load();
+                tvVideo.muted = true;
+                tvAudio.muted = miniTv.muted;
+                tvAudio.volume = 1.0;
+                tvVideo.playbackRate = TV_SPEEDS[miniTv.speedIdx];
+                tvAudio.playbackRate = TV_SPEEDS[miniTv.speedIdx];
+              } else {
+                miniTv._awaitVideoStartForAudio = false;
+                tvAudio.removeAttribute('src');
+                tvVideo.src = j.stream_url;
+                tvVideo.muted = miniTv.muted;
+                tvVideo.volume = 1.0;
+                tvVideo.playbackRate = TV_SPEEDS[miniTv.speedIdx];
+              }
+              try {
+                await tvVideo.play();
+                miniTv.playing = true;
+              } catch (_) {}
+              wakeTvHud();
+              return;
+            }
+            miniTv.phase = 'error';
+            miniTv.error = (j && j.error === 'missing_ytdlp')
+              ? 'Chưa có yt-dlp trên máy'
+              : (`Không lấy được luồng: ${(j && j.error) ? j.error : 'thử link khác nhé'}`);
+            lcdDirty = true;
+            return;
+          } catch (_) {
+            miniTv.phase = 'error';
+            miniTv.error = 'Lỗi kết nối yt-dlp';
+            lcdDirty = true;
+            return;
+          }
+        }
+
+        // Offline Canvas Preview fallback
+        miniTv.phase = 'ready';
+        miniTv.demoMode = true;
+        miniTv.playing = true;
+        miniTv.demoSec = 0;
+        miniTv.demoLastTick = performance.now();
+        miniTv.title = yt ? `Lofi Chill · Xem lén (${yt.videoId})` : 'Lofi Beats · Xem lén Demo';
+        wakeTvHud();
+      }
+
+      function drawClipboardYtPrompt(now) {
+        if (!clipYtPrompt || showMusicDeck() || chatOpen) return;
+        const okScreen = (screen === 'main' || screen === 'mini_tv' || screen === 'menu_hub');
+        if (!okScreen) return;
+        if (now - clipYtPrompt.shownAt >= 16000) {
+          clipYtPrompt = null;
+          lcdDirty = true;
+          return;
+        }
+        const sc = getAdaptiveLcdUiScale();
+        const isSw = Boolean(clipYtPrompt.isSwitch);
+
+        const pad = Math.round(12 * sc);
+        const hdrH = Math.round(32 * sc);
+        const btnH = Math.round(36 * sc);
+        const fTag = Math.round(12 * sc);
+        const fHdr = Math.round(13 * sc);
+        const fBody = Math.round(15 * sc);
+        const fBtn = Math.round(14 * sc);
+        const lineH = Math.round(21 * sc);
+
+        const bw = Math.min(W - 20, Math.round(560 + (sc - 1) * 90));
+        ctx.font = `700 ${fBody}px ${SANS}`;
+        const lines = wrapPixelLines(clipYtPrompt.quip, bw - pad * 2, 3);
+        const bh = Math.min(H - 28, hdrH + pad + lines.length * lineH + pad + btnH + pad);
+        const bx = Math.round((W - bw) / 2);
+        const by = Math.round((H - bh) / 2);
+
+        if (screen === 'mini_tv') {
+          ctx.fillStyle = 'rgba(2, 6, 23, 0.56)';
+          ctx.fillRect(0, 0, W, H);
+        }
+
+        drawPixelCardBox(bx, by, bw, bh, '#fffdf7', '#2b221a', '#ffffff', 'rgba(15,23,42,0.42)', 4);
+        px(bx + 2, by + 2, bw - 4, hdrH, isSw ? '#dbeafe' : '#fee2e2');
+        px(bx + 2, by + hdrH + 2, bw - 4, 2, '#e2e8f0');
+
+        ctx.font = `900 ${fTag}px ${SANS}`;
+        const tag = isSw ? '📺 ĐỔI VIDEO?' : '📺 XEM LÉN?';
+        const tagW = Math.ceil(ctx.measureText(tag).width) + Math.round(14 * sc);
+        const tagH = Math.round(hdrH * 0.68);
+        const tagY = by + Math.round((hdrH - tagH) / 2) + 2;
+        px(bx + pad, tagY, tagW, tagH, isSw ? '#2563eb' : '#dc2626');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(tag, bx + pad + Math.round(7 * sc), tagY + Math.round(tagH * 0.72));
+
+        ctx.fillStyle = isSw ? '#1e3a8a' : '#7f1d1d';
+        ctx.font = `800 ${fHdr}px ${SANS}`;
+        ctx.fillText(isSw ? 'Link YouTube mới' : 'Phát hiện link YouTube', bx + pad + tagW + Math.round(8 * sc), tagY + Math.round(tagH * 0.72));
+
+        const clsSz = Math.round(hdrH * 0.76);
+        const dBtn = {
+          id: 'yt_p_x',
+          x: bx + bw - clsSz - Math.round(6 * sc),
+          y: by + Math.round((hdrH - clsSz) / 2) + 2,
+          w: clsSz,
+          h: clsSz,
+          action: () => { sfx('click'); clipYtPrompt = null; lcdDirty = true; }
+        };
+        touchHotspots.push(dBtn);
+        px(dBtn.x, dBtn.y, dBtn.w, dBtn.h, hoveredHotspotId === dBtn.id ? '#ef4444' : (isSw ? '#bfdbfe' : '#fecaca'));
+        ctx.fillStyle = hoveredHotspotId === dBtn.id ? '#ffffff' : (isSw ? '#1e3a8a' : '#7f1d1d');
+        ctx.font = `900 ${Math.round(14 * sc)}px ${SANS}`;
+        ctx.fillText('✕', dBtn.x + Math.round((dBtn.w - ctx.measureText('✕').width) / 2), dBtn.y + Math.round(dBtn.h * 0.72));
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = `700 ${fBody}px ${SANS}`;
+        const bodyY = by + hdrH + pad + Math.round(fBody * 0.9);
+        lines.forEach((ln, i) => ctx.fillText(ln, bx + pad, bodyY + i * lineH));
+
+        const ay = by + bh - btnH - pad;
+        const gap = Math.round(10 * sc);
+        const b1W = Math.round((bw - pad * 2 - gap) * 0.54);
+        const b2W = bw - pad * 2 - gap - b1W;
+        const b1 = { id: 'yt_p_yes', x: bx + pad, y: ay, w: b1W, h: btnH, action: () => { sfx('win'); startMiniTv(clipYtPrompt.url); } };
+        const b2 = {
+          id: 'yt_p_no', x: bx + pad + b1W + gap, y: ay, w: b2W, h: btnH,
+          action: () => {
+            sfx('click');
+            const wasSw = Boolean(clipYtPrompt && clipYtPrompt.isSwitch);
+            clipYtPrompt = null;
+            if (!wasSw) showSpeech('Giỏi lắm, làm tiếp đi!', 2000);
+            lcdDirty = true;
+          }
+        };
+        touchHotspots.push(b1, b2);
+        const h1 = hoveredHotspotId === b1.id, h2 = hoveredHotspotId === b2.id;
+        drawPixelCardBox(b1.x, b1.y, b1.w, b1.h, h1 ? '#0f766e' : '#0d9488', '#2b221a', null, 'rgba(0,0,0,0.16)', 2);
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 ${fBtn}px ${SANS}`;
+        const t1 = isSw ? '📺 Đổi video ngay' : '📺 Xem lén ngay';
+        ctx.fillText(t1, b1.x + Math.round((b1.w - ctx.measureText(t1).width) / 2), b1.y + Math.round(btnH * 0.66));
+
+        drawPixelCardBox(b2.x, b2.y, b2.w, b2.h, h2 ? '#334155' : '#e2e8f0', '#2b221a', null, 'rgba(0,0,0,0.14)', 2);
+        ctx.fillStyle = h2 ? '#ffffff' : '#1e293b'; ctx.font = `800 ${fBtn}px ${SANS}`;
+        const t2 = isSw ? 'Giữ video cũ' : 'Thôi làm việc';
+        ctx.fillText(t2, b2.x + Math.round((b2.w - ctx.measureText(t2).width) / 2), b2.y + Math.round(btnH * 0.66));
+      }
+
+      function formatTvTime(sec) {
+        const s = Math.max(0, Math.floor(sec || 0));
+        return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+      }
+
+      function drawMiniTvScreen(now) {
+        const sc = getAdaptiveLcdUiScale();
+        px(0, 0, W, H, '#020617');
+
+        const drawTvSpinner = (cxS, cyS, rad) => {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(cxS, cyS, rad + Math.round(12 * sc), 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(9, 14, 26, 0.72)';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.arc(cxS, cyS, rad, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+          ctx.lineWidth = Math.max(3, Math.round(4 * sc));
+          ctx.stroke();
+          const a0 = (now * 0.0055) % (Math.PI * 2);
+          ctx.beginPath();
+          ctx.arc(cxS, cyS, rad, a0, a0 + Math.PI * 1.15);
+          ctx.strokeStyle = '#2dd4bf';
+          ctx.lineWidth = Math.max(3, Math.round(4 * sc));
+          ctx.lineCap = 'round';
+          ctx.stroke();
+          ctx.restore();
+        };
+
+        // 1. Launcher state (opened from Tiện ích with empty clipboard)
+        if (miniTv.phase === 'idle') {
+          const fTitle = Math.round(20 * sc), fSub = Math.round(13 * sc), fBtn = Math.round(14 * sc);
+          const btnH = Math.round(44 * sc);
+          const btnW = Math.min(W - 44, Math.round(330 * Math.min(sc, 1.35)));
+          const cx = Math.round(W / 2);
+
+          const clsSz = Math.round(34 * sc);
+          const clsB = { id: 'tv_l_cls', x: W - clsSz - 10, y: 10, w: clsSz, h: clsSz, action: () => { sfx('click'); stopMiniTv(false); } };
+          touchHotspots.push(clsB);
+          px(clsB.x, clsB.y, clsB.w, clsB.h, hoveredHotspotId === clsB.id ? '#ef4444' : '#1e293b');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 ${Math.round(15 * sc)}px ${SANS}`;
+          ctx.fillText('✕', clsB.x + Math.round((clsB.w - ctx.measureText('✕').width) / 2), clsB.y + Math.round(clsB.h * 0.68));
+
+          ctx.fillStyle = '#2dd4bf'; ctx.font = `900 ${fTitle}px ${SANS}`;
+          const tHead = '📺 MOCHI MINI-TV';
+          ctx.fillText(tHead, cx - Math.round(ctx.measureText(tHead).width / 2), 108);
+
+          ctx.fillStyle = '#94a3b8'; ctx.font = `700 ${fSub}px ${SANS}`;
+          const tSub = 'Chưa thấy link YouTube trong clipboard';
+          ctx.fillText(tSub, cx - Math.round(ctx.measureText(tSub).width / 2), Math.round(108 + 26 * sc));
+
+          const b1Y = Math.round(H * 0.46);
+          const b1 = { id: 'tv_l_clip', x: cx - Math.round(btnW / 2), y: b1Y, w: btnW, h: btnH, action: () => smartPasteOrCheckMiniTv() };
+          const b2 = { id: 'tv_l_paste', x: cx - Math.round(btnW / 2), y: b1Y + btnH + Math.round(14 * sc), w: btnW, h: btnH, action: () => { sfx('click'); openTvPasteModal(miniTv.url || ''); } };
+          touchHotspots.push(b1, b2);
+
+          px(b1.x, b1.y, b1.w, b1.h, hoveredHotspotId === b1.id ? '#14b8a6' : '#0d9488');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 ${fBtn}px ${SANS}`;
+          const lb1 = '📋 Kiểm tra & Dán từ Clipboard';
+          ctx.fillText(lb1, b1.x + Math.round((b1.w - ctx.measureText(lb1).width) / 2), b1.y + Math.round(btnH * 0.64));
+
+          px(b2.x, b2.y, b2.w, b2.h, hoveredHotspotId === b2.id ? '#334155' : '#1e293b');
+          ctx.strokeStyle = '#475569'; ctx.lineWidth = 2; ctx.strokeRect(b2.x + 1, b2.y + 1, b2.w - 2, b2.h - 2);
+          ctx.fillStyle = '#f8fafc'; ctx.font = `800 ${fBtn}px ${SANS}`;
+          const lb2 = '🔗 Nhập / Dán link YouTube';
+          ctx.fillText(lb2, b2.x + Math.round((b2.w - ctx.measureText(lb2).width) / 2), b2.y + Math.round(btnH * 0.64));
+
+          if (clipYtPrompt) drawClipboardYtPrompt(now);
+          return;
+        }
+
+        // 2. Main content layer (video / demo / ended / error)
+        if (miniTv.phase === 'error') {
+          ctx.fillStyle = '#f87171'; ctx.font = `800 ${Math.round(15 * sc)}px ${SANS}`;
+          const lines = wrapPixelLines(miniTv.error, W - 48, 3);
+          lines.forEach((ln, i) => ctx.fillText(ln, Math.round((W - ctx.measureText(ln).width) / 2), 148 + i * Math.round(24 * sc)));
+          const rW = Math.round(144 * sc), rH = Math.round(38 * sc);
+          const rBtn = { id: 'tv_retry', x: Math.round(W / 2) - Math.round(rW / 2), y: 240, w: rW, h: rH, action: () => startMiniTv(miniTv.url, true) };
+          touchHotspots.push(rBtn);
+          px(rBtn.x, rBtn.y, rBtn.w, rBtn.h, hoveredHotspotId === rBtn.id ? '#14b8a6' : '#0d9488');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 ${Math.round(14 * sc)}px ${SANS}`;
+          const rTxt = '↻ Thử lại';
+          ctx.fillText(rTxt, rBtn.x + Math.round((rBtn.w - ctx.measureText(rTxt).width) / 2), rBtn.y + Math.round(rH * 0.65));
+        } else if (miniTv.phase === 'ended') {
+          px(0, 0, W, H, '#090e1a');
+          const cx = Math.round(W / 2);
+          const fHead = Math.round(18 * sc), fTtl = Math.round(13 * sc), fBtn = Math.round(14 * sc), bH = Math.round(42 * sc);
+
+          ctx.fillStyle = '#2dd4bf'; ctx.font = `900 ${fHead}px ${SANS}`;
+          const hTxt = miniTv.nextLoading ? '⏭ Đang tìm bài tiếp theo…' : '✓ Đã phát xong';
+          ctx.fillText(hTxt, cx - Math.round(ctx.measureText(hTxt).width / 2), Math.round(H * 0.30));
+
+          ctx.fillStyle = '#cbd5e1'; ctx.font = `700 ${fTtl}px ${SANS}`;
+          let eTtl = String(miniTv.title || 'Mochi Mini-TV');
+          while (eTtl.length > 4 && ctx.measureText(eTtl + '…').width > W - 64) eTtl = eTtl.slice(0, -1);
+          if (eTtl !== String(miniTv.title || 'Mochi Mini-TV')) eTtl += '…';
+          ctx.fillText(eTtl, cx - Math.round(ctx.measureText(eTtl).width / 2), Math.round(H * 0.30 + 24 * sc));
+
+          const gapE = Math.round(10 * sc), rowY = Math.round(H * 0.50);
+          const totalW = Math.min(W - 36, Math.round(450 * Math.min(sc, 1.32)));
+          const bW1 = Math.round((totalW - gapE) * 0.48), bW2 = totalW - gapE - bW1;
+          const startX = cx - Math.round(totalW / 2);
+
+          const repB = { id: 'tv_end_rep', x: startX, y: rowY, w: bW1, h: bH, action: () => replayMiniTv() };
+          const nxtB = { id: 'tv_end_nxt', x: startX + bW1 + gapE, y: rowY, w: bW2, h: bH, action: () => playNextMiniTv() };
+          const pstB = { id: 'tv_end_pst', x: startX, y: rowY + bH + gapE, w: totalW, h: Math.round(36 * sc), action: () => smartPasteOrCheckMiniTv() };
+          touchHotspots.push(repB, nxtB, pstB);
+
+          px(repB.x, repB.y, repB.w, repB.h, hoveredHotspotId === repB.id ? '#14b8a6' : '#0d9488');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 ${fBtn}px ${SANS}`;
+          ctx.fillText('↻ Phát lại', repB.x + Math.round((repB.w - ctx.measureText('↻ Phát lại').width) / 2), repB.y + Math.round(bH * 0.65));
+
+          px(nxtB.x, nxtB.y, nxtB.w, nxtB.h, hoveredHotspotId === nxtB.id ? '#3b82f6' : '#2563eb');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 ${fBtn}px ${SANS}`;
+          const tNxt = miniTv.nextLoading ? 'Đang tìm…' : '⏭ Bài tiếp';
+          ctx.fillText(tNxt, nxtB.x + Math.round((nxtB.w - ctx.measureText(tNxt).width) / 2), nxtB.y + Math.round(bH * 0.65));
+
+          px(pstB.x, pstB.y, pstB.w, pstB.h, hoveredHotspotId === pstB.id ? '#334155' : '#1e293b');
+          ctx.strokeStyle = '#475569'; ctx.lineWidth = 2; ctx.strokeRect(pstB.x + 1, pstB.y + 1, pstB.w - 2, pstB.h - 2);
+          ctx.fillStyle = '#e2e8f0'; ctx.font = `800 ${Math.round(13 * sc)}px ${SANS}`;
+          const tPst = '📋 Dán / Đổi link khác';
+          ctx.fillText(tPst, pstB.x + Math.round((pstB.w - ctx.measureText(tPst).width) / 2), pstB.y + Math.round(pstB.h * 0.65));
+        } else if (miniTv.demoMode) {
+          if (miniTv.playing) {
+            miniTv.demoSec += Math.min(0.2, (now - miniTv.demoLastTick) / 1000);
+            if (miniTv.demoSec >= 180) { miniTv.demoSec = 180; miniTv.playing = false; miniTv.phase = 'ended'; }
+          }
+          miniTv.demoLastTick = now;
+          px(0, 0, W, H, '#0f172a');
+          px(0, H - 90, W, 90, '#1e1b4b');
+          for (let eq = 0; eq < 18; eq++) {
+            const amp = miniTv.playing ? (8 + Math.round(Math.abs(Math.sin(now * 0.006 + eq * 0.7)) * 30)) : 6;
+            px(24 + eq * 12, H - 18 - amp, 8, amp, '#2dd4bf');
+          }
+        } else if (miniTv.phase === 'ready' && tvVideo.readyState >= 2 && tvVideo.videoWidth > 0) {
+          const ar = tvVideo.videoWidth / tvVideo.videoHeight;
+          const lcdAr = W / H;
+          let dw = W, dh = H, dx = 0, dy = 0;
+          if (miniTv.fitCover) {
+            if (ar > lcdAr) { dh = H; dw = H * ar; dx = (W - dw) / 2; }
+            else { dw = W; dh = W / ar; dy = (H - dh) / 2; }
+          } else {
+            if (ar > lcdAr) { dw = W; dh = W / ar; dy = (H - dh) / 2; }
+            else { dh = H; dw = H * ar; dx = (W - dw) / 2; }
+          }
+          try { ctx.drawImage(tvVideo, Math.round(dx), Math.round(dy), Math.round(dw), Math.round(dh)); } catch (_) {}
+        }
+
+        // Track STRICT forward frame advancement (ignores seek jumps; unlocks audio ONLY when video genuinely plays!)
+        if (miniTv.phase === 'ready' && !miniTv.demoMode && !tvVideo.paused && !miniTv._seekingPause) {
+          const curNow = Number(tvVideo.currentTime || 0);
+          if (miniTv._prevRawTime >= 0) {
+            const delta = curNow - miniTv._prevRawTime;
+            if (delta > 0.004 && delta < 0.5) {
+              miniTv._forwardAccum += delta;
+              if (miniTv._forwardAccum >= 0.05) {
+                miniTv._lastPlayTime = curNow;
+                miniTv._lastAdvanceAt = now;
+                if (miniTv._awaitVideoStartForAudio && miniTv.mode === 'dual' && tvAudio.src) {
+                  miniTv._awaitVideoStartForAudio = false;
+                  const sp = TV_SPEEDS[miniTv.speedIdx];
+                  tvAudio.playbackRate = sp;
+                  tvAudio.muted = miniTv.muted;
+                  tvAudio.volume = 1.0;
+                  if (Math.abs((tvAudio.currentTime || 0) - curNow) > 0.10) {
+                    try { tvAudio.currentTime = curNow; } catch (_) {}
+                  }
+                  if (tvAudio.paused) tvAudio.play().catch(() => {});
+                }
+              }
+            } else if (Math.abs(delta) >= 0.5) {
+              // Seek jump detected -> reset forward accumulator until real playback starts
+              miniTv._forwardAccum = 0;
+            }
+          }
+          miniTv._prevRawTime = curNow;
+        }
+
+        // 3. Derived live loading spinner (automatically vanishes the instant video advances!)
+        if (isTvSpinningNow(now) && miniTv.phase !== 'error' && miniTv.phase !== 'ended') {
+          drawTvSpinner(Math.round(W / 2), Math.round(H / 2), Math.round(19 * sc));
+        }
+
+        const topBarH = Math.round(52 * sc);
+        const botBarH = Math.round(52 * sc);
+        const btnH = Math.round(28 * sc);
+        const btnY = Math.round(10 * sc);
+        const gap = Math.round(6 * sc);
+        const fBtn = Math.round(12 * sc);
+        const clsW = Math.round(32 * sc);
+        const bossLbl = sc > 1.28 ? 'Boss' : '🕶️ Boss';
+        const bossW = Math.round((sc > 1.28 ? 52 : 74) * sc);
+
+        // Center tap for Play/Pause (strictly between topBarH & botBarH so it NEVER steals X or Seek clicks!)
+        if (!clipYtPrompt && miniTv.phase === 'ready') {
+          touchHotspots.push({ id: 'tv_center', x: 0, y: topBarH, w: W, h: H - topBarH - botBarH, action: () => toggleMiniTvPlay() });
+        }
+
+        // Show full HUD (including ✕) ONLY on hover over LCD, when paused/non-ready, or briefly after interaction
+        const showHud = (miniTv.phase !== 'ready') || !miniTv.playing || lcdPointer.inside || (now < miniTv.hudUntil);
+
+        const clsX = W - Math.round(10 * sc) - clsW;
+        const clsB = { id: 'tv_cls', x: clsX - 4, y: Math.max(0, btnY - 4), w: clsW + 8, h: btnH + 8, action: () => { sfx('click'); stopMiniTv(false); } };
+
+        if (!showHud) {
+          // Completely clean video view when not hovering (✕ also hidden until hover!)
+          if (clipYtPrompt) drawClipboardYtPrompt(now);
+          return;
+        }
+
+        // Full auto-hide top bar
+        const topGrad = ctx.createLinearGradient(0, 0, 0, topBarH + 10);
+        topGrad.addColorStop(0, 'rgba(9,14,26,0.94)');
+        topGrad.addColorStop(1, 'rgba(9,14,26,0)');
+        ctx.fillStyle = topGrad;
+        ctx.fillRect(0, 0, W, topBarH + 10);
+
+        const drawLcdBtn = (b, lbl, bg, hovBg, fg = '#ffffff') => {
+          const h = hoveredHotspotId === b.id;
+          px(b.x, b.y, b.w, b.h, h ? hovBg : bg);
+          ctx.fillStyle = fg; ctx.font = `900 ${fBtn}px ${SANS}`;
+          ctx.fillText(lbl, b.x + Math.round((b.w - ctx.measureText(lbl).width) / 2), b.y + Math.round(b.h * 0.68));
+        };
+
+        const iconW = Math.round(32 * sc), spdW = Math.round(40 * sc);
+        let rx = clsX - gap;
+        const bossB  = { id: 'tv_boss',  x: (rx -= bossW), y: btnY, w: bossW, h: btnH, action: () => { sfx('click'); stopMiniTv(true); } };
+        rx -= gap;
+        const pasteB = { id: 'tv_paste', x: (rx -= iconW), y: btnY, w: iconW, h: btnH, action: () => smartPasteOrCheckMiniTv() };
+        rx -= gap;
+        const muteB  = { id: 'tv_mute',  x: (rx -= iconW), y: btnY, w: iconW, h: btnH, action: () => { sfx('click'); miniTv.muted = !miniTv.muted; if (miniTv.mode === 'dual') tvAudio.muted = miniTv.muted; else tvVideo.muted = miniTv.muted; wakeTvHud(); } };
+        rx -= gap;
+        const spdB   = { id: 'tv_spd',   x: (rx -= spdW),  y: btnY, w: spdW,  h: btnH, action: () => { sfx('click'); miniTv.speedIdx = (miniTv.speedIdx + 1) % TV_SPEEDS.length; const sp = TV_SPEEDS[miniTv.speedIdx]; tvVideo.playbackRate = sp; tvAudio.playbackRate = sp; wakeTvHud(); } };
+        rx -= gap;
+        const fitB   = { id: 'tv_fit',   x: (rx -= iconW), y: btnY, w: iconW, h: btnH, action: () => { sfx('click'); miniTv.fitCover = !miniTv.fitCover; wakeTvHud(); } };
+        touchHotspots.push(fitB, spdB, muteB, pasteB, bossB, clsB);
+
+        drawLcdBtn(fitB,   '⤢', miniTv.fitCover ? '#0d9488' : 'rgba(30,41,59,0.88)', '#14b8a6');
+        drawLcdBtn(spdB,   `${TV_SPEEDS[miniTv.speedIdx]}x`, 'rgba(30,41,59,0.88)', '#334155');
+        drawLcdBtn(muteB,  miniTv.muted ? '🔇' : '🔊', 'rgba(30,41,59,0.88)', '#334155');
+        drawLcdBtn(pasteB, '📋', 'rgba(30,41,59,0.88)', '#334155');
+        drawLcdBtn(bossB,  bossLbl, '#dc2626', '#ef4444');
+        // Draw visual ✕ inside its padded hotspot
+        px(clsX, btnY, clsW, btnH, hoveredHotspotId === clsB.id ? '#ef4444' : 'rgba(51,65,85,0.92)');
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 ${fBtn}px ${SANS}`;
+        ctx.fillText('✕', clsX + Math.round((clsW - ctx.measureText('✕').width) / 2), btnY + Math.round(btnH * 0.68));
+
+        const leftPad = Math.round(10 * sc);
+        ctx.font = `900 ${Math.round(11 * sc)}px ${SANS}`;
+        const qTxt = miniTv.qualBadge || 'TV';
+        const qW = Math.ceil(ctx.measureText(qTxt).width) + Math.round(10 * sc);
+        const qH = Math.round(22 * sc);
+        const qY = btnY + Math.round((btnH - qH) / 2);
+        px(leftPad, qY, qW, qH, '#0d9488');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(qTxt, leftPad + Math.round(5 * sc), qY + Math.round(qH * 0.72));
+
+        const ttlX = leftPad + qW + Math.round(8 * sc);
+        const ttlMaxW = Math.max(0, rx - ttlX - Math.round(10 * sc));
+        if (ttlMaxW > 36) {
+          ctx.fillStyle = '#f8fafc'; ctx.font = `800 ${Math.round(13 * sc)}px ${SANS}`;
+          let ttl = String(miniTv.title || 'Mochi Mini-TV');
+          while (ttl.length > 3 && ctx.measureText(ttl + '…').width > ttlMaxW) ttl = ttl.slice(0, -1);
+          if (ttl !== String(miniTv.title || 'Mochi Mini-TV')) ttl += '…';
+          ctx.fillText(ttl, ttlX, btnY + Math.round(btnH * 0.68));
+        }
+
+        // Bottom transport & exact-scrub seek bar
+        const botGrad = ctx.createLinearGradient(0, H - botBarH - 10, 0, H);
+        botGrad.addColorStop(0, 'rgba(9,14,26,0)');
+        botGrad.addColorStop(1, 'rgba(9,14,26,0.94)');
+        ctx.fillStyle = botGrad;
+        ctx.fillRect(0, H - botBarH - 10, W, botBarH + 10);
+
+        const playW = Math.round(38 * sc), playH = Math.round(28 * sc), playY = H - playH - Math.round(10 * sc);
+        const playB = { id: 'tv_play', x: leftPad, y: playY, w: playW, h: playH, action: () => toggleMiniTvPlay() };
+        touchHotspots.push(playB);
+        drawLcdBtn(playB, miniTv.playing ? '⏸' : '▶', '#0d9488', '#14b8a6');
+
+        const curT = miniTv.demoMode ? miniTv.demoSec : (tvVideo.currentTime || 0);
+        const durT = miniTv.demoMode ? 180 : (isFinite(tvVideo.duration) && tvVideo.duration > 0 ? tvVideo.duration : 1);
+        const pct = Math.max(0, Math.min(1, curT / durT));
+
+        const timeFont = Math.round(12 * sc);
+        ctx.font = `800 ${timeFont}px monospace`;
+        const timeStr = `${formatTvTime(curT)}/${formatTvTime(durT)}`;
+        const timeW = Math.ceil(ctx.measureText(timeStr).width);
+        const timeX = W - leftPad - timeW;
+
+        const sx = leftPad + playW + Math.round(10 * sc);
+        const sw = Math.max(60, timeX - sx - Math.round(10 * sc));
+        const trackH = Math.round(10 * sc);
+        const sy = playY + Math.round((playH - trackH) / 2);
+
+        px(sx, sy, sw, trackH, 'rgba(255,255,255,0.24)');
+        const fillW = Math.round(sw * pct);
+        px(sx, sy, fillW, trackH, '#14b8a6');
+        const knob = Math.round(14 * sc);
+        px(sx + Math.max(0, Math.min(sw - knob, fillW - Math.round(knob / 2))), sy - Math.round((knob - trackH) / 2), knob, knob, '#f8fafc');
+
+        touchHotspots.push({
+          id: 'tv_seek',
+          x: sx - 4,
+          y: playY - 4,
+          w: sw + 8,
+          h: playH + 8,
+          action: (clickLx) => {
+            const frac = Math.max(0, Math.min(1, ((typeof clickLx === 'number' ? clickLx : sx) - sx) / sw));
+            seekMiniTv(frac * durT);
+          }
+        });
+
+        ctx.fillStyle = '#e2e8f0'; ctx.font = `800 ${timeFont}px monospace`;
+        ctx.fillText(timeStr, timeX, playY + Math.round(playH * 0.68));
+
+        if (clipYtPrompt) drawClipboardYtPrompt(now);
+      }
+
       // 2048 (ultra-lightweight turn-based)
       let g2048Grid = [], g2048Score = 0, g2048Over = false, g2048Won = false;
       // Sudoku 9x9 (ultra-lightweight turn-based, <0.1ms generator)
@@ -1767,6 +3720,9 @@
               if (S.pet && S.pet.equipped_shell && SHELL_COLORS[S.pet.equipped_shell]) {
                 applyShellColor(S.pet.equipped_shell);
               }
+              if (S.pet && Array.isArray(S.pet.charms) && typeof window._syncCharmsFromPet === 'function') {
+                window._syncCharmsFromPet(S.pet.charms);
+              }
               if (S.pet && S.pet.appearance) {
                 saveLocalApp(S.pet.appearance);
               }
@@ -1787,7 +3743,7 @@
         const fEl = document.getElementById('petFormLabel');
         const cEl = document.getElementById('petCoinLabel');
         if (nEl) nEl.textContent = S.pet.name;
-        if (fEl) fEl.textContent = `${S.pet.form_name} · LV ${S.pet.level}${S.pet.level_title ? ' (' + S.pet.level_title + ')' : ''}`;
+        if (fEl) fEl.textContent = `${S.pet.form_name} · LV ${S.pet.level}`;
         if (cEl) cEl.textContent = `${S.pet.coins} Xu`;
         if (window.ps && typeof window.ps.setMeta === 'function') {
           window.ps.setMeta(`${S.pet.name} · LV ${S.pet.level} · ${S.pet.coins} Xu`);
@@ -3407,6 +5363,8 @@
         const downB  = { id: 'chat_down',  x: rx + rw - 68,  y: ry + 8, w: 26, h: 26, action: () => { sfx('click'); chatScroll = Math.max(0, chatScroll - 80); lastLcdDraw = 0; chatInput.focus({ preventScroll: true }); } };
         const upB    = { id: 'chat_up',    x: rx + rw - 98,  y: ry + 8, w: 26, h: 26, action: () => { sfx('click'); chatScroll = Math.min(chatMaxScroll, chatScroll + 80); lastLcdDraw = 0; chatInput.focus({ preventScroll: true }); } };
         const telexB = { id: 'chat_telex', x: rx + rw - 134, y: ry + 8, w: 32, h: 26, action: () => { sfx('click'); telexEnabled = !telexEnabled; lastLcdDraw = 0; chatInput.focus({ preventScroll: true }); } };
+        const nlogB  = { id: 'chat_nlog',  x: rx + 10,       y: ry + 8, w: 86, h: 26, action: () => openNudgeLog() };
+        touchHotspots.push(nlogB);
         touchHotspots.push(telexB, closeB);
         if (chatMaxScroll > 0) touchHotspots.push(upB, downB);
 
@@ -3417,6 +5375,7 @@
           ctx.font = `800 13px ${SANS}`;
           ctx.fillText(label, b.x + Math.round((b.w - ctx.measureText(label).width) / 2), b.y + 18);
         };
+        drawHdrBtn(nlogB, MOCHI_CORE_STATE.pending_count > 0 ? `🔔 (${MOCHI_CORE_STATE.pending_count})` : '🔔 Nhật ký', true, MOCHI_CORE_STATE.unread_count > 0);
         drawHdrBtn(telexB, telexEnabled ? 'VN' : 'EN', telexEnabled, telexEnabled);
         if (chatMaxScroll > 0) {
           drawHdrBtn(upB, '▲', chatScroll < chatMaxScroll);
@@ -3758,7 +5717,23 @@
 
       function drawMusicChillBar(now, ytOverride = null) {
         // Floating Now-Playing Pixel Mini-Player Pill on Home (clear, tactile entrypoint!)
-        if (focusEndEpoch > Date.now() / 1000 || focusPausedRem > 0) {
+        // Mochi Notification Bell on Home — ONLY visible when there is an unread notification!
+        if (MOCHI_CORE_STATE.unread_count > 0) {
+          const hasFocusPill = (focusEndEpoch > Date.now() / 1000 || focusPausedRem > 0);
+          const bellX = hasFocusPill ? 148 : 14;
+          const bellBtn = { id: 'home_nudge_bell', x: bellX, y: 54, w: 42, h: 36, action: () => openNudgeLog('pending') };
+          touchHotspots.push(bellBtn);
+          const bh = hoveredHotspotId === bellBtn.id;
+          drawPixelCardBox(bellBtn.x, bellBtn.y, bellBtn.w, bellBtn.h, bh ? '#ffffff' : '#fffdf7', '#2b221a', '#ffffff', 'rgba(0,0,0,0.28)', 3);
+          ctx.fillStyle = '#1e293b'; ctx.font = `900 18px ${SANS}`;
+          ctx.fillText('🔔', bellBtn.x + 10, bellBtn.y + 24);
+          const cnt = MOCHI_CORE_STATE.unread_count;
+          px(bellBtn.x + 26, bellBtn.y - 4, 20, 18, '#2b221a');
+          px(bellBtn.x + 28, bellBtn.y - 2, 16, 14, '#ef4444');
+          ctx.fillStyle = '#ffffff'; ctx.font = `900 11px monospace`;
+          ctx.fillText(String(Math.min(9, cnt)), bellBtn.x + 33, bellBtn.y + 9);
+        }
+          if (focusEndEpoch > Date.now() / 1000 || focusPausedRem > 0) {
             const fRem = focusPausedRem > 0 ? Math.ceil(focusPausedRem) : Math.max(0, Math.ceil(focusEndEpoch - Date.now() / 1000));
             const fmm = String(Math.floor(fRem / 60)).padStart(2, '0'), fss = String(fRem % 60).padStart(2, '0');
             const fp = { id: 'home_focus_pill', x: 14, y: 54, w: 126, h: 36, action: () => { sfx('click'); screen = 'focus'; lcdDirty = true; } };
@@ -4176,6 +6151,26 @@
           p(2, -1, 2, 2, '#ef4444'); p(4, 1, 2, 2, '#fbbf24');
           // Center select dots
           p(-1, 2, 2, 1, '#94a3b8');
+        } else if (kind === 'tv') {
+          // Retro Pixel Mini-TV with antenna & play triangle
+          p(-5, -9, 2, 3, '#475569'); p(3, -9, 2, 3, '#475569');
+          p(-3, -7, 6, 1, '#64748b');
+          p(-9, -6, 18, 13, '#1e293b');
+          p(-8, -5, 16, 11, '#334155');
+          p(-7, -4, 11, 9, '#0f172a');
+          // Red play triangle inside CRT
+          p(-4, -2, 2, 5, '#ef4444'); p(-2, -1, 2, 3, '#ef4444'); p(0, 0, 1, 1, '#ef4444');
+          // Side knobs
+          p(5, -3, 2, 2, '#facc15'); p(5, 1, 2, 2, '#38bdf8');
+          p(-6, 7, 3, 2, '#1e293b'); p(3, 7, 3, 2, '#1e293b');
+        } else if (kind === 'scroll') {
+          // Clean Pixel Checklist / Tracker Board
+          p(-7, -8, 14, 16, '#2b221a');
+          p(-6, -7, 12, 14, '#fffdf7');
+          p(-3, -9, 6, 3, '#0f766e');
+          p(-4, -3, 2, 2, '#0d9488'); p(-1, -3, 5, 2, '#64748b');
+          p(-4, 1, 2, 2, '#d97706');  p(-1, 1, 5, 2, '#64748b');
+          p(-4, 5, 2, 2, '#16a34a');  p(-1, 5, 5, 2, '#94a3b8');
         } else if (kind === 'vinyl') {
           p(-5, -6, 10, 12, K); p(-6, -5, 12, 10, K);
           p(-5, -5, 10, 10, '#1e293b');
@@ -4582,9 +6577,9 @@
           drawMusicChillBar(now, activeYtTheme);
           return;
         }
-        const _opaqueScreen = (screen === 'focus' || screen === 'g2048' || screen === 'sudoku' || screen === 'tetris' || screen === 'mines' || screen === 'snake');
+        const _opaqueScreen = (screen === 'focus' || screen === 'mini_tv' || screen === 'g2048' || screen === 'sudoku' || screen === 'tetris' || screen === 'mines' || screen === 'snake');
         if (!_opaqueScreen) drawBackground(now);
-        drawTopHud();
+        if (screen !== 'mini_tv') drawTopHud();
 
         for (let i = fxParticles.length - 1; i >= 0; i--) {
           const pt = fxParticles[i];
@@ -4628,6 +6623,8 @@
             { icon: 'shop',    label: 'Cửa hàng', tint: '#f3e8ff', accent: '#7c3aed', action: () => { sfx('click'); screen = 'shop'; } },
             { icon: 'palette', label: 'Ngoại hình', tint: '#fce7f3', accent: '#db2777', action: () => { sfx('click'); S.pet.sleeping = false; screen = 'customize'; } },
             { icon: 'trophy',  label: 'Hồ sơ',    tint: '#e0f2fe', accent: '#0284c7', dot: hasUnclaimedQ ? '#f97316' : null, action: () => { sfx('click'); screen = 'hourly'; } },
+            { icon: 'scroll',  label: 'Theo dõi', tint: '#dcfce7', accent: '#0f766e', dot: MOCHI_CORE_STATE.unread_count > 0 ? '#ef4444' : null, action: () => openNudgeLog('tasks') },
+            { icon: 'tv',      label: 'Mini TV',  tint: '#fee2e2', accent: '#dc2626', dot: miniTv.bossHidden ? '#ef4444' : null, action: () => openMiniTvFromHub() },
           ];
           if (cultUnlocked) {
             hubItems.splice(2, 0, {
@@ -4638,6 +6635,7 @@
           }
           drawPixelLauncher('TIỆN ÍCH', '#6d28d9', hubItems, 3, now);
           drawInScreenSpeech(now);
+          drawClipboardYtPrompt(now);
           return;
         }
         if (screen === 'feed_menu') {
@@ -4677,6 +6675,14 @@
         if (screen === 'shells') {
           drawVipShellsScreen(now);
           drawInScreenSpeech(now);
+          return;
+        }
+        if (screen === 'nudge_log') {
+          drawNudgeLogScreen(now);
+          return;
+        }
+        if (screen === 'mini_tv') {
+          drawMiniTvScreen(now);
           return;
         }
         if (screen === 'task') {
@@ -6694,65 +8700,11 @@
           }
         }
 
-        // Compact Pixel-Art Cartridge Cultivation Dock on main screen (LV 50+ only)
-        if (screen === 'main' && S.pet.cultivation && S.pet.cultivation.unlocked && !showMusicDeck()) {
-          const mc = ensureClientCultivation(S.pet);
-          const mi = mc.info;
-          const barY = H - 42;
-          const hasBreakBtn = mc.can_break || (mc.qi >= mc.qi_max);
-          const mainW = hasBreakBtn ? (W - 188) : (W - 28);
-          const barHover = hoveredHotspotId === 'main_cult_bar';
-          drawNinBox(14, barY, mainW, 34, barHover ? '#fffdf7' : '#fdf8ec', '#2b221a', '#ffffff');
+        // Cultivation HUD hidden on Home — triggered solely via Tiện ích button at LV 50+
 
-          // Stepped Pixel Realm Tier Badge
-          px(22, barY + 6, 22, 22, '#2b221a');
-          px(24, barY + 8, 18, 18, mi.col);
-          px(24, barY + 8, 18, 4, 'rgba(255,255,255,0.35)');
-          ctx.fillStyle = '#ffffff'; ctx.font = `900 11px ${SANS}`;
-          const tNum = String(mi.sub_layer);
-          ctx.fillText(tNum, 33 - ctx.measureText(tNum).width / 2, barY + 21);
-
-          // Realm short title
-          ctx.fillStyle = '#2b221a'; ctx.font = `800 13px ${SANS}`;
-          ctx.fillText(mi.realm_name, 52, barY + 21);
-
-          // Segmented Pixel Qi Gauge
-          const qx = 166;
-          const qw = Math.max(76, mainW - 260);
-          const qPct = Math.min(1, (mc.qi || 0) / Math.max(1, mc.qi_max));
-          drawNinGauge(qx, barY + 10, qw, 14, qPct, qPct >= 1 ? '#f5b82e' : mi.col);
-          ctx.fillStyle = '#5c4b3b'; ctx.font = `800 12px ${SANS}`;
-          ctx.fillText(`${mc.qi}/${mc.qi_max}`, qx + qw + 8, barY + 21);
-
-          // Pixel Pouch icon on right edge
-          drawCultIcon('bag', 14 + mainW - 22, barY + 17, 1);
-          touchHotspots.push({
-            id: 'main_cult_bar',
-            x: 14, y: barY, w: mainW, h: 34,
-            action: () => { sfx('click'); screen = 'cult_bag'; lastLcdDraw = 0; }
-          });
-
-          if (hasBreakBtn) {
-            const bx = W - 166, bw = 152;
-            const bounce = mc.can_break ? (Math.floor(now / 320) % 2 === 0 ? -2 : 0) : 0;
-            drawNinBtn(bx, barY + bounce, bw, 34, mc.can_break ? '#f5b82e' : '#e7dcc6', '#2b221a', 'rgba(255,255,255,0.55)', 'rgba(0,0,0,0.18)', hoveredHotspotId === 'main_cult_break');
-            if (mc.can_break) drawCultIcon('bolt', bx + 18, barY + 17 + bounce, 1);
-            ctx.fillStyle = '#2b221a'; ctx.font = `900 13px ${SANS}`;
-            const bLbl = mc.can_break ? `ĐỘT PHÁ ${mc.effective_rate}%` : 'THIẾU LINH VẬT';
-            ctx.fillText(bLbl, mc.can_break ? bx + 32 : bx + (bw - ctx.measureText(bLbl).width) / 2, barY + 21 + bounce);
-            if (mc.can_break && Math.floor(now / 260) % 2 === 0) drawNinStar(bx + bw - 10, barY + 4 + bounce, 4, '#fffbeb');
-            touchHotspots.push({
-              id: 'main_cult_break',
-              x: bx, y: barY, w: bw, h: 34,
-              action: () => {
-                if (mc.can_break) { runBackend('cultivate_break'); }
-                else { sfx('click'); screen = 'cult_bag'; lastLcdDraw = 0; }
-              }
-            });
-          }
-        }
-
-        drawInScreenSpeech(now);
+        drawClipboardYtPrompt(now);
+        if (!clipYtPrompt) drawFloatingNudge(now);
+        if (!clipYtPrompt && !activeFloatingNudge) drawInScreenSpeech(now);
 
         if (now < flashUntil) {
           const a = (flashUntil - now) / 260;
@@ -6766,6 +8718,11 @@
       // ============================================================
       function goHome() {
         sfx('click');
+        if (screen === 'mini_tv') {
+          stopMiniTv(true, true);
+          updateHud();
+          return;
+        }
         dinoRun = false; catchRun = false; popRun = false;
         if (chatOpen) { chatOpen = false; if (chatInputBar) chatInputBar.classList.remove('open'); chatInput.blur(); }
         screen = 'main';
@@ -7249,20 +9206,20 @@
       const chatInput = document.getElementById('chatInput');
       const soundToggleBtn = document.getElementById('soundToggleBtn');
 
-      // Built-in Vietnamese Telex engine (works inside sandboxed WebKitGTK iframes without external IME)
+      // Built-in Vietnamese Telex 2 engine (Unikey/EVKey Telex mở rộng — works inside WebKitGTK without external IME)
       const TELEX_ROWS = [
-        ['a','á','à','ả','ã','ạ'],
-        ['ă','ắ','ằ','ẳ','ẵ','ặ'],
-        ['â','ấ','ầ','ẩ','ẫ','ậ'],
-        ['e','é','è','ẻ','ẽ','ẹ'],
-        ['ê','ế','ề','ể','ễ','ệ'],
-        ['i','í','ì','ỉ','ĩ','ị'],
-        ['o','ó','ò','ỏ','õ','ọ'],
-        ['ô','ố','ồ','ổ','ỗ','ộ'],
-        ['ơ','ớ','ờ','ở','ỡ','ợ'],
-        ['u','ú','ù','ủ','ũ','ụ'],
-        ['ư','ứ','ừ','ử','ữ','ự'],
-        ['y','ý','ỳ','ỷ','ỹ','ỵ']
+        ['a','á','à','ả','ã','ạ'], // 0
+        ['ă','ắ','ằ','ẳ','ẵ','ặ'], // 1
+        ['â','ấ','ầ','ẩ','ẫ','ậ'], // 2
+        ['e','é','è','ẻ','ẽ','ẹ'], // 3
+        ['ê','ế','ề','ể','ễ','ệ'], // 4
+        ['i','í','ì','ỉ','ĩ','ị'], // 5
+        ['o','ó','ò','ỏ','õ','ọ'], // 6
+        ['ô','ố','ồ','ổ','ỗ','ộ'], // 7
+        ['ơ','ớ','ờ','ở','ỡ','ợ'], // 8
+        ['u','ú','ù','ủ','ũ','ụ'], // 9
+        ['ư','ứ','ừ','ử','ữ','ự'], // 10
+        ['y','ý','ỳ','ỷ','ỹ','ỵ']  // 11
       ];
       const TELEX_CHAR_MAP = {};
       TELEX_ROWS.forEach((row, rIdx) => {
@@ -7280,31 +9237,125 @@
         return upper ? ch.toUpperCase() : ch;
       }
 
+      // Compute the exact target vowel index for tone placement (chuẩn chính tả kiểu mới)
+      function telexFindToneTarget(chars) {
+        const vIdx = [];
+        for (let i = 0; i < chars.length; i++) {
+          if (TELEX_CHAR_MAP[chars[i]]) vIdx.push(i);
+        }
+        if (vIdx.length === 0) return -1;
+
+        let active = vIdx.slice();
+        if (active.length >= 2) {
+          const c0 = chars[0].toLowerCase();
+          const c1 = chars[1].toLowerCase();
+          if (c0 === 'q' && c1 === 'u' && active[0] === 1) active.shift();
+          else if (c0 === 'g' && c1 === 'i' && active[0] === 1) active.shift();
+        }
+        if (active.length === 1) return active[0];
+
+        // Special rule: ươ always puts tone on ơ
+        for (let i = 0; i < active.length - 1; i++) {
+          const a = TELEX_CHAR_MAP[chars[active[i]]];
+          const b = TELEX_CHAR_MAP[chars[active[i + 1]]];
+          if (a.row === 10 && b.row === 8) return active[i + 1];
+        }
+
+        // Any modified vowel (ă, â, ê, ô, ơ, ư) attracts the tone
+        const mods = active.filter(idx => [1, 2, 4, 7, 8, 10].includes(TELEX_CHAR_MAP[chars[idx]].row));
+        if (mods.length > 0) return mods[mods.length - 1];
+
+        if (active.length === 2) {
+          const hasCoda = active[1] < chars.length - 1;
+          const pair = TELEX_CHAR_MAP[chars[active[0]]].base + TELEX_CHAR_MAP[chars[active[1]]].base;
+          if (hasCoda || pair === 'oa' || pair === 'oe' || pair === 'uy') return active[1];
+          return active[0];
+        }
+        // 3+ plain vowels (oai, oay, uya, uyu): middle vowel
+        return active[1];
+      }
+
+      // Automatically reposition any existing tone mark after vowel/modifier/coda edits
+      function telexRebalanceTone(chars) {
+        let existingTone = 0;
+        for (let i = 0; i < chars.length; i++) {
+          const inf = TELEX_CHAR_MAP[chars[i]];
+          if (inf && inf.tone !== 0) {
+            existingTone = inf.tone;
+            chars[i] = telexCharFrom(inf.row, 0, inf.upper);
+          }
+        }
+        if (existingTone > 0) {
+          const tgt = telexFindToneTarget(chars);
+          if (tgt >= 0) {
+            const inf = TELEX_CHAR_MAP[chars[tgt]];
+            chars[tgt] = telexCharFrom(inf.row, existingTone, inf.upper);
+          }
+        }
+        return chars;
+      }
+
       function processTelexChar(prefix, ch) {
         if (!ch || ch.length !== 1) return prefix + ch;
+
+        // Telex 2 bracket shortcuts: [ -> ơ, { -> Ơ, ] -> ư, } -> Ư (with double-key undo)
+        if (ch === '[' || ch === '{' || ch === ']' || ch === '}') {
+          const isUpper = (ch === '{' || ch === '}');
+          const targetRow = (ch === '[' || ch === '{') ? 8 : 10; // ơ or ư
+          if (prefix.length > 0) {
+            const prev = prefix[prefix.length - 1];
+            const prevInfo = TELEX_CHAR_MAP[prev];
+            if (prevInfo && prevInfo.row === targetRow && prevInfo.tone === 0) {
+              return prefix.slice(0, -1) + ch;
+            }
+          }
+          const mBr = prefix.match(TELEX_WORD_RE);
+          const wChars = mBr ? Array.from(mBr[0]) : [];
+          const bHead = mBr ? prefix.slice(0, prefix.length - mBr[0].length) : prefix;
+          wChars.push(telexCharFrom(targetRow, 0, isUpper));
+          telexRebalanceTone(wChars);
+          return bHead + wChars.join('');
+        }
+
         const m = prefix.match(TELEX_WORD_RE);
-        if (!m) return prefix + ch;
-        const word = m[0];
-        const head = prefix.slice(0, prefix.length - word.length);
+        const word = m ? m[0] : '';
+        const head = m ? prefix.slice(0, prefix.length - word.length) : prefix;
         const low = ch.toLowerCase();
+        const isUpperCh = (ch !== low && ch === ch.toUpperCase());
         const chars = Array.from(word);
 
-        // 1. dd -> đ / Đ (and đ + d -> dd undo)
-        if (low === 'd' && chars.length > 0) {
-          const last = chars[chars.length - 1];
-          if (last === 'd' || last === 'D') {
-            chars[chars.length - 1] = last === 'D' ? 'Đ' : 'đ';
+        // Standalone 'w' / 'W' at start of word -> ư / Ư (Telex 2)
+        if (low === 'w' && chars.length === 0) {
+          return head + telexCharFrom(10, 0, isUpperCh);
+        }
+        if (chars.length === 0) return prefix + ch;
+
+        // 1. Telex 2 free-order dd -> đ / Đ (leading 'd' anywhere in word, plus immediate đ + d -> dd undo)
+        if (low === 'd') {
+          const c0 = chars[0];
+          if (c0 === 'd' || c0 === 'D') {
+            chars[0] = (c0 === 'D') ? 'Đ' : 'đ';
             return head + chars.join('');
           }
-          if (last === 'đ' || last === 'Đ') {
-            chars[chars.length - 1] = last === 'Đ' ? 'D' : 'd';
+          if ((c0 === 'đ' || c0 === 'Đ') && chars.length === 1) {
+            chars[0] = (c0 === 'Đ') ? 'D' : 'd';
             return head + chars.join('') + ch;
           }
         }
 
-        // 2. Vowel modifiers: aa->â, ee->ê, oo->ô, aw->ă, ow->ơ, uw->ư, uow->ươ
+        // 2. Telex 2: ư + o -> ươ automatically (e.g. nwoc -> nươc -> nước, twongf -> tường)
+        if (low === 'o') {
+          const last = chars[chars.length - 1];
+          const lastInf = TELEX_CHAR_MAP[last];
+          if (lastInf && lastInf.row === 10) {
+            chars.push(telexCharFrom(8, 0, isUpperCh));
+            telexRebalanceTone(chars);
+            return head + chars.join('');
+          }
+        }
+
+        // 3. Circumflex vowel modifiers: aa->â, ee->ê, oo->ô (with double-key undo + tone rebalance)
         if (low === 'a' || low === 'e' || low === 'o') {
-          const wantBase = low;
           const targetRow = low === 'a' ? 2 : (low === 'e' ? 4 : 7); // â, ê, ô
           const plainRow = low === 'a' ? 0 : (low === 'e' ? 3 : 6);
           for (let i = chars.length - 1; i >= 0; i--) {
@@ -7312,17 +9363,20 @@
             if (!info) continue;
             if (info.row === plainRow) {
               chars[i] = telexCharFrom(targetRow, info.tone, info.upper);
+              telexRebalanceTone(chars);
               return head + chars.join('');
             }
             if (info.row === targetRow) {
               chars[i] = telexCharFrom(plainRow, info.tone, info.upper);
+              telexRebalanceTone(chars);
               return head + chars.join('') + ch;
             }
           }
         }
 
+        // 4. Telex 2 'w': uo/ưo/uơ -> ươ, a->ă, o->ơ, u->ư, or standalone w after consonant -> ư (plus undo!)
         if (low === 'w') {
-          // Handle uo / uơ / ưo -> ươ
+          // 4a. Handle uo / uơ / ưo -> ươ (and ươ + w -> uow undo)
           for (let i = chars.length - 2; i >= 0; i--) {
             const c1 = TELEX_CHAR_MAP[chars[i]];
             const c2 = TELEX_CHAR_MAP[chars[i + 1]];
@@ -7331,28 +9385,45 @@
               if (c1.row === 10 && c2.row === 8) {
                 chars[i] = telexCharFrom(9, c1.tone, c1.upper);
                 chars[i + 1] = telexCharFrom(6, c2.tone, c2.upper);
+                telexRebalanceTone(chars);
                 return head + chars.join('') + ch;
               }
               chars[i] = telexCharFrom(10, c1.tone, c1.upper);
               chars[i + 1] = telexCharFrom(8, c2.tone, c2.upper);
+              telexRebalanceTone(chars);
               return head + chars.join('');
             }
           }
+          // 4b. Single vowel a/o/u -> ă/ơ/ư (and undo if already modified)
           for (let i = chars.length - 1; i >= 0; i--) {
             const info = TELEX_CHAR_MAP[chars[i]];
             if (!info) continue;
-            if (info.row === 0) { chars[i] = telexCharFrom(1, info.tone, info.upper); return head + chars.join(''); }
-            if (info.row === 1) { chars[i] = telexCharFrom(0, info.tone, info.upper); return head + chars.join('') + ch; }
-            if (info.row === 6) { chars[i] = telexCharFrom(8, info.tone, info.upper); return head + chars.join(''); }
-            if (info.row === 8) { chars[i] = telexCharFrom(6, info.tone, info.upper); return head + chars.join('') + ch; }
-            if (info.row === 9) { chars[i] = telexCharFrom(10, info.tone, info.upper); return head + chars.join(''); }
-            if (info.row === 10) { chars[i] = telexCharFrom(9, info.tone, info.upper); return head + chars.join('') + ch; }
+            if (info.row === 0) { chars[i] = telexCharFrom(1, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 1) { chars[i] = telexCharFrom(0, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+            if (info.row === 6) { chars[i] = telexCharFrom(8, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 8) { chars[i] = telexCharFrom(6, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+            if (info.row === 9) { chars[i] = telexCharFrom(10, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 10) {
+              // If 'ư' was created by standalone 'w' (e.g. w->ư, tw->tư) and user presses w again -> replace ư with w!
+              if (i === chars.length - 1 && info.tone === 0 && (chars.length === 1 || !TELEX_CHAR_MAP[chars[i - 1]])) {
+                chars[i] = ch;
+                return head + chars.join('');
+              }
+              chars[i] = telexCharFrom(9, info.tone, info.upper);
+              telexRebalanceTone(chars);
+              return head + chars.join('') + ch;
+            }
+          }
+          // 4c. Telex 2 standalone 'w' after consonant cluster with no vowels yet (e.g. tw -> tư, nw -> nư, trw -> trư)
+          const hasAnyVowel = chars.some(c => Boolean(TELEX_CHAR_MAP[c]));
+          if (!hasAnyVowel) {
+            chars.push(telexCharFrom(10, 0, isUpperCh));
+            return head + chars.join('');
           }
         }
 
-        // 3. Tone marks: s, f, r, x, j and z (remove tone)
+        // 5. Tone marks: s, f, r, x, j and z (remove tone) — with clean single-key undo
         if (low === 'z' || TELEX_TONE_KEY[low]) {
-          // Collect vowel indices (skip leading 'qu' u and 'gi' i when followed by another vowel)
           const vIdx = [];
           for (let i = 0; i < chars.length; i++) {
             if (TELEX_CHAR_MAP[chars[i]]) vIdx.push(i);
@@ -7371,37 +9442,15 @@
             return changed ? head + chars.join('') : prefix + ch;
           }
 
-          let activeIdx = vIdx.slice();
-          if (activeIdx.length >= 2) {
-            const first = chars[0].toLowerCase();
-            const second = chars[1].toLowerCase();
-            if (first === 'q' && second === 'u' && activeIdx[0] === 1) activeIdx.shift();
-            else if (first === 'g' && second === 'i' && activeIdx[0] === 1) activeIdx.shift();
-          }
-
-          let target = activeIdx[0];
-          const modIndices = activeIdx.filter(idx => [1, 2, 4, 7, 8, 10].includes(TELEX_CHAR_MAP[chars[idx]].row));
-          if (modIndices.length > 0) {
-            target = modIndices[modIndices.length - 1];
-          } else if (activeIdx.length === 2) {
-            const hasCoda = activeIdx[1] < chars.length - 1;
-            const pair = (TELEX_CHAR_MAP[chars[activeIdx[0]]].base + TELEX_CHAR_MAP[chars[activeIdx[1]]].base);
-            if (hasCoda || pair === 'oa' || pair === 'oe' || pair === 'uy') {
-              target = activeIdx[1];
-            } else {
-              target = activeIdx[0];
-            }
-          } else if (activeIdx.length >= 3) {
-            target = activeIdx[1];
-          }
-
+          const target = telexFindToneTarget(chars);
+          if (target < 0) return prefix + ch;
           const toneNum = TELEX_TONE_KEY[low];
           const tInfo = TELEX_CHAR_MAP[chars[target]];
           if (tInfo.tone === toneNum) {
+            // Clean Telex 2 undo: á + s -> as (never ass!)
             chars[target] = telexCharFrom(tInfo.row, 0, tInfo.upper);
-            return head + chars.join('') + (target === chars.length - 1 ? ch + ch : ch);
+            return head + chars.join('') + ch;
           }
-          // Clear any existing tone on other vowels first
           for (const idx of vIdx) {
             const inf = TELEX_CHAR_MAP[chars[idx]];
             if (inf.tone !== 0) chars[idx] = telexCharFrom(inf.row, 0, inf.upper);
@@ -7409,6 +9458,16 @@
           const refreshed = TELEX_CHAR_MAP[chars[target]];
           chars[target] = telexCharFrom(refreshed.row, toneNum, refreshed.upper);
           return head + chars.join('');
+        }
+
+        // 6. Regular letter appended to a word with an existing tone: rebalance tone if needed (e.g. tíe + n -> tiến, hoà + n -> hoàn)
+        if (/[a-zA-Z]/.test(ch)) {
+          const hasTone = chars.some(c => TELEX_CHAR_MAP[c] && TELEX_CHAR_MAP[c].tone !== 0);
+          if (hasTone) {
+            chars.push(ch);
+            telexRebalanceTone(chars);
+            return head + chars.join('');
+          }
         }
 
         return prefix + ch;
@@ -7454,6 +9513,21 @@
         if (chatHistory.length > 16) chatHistory = chatHistory.slice(-16);
         chatScroll = 0;
         lastLcdDraw = 0;
+
+        // Natural Language Work Task Parser (intent-gated: casual chat still flows to normal Mochi AI!)
+        try {
+          const workReply = await tryParseAndIngestWorkChat(text);
+          if (workReply) {
+            chatHistory.push({ role: 'mochi', text: workReply });
+            if (chatHistory.length > 16) chatHistory = chatHistory.slice(-16);
+            chatBusy = false;
+            sfx('win');
+            spawnParticles(petX, 240, 'spark', 8);
+            lastLcdDraw = 0; lcdDirty = true;
+            if (chatOpen && screen === 'chat') chatInput.focus({ preventScroll: true });
+            return;
+          }
+        } catch (_) {}
 
         const musicCtx = musicState && musicState.playing
           ? `Máy đang phát nhạc: ${musicState.title || musicState.player}${musicState.artist ? ' - ' + musicState.artist : ''}.`
@@ -7659,6 +9733,10 @@
           minFlagMode = !minFlagMode; lcdDirty = true; sfx('click'); return;
         }
 
+        if (screen === 'mini_tv') {
+          if (id === 4) { goHome(); return; }
+          suspendMiniTvState();
+        }
         dinoRun = false; catchRun = false; popRun = false; snakeRun = false; flappyRun = false; tetRun = false;
         const isClassicShell = (currentShellKey !== 'retro_pro');
         if (id === 1) {
@@ -7742,9 +9820,10 @@
         const lx = u * W;
         const ly = (1 - v) * H;
 
-        for (const h of touchHotspots) {
+        for (let i = touchHotspots.length - 1; i >= 0; i--) {
+          const h = touchHotspots[i];
           if (lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h) {
-            h.action();
+            h.action(lx, ly);
             return;
           }
         }
@@ -7782,13 +9861,15 @@
       // 4. THREE.JS 3D SCENE — OFFICE HDRI + GLASS SCREEN + CLEAR CHARMS
       // ============================================================
       const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(32, window.innerWidth / window.innerHeight, 0.1, 100);
+      const initW = Math.max(320, window.innerWidth || (stageEl ? stageEl.clientWidth : 0) || 480);
+      const initH = Math.max(240, window.innerHeight || (stageEl ? stageEl.clientHeight : 0) || 360);
+      const camera = new THREE.PerspectiveCamera(32, initW / initH, 0.1, 100);
       camera.position.set(0.22, 0.08, 9.2);
 
       const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
       renderer.setClearColor(0x000000, 0);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.setSize(initW, initH);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.02;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -8907,12 +10988,15 @@
         ],
       };
 
-      function rebuildCharms() {
+      function rebuildCharms(persistToBackend = false) {
         while (charmHolder.children.length) charmHolder.remove(charmHolder.children[0]);
         activeCharmPivots = [];
         const enabled = activeCharms.length > 0;
         keychainPivot.visible = enabled;
         try { localStorage.setItem(LS_CHARMS_KEY, JSON.stringify(activeCharms)); } catch (e) {}
+        if (persistToBackend) {
+          runBackend('set_charms ' + (activeCharms.length ? activeCharms.join(',') : 'none'));
+        }
 
         // Sync UI buttons
         const menuBtn = document.getElementById('charmMenuBtn');
@@ -8963,10 +11047,22 @@
         sfx('click');
         document.getElementById('charmTray').classList.toggle('open');
       });
+      window._syncCharmsFromPet = (list) => {
+        if (!Array.isArray(list)) return;
+        const clean = list.filter(id => CHARM_BUILDERS[id]).slice(0, 3);
+        if (JSON.stringify(clean) !== JSON.stringify(activeCharms)) {
+          activeCharms = clean;
+          rebuildCharms(false);
+        }
+      };
+      if (S && S.pet && Array.isArray(S.pet.charms)) {
+        activeCharms = S.pet.charms.filter(id => CHARM_BUILDERS[id]).slice(0, 3);
+      }
+
       document.getElementById('charmOffBtn').addEventListener('click', () => {
         sfx('click');
         activeCharms = [];
-        rebuildCharms();
+        rebuildCharms(true);
       });
       document.querySelectorAll('[data-charm]').forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -8979,7 +11075,7 @@
             if (activeCharms.length >= 3) activeCharms.shift();
             activeCharms.push(id);
           }
-          rebuildCharms();
+          rebuildCharms(true);
           impulseCharms(0.24);
         });
       });
@@ -9049,15 +11145,22 @@
 
         const lcdHits = raycaster.intersectObject(lcdMesh, false);
         hoveredHotspotId = null;
+        const wasLcdInside = lcdPointer.inside;
         if (lcdHits.length > 0 && lcdHits[0].uv) {
           const lx = lcdHits[0].uv.x * W, ly = (1 - lcdHits[0].uv.y) * H;
           lcdPointer = { inside: true, x: lx, y: ly };
+          if (screen === 'mini_tv' && !wasLcdInside) lcdDirty = true;
           if (screen === 'catch' && catchRun) catchX = Math.max(48, Math.min(W - 48, lx));
-          for (const h of touchHotspots) {
+          for (let i = touchHotspots.length - 1; i >= 0; i--) {
+            const h = touchHotspots[i];
             if (lx >= h.x && lx <= h.x + h.w && ly >= h.y && ly <= h.y + h.h) { hoveredHotspotId = h.id; break; }
           }
         } else {
           lcdPointer.inside = false;
+          if (screen === 'mini_tv' && wasLcdInside) {
+            miniTv.hudUntil = 0;
+            lcdDirty = true;
+          }
         }
 
         const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === (currentShellKey === 'retro_pro' ? 'retro' : 'classic'));
@@ -9543,14 +11646,21 @@
         try { localStorage.setItem('pocket_pet_3d_shell_v1', k); } catch (e) {}
         if (typeof onResize === 'function') onResize();
       }
-      try {
-        const savedShell = localStorage.getItem('pocket_pet_3d_shell_v1');
-        if (savedShell) applyShellColor(savedShell);
-      } catch (e) {}
+      if (S && S.pet && S.pet.equipped_shell && SHELL_COLORS[S.pet.equipped_shell]) {
+        applyShellColor(S.pet.equipped_shell);
+      } else {
+        try {
+          const savedShell = localStorage.getItem('pocket_pet_3d_shell_v1');
+          if (savedShell) applyShellColor(savedShell);
+        } catch (e) {}
+      }
       document.querySelectorAll('.swatch').forEach((el) => {
         el.addEventListener('click', () => {
           sfx('click');
-          applyShellColor(el.dataset.shell);
+          const sh = el.dataset.shell;
+          applyShellColor(sh);
+          if (S && S.pet) S.pet.equipped_shell = sh;
+          runBackend('equip_shell ' + sh);
           impulseCharms(0.16);
         });
       });
@@ -9624,12 +11734,13 @@
         camera.position.set(isRetro ? (hasCharms ? 0.35 : 0.0) : (hasCharms ? 0.28 : -0.14), 0.02, Math.max(zFitH, zFitW) / zoomFactor);
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
+        lcdDirty = true;
       }
       window.addEventListener('resize', onResize);
       if (typeof ResizeObserver !== 'undefined' && stageEl) {
         new ResizeObserver(() => onResize()).observe(stageEl);
       }
-      setTimeout(onResize, 120);
+      setTimeout(onResize, 120); setTimeout(onResize, 450); setTimeout(onResize, 1000); window.addEventListener('load', onResize); setTimeout(() => MochiCoreBridge.getContext(), 900);
       rebuildCharms();
 
       // ============================================================
@@ -9749,8 +11860,10 @@
         }
 
         // Ultra-lightweight LCD redraw: 1Hz for Focus clock, event-driven for puzzles/setup, ~30fps cap for action games
-        const isPuzzleScreen = (screen === 'g2048' || screen === 'sudoku' || screen === 'mines' || screen === 'tetris' || screen === 'task');
-        const shouldDrawLcd = (screen === 'focus')
+        const isPuzzleScreen = (screen === 'g2048' || screen === 'sudoku' || screen === 'mines' || screen === 'tetris' || screen === 'task' || screen === 'nudge_log');
+        const shouldDrawLcd = (screen === 'mini_tv')
+          ? (lcdDirty || (miniTv.playing && now - lastLcdDraw >= 50) || (isTvSpinningNow() && now - lastLcdDraw >= 80) || now - lastLcdDraw >= 400)
+          : (screen === 'focus')
           ? (lcdDirty || now - lastLcdDraw >= 1000)
           : (isPuzzleScreen
               ? (lcdDirty || now - lastLcdDraw >= 600)
@@ -10127,9 +12240,9 @@
       }
 
       setInterval(() => {
-        pollSystemMusic();
+        if (screen !== 'mini_tv') pollSystemMusic();
         updateMiniPill();
-      }, 4000);
+      }, 5000);
       setInterval(checkHydrationReminder, 15000);
       setInterval(updateMiniPill, 1000);
       loadingEl.classList.add('hide');
