@@ -16,6 +16,9 @@ pub use store::{default_db_path, now_fixed, CoreEngine};
 mod tests {
     use super::*;
     use chrono::{DateTime, FixedOffset};
+    use rusqlite::Connection;
+    use std::env;
+    use std::fs;
 
     fn dt(s: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(s).unwrap()
@@ -24,8 +27,6 @@ mod tests {
     #[test]
     fn working_hours_skips_off_hours_and_weekends() {
         let cfg = SlaConfig::default();
-        // Friday 2026-12-18 16:30 +07:00 -> Monday 2026-12-21 10:30 +07:00
-        // Fri 16:30-17:30 = 1h; Sat/Sun = 0h; Mon 08:30-10:30 = 2h => 3.0h
         let a = dt("2026-12-18T16:30:00+07:00");
         let b = dt("2026-12-21T10:30:00+07:00");
         let w = delta_working_hours(a, b, &cfg);
@@ -50,13 +51,13 @@ mod tests {
         let start = dt("2026-12-14T08:30:00+07:00");
         eng.ingest_parsed_chat(
             IngestParsedChatPayload {
-                project: IngestProject {
+                project: Some(IngestProject {
                     name: "FPT Play Ops".to_string(),
                     match_id: Some("prj_ops".to_string()),
                     project_type: Some("finite".to_string()),
                     intent: None,
                     parent_project_id: None,
-                },
+                }),
                 task: IngestTask {
                     title: "Banner Chung ket C1".to_string(),
                     entry_mode: Some("live".to_string()),
@@ -67,6 +68,10 @@ mod tests {
                     release_outcome: None,
                     missed_req_notes: vec![],
                     done_at: None,
+                    kpi_code: None,
+                    nc_cost: None,
+                    start_date: None,
+                    end_date: None,
                 },
                 checkin_meta: None,
             },
@@ -74,18 +79,19 @@ mod tests {
         )
         .unwrap();
 
-        // 3 working days later: Mon 08:30 -> Thu 08:30 = 27 working hours (27 / 21 = 1.29)
         let now = dt("2026-12-17T08:30:00+07:00");
         let cand = eng.evaluate_heartbeat(now, false).unwrap().unwrap();
         assert_eq!(cand.rule_code, "fast_track_cap");
         assert_eq!(cand.entity.entity_type, "task");
         assert!(cand.score >= 1.0);
+        assert_eq!(
+            cand.available_actions[0].label,
+            "Chuyển sang Chốt & Bàn giao"
+        );
 
-        // Cooldown prevents immediate re-trigger within 4 working hours
         let soon = dt("2026-12-17T10:30:00+07:00");
         assert!(eng.evaluate_heartbeat(soon, false).unwrap().is_none());
 
-        // Save nudge log & advance stage -> resolves log
         eng.save_nudge_log(
             &cand.nudge_id,
             "Task gan cham tran 21h",
@@ -120,6 +126,7 @@ mod tests {
         assert_eq!(logs_after.len(), 1);
         assert_eq!(logs_after[0].log.action_taken.as_deref(), Some("advance_stage"));
         assert_eq!(logs_after[0].entity_state.stage, Some(2));
+        assert_eq!(logs_after[0].entity_state.status, "finalize");
     }
 
     #[test]
@@ -130,13 +137,13 @@ mod tests {
         let ing = eng
             .ingest_parsed_chat(
                 IngestParsedChatPayload {
-                    project: IngestProject {
+                    project: Some(IngestProject {
                         name: "YIR v1".to_string(),
                         match_id: Some("prj_yir".to_string()),
                         project_type: Some("finite".to_string()),
                         intent: None,
                         parent_project_id: None,
-                    },
+                    }),
                     task: IngestTask {
                         title: "Live task".to_string(),
                         entry_mode: Some("live".to_string()),
@@ -147,6 +154,10 @@ mod tests {
                         release_outcome: Some("clean".to_string()),
                         missed_req_notes: vec![],
                         done_at: Some("2026-12-01T17:00:00+07:00".to_string()),
+                        kpi_code: None,
+                        nc_cost: None,
+                        start_date: None,
+                        end_date: None,
                     },
                     checkin_meta: None,
                 },
@@ -154,7 +165,6 @@ mod tests {
             )
             .unwrap();
 
-        // Close the project
         eng.execute_nudge_action(
             ExecuteNudgeActionPayload {
                 action_id: "close_project".to_string(),
@@ -167,26 +177,29 @@ mod tests {
         )
         .unwrap();
 
-        // Log a retroactive KPI task with a missed_req note
         eng.ingest_parsed_chat(
             IngestParsedChatPayload {
-                project: IngestProject {
+                project: Some(IngestProject {
                     name: "YIR v1".to_string(),
                     match_id: Some("prj_yir".to_string()),
                     project_type: Some("finite".to_string()),
                     intent: None,
                     parent_project_id: None,
-                },
+                }),
                 task: IngestTask {
                     title: "Retroactive fix".to_string(),
                     entry_mode: Some("retroactive".to_string()),
-                    stage: Some(1), // Must be forced to 3
+                    stage: Some(1),
                     est_hours: Some(6.0),
                     act_hours: Some(5.0),
                     duration_tier: Some("fast_track".to_string()),
                     release_outcome: None,
                     missed_req_notes: vec!["Missing dark mode icon".to_string()],
                     done_at: Some("2026-12-10T15:00:00+07:00".to_string()),
+                    kpi_code: Some("DGN-FIX".to_string()),
+                    nc_cost: Some(2.5),
+                    start_date: Some("2026-12-10".to_string()),
+                    end_date: Some("2026-12-10".to_string()),
                 },
                 checkin_meta: Some(IngestCheckinMeta {
                     date_key: "2026-12-10".to_string(),
@@ -197,12 +210,11 @@ mod tests {
         )
         .unwrap();
 
-        // Project must remain closed_completed (not auto-reopened) & last_activity_at preserved
         let projs = eng.list_projects(None).unwrap();
-        assert_eq!(projs[0].status, "closed_completed");
-        assert_eq!(projs[0].reopen_count, 0);
+        let yir = projs.iter().find(|p| p.id == "prj_yir").unwrap();
+        assert_eq!(yir.status, "closed_completed");
+        assert_eq!(yir.reopen_count, 0);
 
-        // KPI includes both tasks (2 total, 1 live, 1 retro, 1 open missed_req)
         let kpi = eng.get_kpi_summary(None, None).unwrap();
         assert_eq!(kpi.total_tasks, 2);
         assert_eq!(kpi.live_tasks, 1);
@@ -217,13 +229,13 @@ mod tests {
         let t0 = dt("2026-10-01T09:00:00+07:00");
         eng.ingest_parsed_chat(
             IngestParsedChatPayload {
-                project: IngestProject {
+                project: Some(IngestProject {
                     name: "SME".to_string(),
                     match_id: Some("prj_sme".to_string()),
                     project_type: Some("ongoing".to_string()),
                     intent: None,
                     parent_project_id: None,
-                },
+                }),
                 task: IngestTask {
                     title: "Done SME task".to_string(),
                     entry_mode: Some("retroactive".to_string()),
@@ -234,6 +246,10 @@ mod tests {
                     release_outcome: Some("clean".to_string()),
                     missed_req_notes: vec![],
                     done_at: Some("2026-10-01T14:00:00+07:00".to_string()),
+                    kpi_code: None,
+                    nc_cost: None,
+                    start_date: None,
+                    end_date: None,
                 },
                 checkin_meta: None,
             },
@@ -241,8 +257,194 @@ mod tests {
         )
         .unwrap();
 
-        // Even 75 days later, ongoing project never triggers stale or ready_to_close
         let future = dt("2026-12-16T10:00:00+07:00");
         assert!(eng.evaluate_heartbeat(future, false).unwrap().is_none());
+    }
+
+    #[test]
+    fn migration_v2_wal_and_default_proj_general_and_ingest_defaults() {
+        let db_path = env::temp_dir().join("md2conf_core_v2_acceptance_test.db");
+        let _ = fs::remove_file(&db_path);
+
+        // Seed a simulated v1 database (user_version = 0, no v2 columns, stage_history with 'upd_doc')
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE projects (
+                    id TEXT PRIMARY KEY,
+                    parent_project_id TEXT REFERENCES projects(id),
+                    name TEXT NOT NULL,
+                    project_type TEXT NOT NULL DEFAULT 'finite',
+                    status TEXT NOT NULL DEFAULT 'active',
+                    status_entered_at TEXT NOT NULL,
+                    last_activity_at TEXT NOT NULL,
+                    review_at TEXT,
+                    closed_at TEXT,
+                    reopen_count INTEGER NOT NULL DEFAULT 0,
+                    last_nudged_at TEXT,
+                    snooze_until TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE tasks (
+                    id TEXT PRIMARY KEY,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    parent_missed_req_id TEXT,
+                    title TEXT NOT NULL,
+                    duration_tier TEXT NOT NULL DEFAULT 'standard',
+                    entry_mode TEXT NOT NULL DEFAULT 'live',
+                    stage INTEGER NOT NULL DEFAULT 1,
+                    est_hours REAL,
+                    act_hours REAL,
+                    stage_entered_at TEXT NOT NULL,
+                    started_at TEXT NOT NULL,
+                    released_at TEXT,
+                    release_outcome TEXT,
+                    last_nudged_at TEXT,
+                    snooze_until TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE missed_reqs (
+                    id TEXT PRIMARY KEY,
+                    source_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+                    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                    note TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'open',
+                    followup_task_id TEXT REFERENCES tasks(id),
+                    last_nudged_at TEXT,
+                    snooze_until TEXT,
+                    created_at TEXT NOT NULL,
+                    resolved_at TEXT
+                );
+                CREATE TABLE stage_history (
+                    id TEXT PRIMARY KEY,
+                    entity_type TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    from_state TEXT,
+                    to_state TEXT NOT NULL,
+                    changed_at TEXT NOT NULL
+                );
+                CREATE TABLE nudge_logs (
+                    id TEXT PRIMARY KEY,
+                    rule_code TEXT NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    entity_id TEXT NOT NULL,
+                    score REAL NOT NULL,
+                    generated_message TEXT NOT NULL,
+                    available_actions_json TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'unread',
+                    action_taken TEXT,
+                    created_at TEXT NOT NULL,
+                    read_at TEXT,
+                    resolved_at TEXT
+                );
+                CREATE TABLE daily_checkins (
+                    date_key TEXT PRIMARY KEY,
+                    morning_asked_at TEXT,
+                    evening_asked_at TEXT,
+                    user_reported_today INTEGER NOT NULL DEFAULT 0,
+                    consecutive_ignored INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO projects (id, name, project_type, status, status_entered_at, last_activity_at, created_at)
+                VALUES ('p1', 'Legacy', 'finite', 'active', '2026-11-01T09:00:00+07:00', '2026-11-01T09:00:00+07:00', '2026-11-01T09:00:00+07:00');
+                INSERT INTO tasks (id, project_id, title, stage, stage_entered_at, started_at, created_at)
+                VALUES ('t1', 'p1', 'Old task', 2, '2026-11-02T10:00:00+07:00', '2026-11-01T09:00:00+07:00', '2026-11-01T09:00:00+07:00');
+                INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at)
+                VALUES ('sh1', 'task', 't1', 'in_progress', 'upd_doc', '2026-11-02T10:00:00+07:00');
+                "#,
+            )
+            .unwrap();
+        }
+
+        let eng = CoreEngine::open(db_path.clone()).unwrap();
+        let user_ver: i64 = eng
+            .conn()
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        let journal: String = eng
+            .conn()
+            .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_ver, 2);
+        assert_eq!(journal.to_lowercase(), "wal");
+
+        // Verify proj_general exists and is ongoing
+        let projs = eng.list_projects(None).unwrap();
+        let general = projs.iter().find(|p| p.id == "proj_general").unwrap();
+        assert_eq!(general.project_type, "ongoing");
+        assert_eq!(general.name, "Vận hành chung");
+
+        // Verify stage_history migrated upd_doc -> finalize
+        let to_state: String = eng
+            .conn()
+            .query_row(
+                "SELECT to_state FROM stage_history WHERE id = 'sh1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(to_state, "finalize");
+
+        // Verify legacy task backfilled
+        let tasks = eng.list_tasks(Some("p1"), None).unwrap();
+        assert_eq!(tasks[0].kpi_code, "DGN-RF");
+        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-11-01"));
+        assert_eq!(tasks[0].month_key, "2026-11");
+
+        // Verify ingestParsedChat without project or v2 fields defaults to proj_general & DGN-RF
+        let now = dt("2026-12-17T13:30:00+07:00");
+        let ing = eng
+            .ingest_parsed_chat(
+                IngestParsedChatPayload {
+                    project: None,
+                    task: IngestTask {
+                        title: "Quick ops banner".to_string(),
+                        entry_mode: Some("live".to_string()),
+                        stage: Some(1),
+                        est_hours: Some(4.0),
+                        act_hours: None,
+                        duration_tier: Some("fast_track".to_string()),
+                        release_outcome: None,
+                        missed_req_notes: vec![],
+                        done_at: None,
+                        kpi_code: None,
+                        nc_cost: None,
+                        start_date: None,
+                        end_date: None,
+                    },
+                    checkin_meta: None,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(ing.project_id, "proj_general");
+
+        let gen_tasks = eng.list_tasks(Some("proj_general"), None).unwrap();
+        assert_eq!(gen_tasks[0].kpi_code, "DGN-RF");
+        assert_eq!(gen_tasks[0].start_date.as_deref(), Some("2026-12-17"));
+        assert_eq!(gen_tasks[0].month_key, "2026-12");
+
+        // Release task sets end_date and updated_at
+        let rel_time = dt("2026-12-17T16:00:00+07:00");
+        eng.execute_nudge_action(
+            ExecuteNudgeActionPayload {
+                action_id: "release_task".to_string(),
+                entity_type: "task".to_string(),
+                entity_id: ing.task_id.clone(),
+                nudge_id: None,
+                params: None,
+            },
+            rel_time,
+        )
+        .unwrap();
+        let updated_tasks = eng.list_tasks(Some("proj_general"), None).unwrap();
+        assert_eq!(updated_tasks[0].stage, 3);
+        assert_eq!(updated_tasks[0].end_date.as_deref(), Some("2026-12-17"));
+        assert_eq!(updated_tasks[0].updated_at, rel_time.to_rfc3339());
+
+        drop(eng);
+        let _ = fs::remove_file(&db_path);
+        let _ = fs::remove_file(db_path.with_extension("db-wal"));
+        let _ = fs::remove_file(db_path.with_extension("db-shm"));
     }
 }

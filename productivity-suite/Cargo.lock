@@ -3080,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "productivity-suite-app"
-version = "2.15.1"
+version = "2.16.0"
 dependencies = [
  "chrono",
  "core-clipboard",

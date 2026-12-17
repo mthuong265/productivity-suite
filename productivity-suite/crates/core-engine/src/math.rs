@@ -16,7 +16,7 @@ pub fn stage_name(stage: i64) -> &'static str {
     match stage {
         0 => "research",
         1 => "in_progress",
-        2 => "upd_doc",
+        2 => "finalize",
         3 => "released",
         _ => "unknown",
     }
@@ -278,7 +278,7 @@ pub fn evaluate_candidates(
             let next_label = if t.stage == 0 {
                 "Chuyển sang In Progress"
             } else {
-                "Chuyển sang Upd Doc"
+                "Chuyển sang Chốt & Bàn giao"
             };
             actions.push(NudgeAction {
                 action_id: "advance_stage".to_string(),

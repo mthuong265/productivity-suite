@@ -20,9 +20,9 @@ use uuid::Uuid;
 
 pub fn default_db_path() -> PathBuf {
     if let Ok(home) = env::var("HOME") {
-        return PathBuf::from(home).join(".local/share/productivity-suite/core_work.db");
+        return PathBuf::from(home).join(".local/share/productivity-suite/core.db");
     }
-    PathBuf::from("/tmp/productivity_suite_core_work.db")
+    PathBuf::from("/tmp/productivity_suite_core.db")
 }
 
 pub struct CoreEngine {
@@ -41,6 +41,13 @@ impl CoreEngine {
             {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+            }
+            // Migrate legacy v1 core_work.db -> core.db if core.db does not exist yet
+            if !db_path.exists() {
+                let legacy = parent.join("core_work.db");
+                if legacy.exists() {
+                    let _ = fs::copy(&legacy, &db_path);
+                }
             }
         }
         let conn = Connection::open(&db_path)
@@ -192,7 +199,8 @@ impl CoreEngine {
         let mut sql = String::from(
             "SELECT id, project_id, parent_missed_req_id, title, duration_tier, entry_mode,
                     stage, est_hours, act_hours, stage_entered_at, started_at, released_at,
-                    release_outcome, last_nudged_at, snooze_until, created_at
+                    release_outcome, last_nudged_at, snooze_until, created_at,
+                    kpi_code, nc_cost, start_date, end_date, month_key, updated_at
              FROM tasks WHERE 1=1",
         );
         let mut bind_vals: Vec<String> = Vec::new();
@@ -233,6 +241,12 @@ impl CoreEngine {
                     last_nudged_at: r.get(13)?,
                     snooze_until: r.get(14)?,
                     created_at: r.get(15)?,
+                    kpi_code: r.get(16)?,
+                    nc_cost: r.get(17)?,
+                    start_date: r.get(18)?,
+                    end_date: r.get(19)?,
+                    month_key: r.get(20)?,
+                    updated_at: r.get(21)?,
                 })
             })
             .map_err(|e| format!("Failed to query tasks: {e}"))?;
@@ -551,6 +565,7 @@ impl CoreEngine {
         now: DateTime<FixedOffset>,
     ) -> Result<IngestResult, String> {
         let now_iso = now.to_rfc3339();
+        let today = now.format("%Y-%m-%d").to_string();
         let entry_mode = payload
             .task
             .entry_mode
@@ -564,90 +579,119 @@ impl CoreEngine {
             .unwrap_or(&now_iso)
             .to_string();
 
-        // 1. Resolve or create project
-        let existing_project: Option<(String, String, String)> = if let Some(mid) =
-            payload.project.match_id.as_deref()
-        {
-            self.conn
-                .query_row(
-                    "SELECT id, status, last_activity_at FROM projects WHERE id = ?1",
-                    params![mid],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(|e| format!("Project lookup failed: {e}"))?
-        } else {
-            self.conn
-                .query_row(
-                    "SELECT id, status, last_activity_at FROM projects WHERE lower(name) = lower(?1) LIMIT 1",
-                    params![payload.project.name],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(|e| format!("Project name lookup failed: {e}"))?
-        };
-
-        let project_id = if let Some((pid, p_status, p_last)) = existing_project {
-            if is_retro {
-                // Rule 4.2: only advance last_activity_at when project is active
-                if p_status == "active" {
-                    let cur_dt = parse_iso(&p_last);
-                    let done_dt = parse_iso(&t_done_iso);
-                    if let (Some(c), Some(d)) = (cur_dt, done_dt) {
-                        if d > c {
-                            self.conn
-                                .execute(
-                                    "UPDATE projects SET last_activity_at = ?1 WHERE id = ?2",
-                                    params![t_done_iso, pid],
-                                )
-                                .map_err(|e| format!("Project activity update failed: {e}"))?;
-                        }
-                    }
+        // 1. Resolve or create project (default to 'proj_general' when omitted)
+        let project_id = match payload.project.as_ref() {
+            None => {
+                if !is_retro {
+                    let _ = self.conn.execute(
+                        "UPDATE projects SET last_activity_at = ?1 WHERE id = 'proj_general'",
+                        params![now_iso],
+                    );
                 }
-            } else {
-                // Live activity updates last_activity_at
-                self.conn
-                    .execute(
-                        "UPDATE projects SET last_activity_at = ?1 WHERE id = ?2",
-                        params![now_iso, pid],
-                    )
-                    .map_err(|e| format!("Project activity update failed: {e}"))?;
+                "proj_general".to_string()
             }
-            pid
-        } else {
-            let pid = payload
-                .project
-                .match_id
-                .clone()
-                .unwrap_or_else(|| format!("prj_{}", Uuid::new_v4().simple()));
-            let ptype = payload
-                .project
-                .project_type
-                .as_deref()
-                .unwrap_or("finite");
-            let init_act = if is_retro { &t_done_iso } else { &now_iso };
-            self.conn
-                .execute(
-                    "INSERT INTO projects
-                     (id, parent_project_id, name, project_type, status, status_entered_at,
-                      last_activity_at, created_at)
-                     VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7)",
-                    params![
-                        pid,
-                        payload.project.parent_project_id,
-                        payload.project.name,
-                        ptype,
-                        now_iso,
-                        init_act,
-                        now_iso
-                    ],
-                )
-                .map_err(|e| format!("Failed to create project: {e}"))?;
-            self.record_stage_history("project", &pid, None, "active", &now_iso)?;
-            pid
+            Some(proj)
+                if proj
+                    .match_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .is_none()
+                    && proj.name.trim().is_empty() =>
+            {
+                if !is_retro {
+                    let _ = self.conn.execute(
+                        "UPDATE projects SET last_activity_at = ?1 WHERE id = 'proj_general'",
+                        params![now_iso],
+                    );
+                }
+                "proj_general".to_string()
+            }
+            Some(proj) => {
+                let existing_project: Option<(String, String, String)> = if let Some(mid) =
+                    proj.match_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                {
+                    self.conn
+                        .query_row(
+                            "SELECT id, status, last_activity_at FROM projects WHERE id = ?1",
+                            params![mid],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()
+                        .map_err(|e| format!("Project lookup failed: {e}"))?
+                } else {
+                    self.conn
+                        .query_row(
+                            "SELECT id, status, last_activity_at FROM projects WHERE lower(name) = lower(?1) LIMIT 1",
+                            params![proj.name.trim()],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )
+                        .optional()
+                        .map_err(|e| format!("Project name lookup failed: {e}"))?
+                };
+
+                if let Some((pid, p_status, p_last)) = existing_project {
+                    if is_retro {
+                        if p_status == "active" {
+                            let cur_dt = parse_iso(&p_last);
+                            let done_dt = parse_iso(&t_done_iso);
+                            if let (Some(c), Some(d)) = (cur_dt, done_dt) {
+                                if d > c {
+                                    self.conn
+                                        .execute(
+                                            "UPDATE projects SET last_activity_at = ?1 WHERE id = ?2",
+                                            params![t_done_iso, pid],
+                                        )
+                                        .map_err(|e| format!("Project activity update failed: {e}"))?;
+                                }
+                            }
+                        }
+                    } else {
+                        self.conn
+                            .execute(
+                                "UPDATE projects SET last_activity_at = ?1 WHERE id = ?2",
+                                params![now_iso, pid],
+                            )
+                            .map_err(|e| format!("Project activity update failed: {e}"))?;
+                    }
+                    pid
+                } else {
+                    let pid = proj
+                        .match_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("prj_{}", Uuid::new_v4().simple()));
+                    let ptype = proj.project_type.as_deref().unwrap_or("finite");
+                    let init_act = if is_retro { &t_done_iso } else { &now_iso };
+                    self.conn
+                        .execute(
+                            "INSERT INTO projects
+                             (id, parent_project_id, name, project_type, status, status_entered_at,
+                              last_activity_at, created_at)
+                             VALUES (?1, ?2, ?3, ?4, 'active', ?5, ?6, ?7)",
+                            params![
+                                pid,
+                                proj.parent_project_id,
+                                proj.name.trim(),
+                                ptype,
+                                now_iso,
+                                init_act,
+                                now_iso
+                            ],
+                        )
+                        .map_err(|e| format!("Failed to create project: {e}"))?;
+                    self.record_stage_history("project", &pid, None, "active", &now_iso)?;
+                    pid
+                }
+            }
         };
 
-        // 2. Insert task
+        // 2. Insert task with v2 fields
         let task_id = format!("tsk_{}", Uuid::new_v4().simple());
         let duration_tier = payload
             .task
@@ -682,12 +726,45 @@ impl CoreEngine {
             payload.task.release_outcome.clone()
         };
 
+        let kpi_code = payload
+            .task
+            .kpi_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("DGN-RF");
+        let nc_cost = payload.task.nc_cost.unwrap_or(0.0);
+        let start_date = payload
+            .task
+            .start_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| today.clone());
+        let end_date = payload
+            .task
+            .end_date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                if stage == 3 {
+                    Some(start_date.clone())
+                } else {
+                    None
+                }
+            });
+        let month_key: String = start_date.chars().take(7).collect();
+
         self.conn
             .execute(
                 "INSERT INTO tasks
                  (id, project_id, parent_missed_req_id, title, duration_tier, entry_mode, stage,
-                  est_hours, act_hours, stage_entered_at, started_at, released_at, release_outcome, created_at)
-                 VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                  est_hours, act_hours, stage_entered_at, started_at, released_at, release_outcome,
+                  created_at, kpi_code, nc_cost, start_date, end_date, month_key, updated_at)
+                 VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                 params![
                     task_id,
                     project_id,
@@ -701,6 +778,12 @@ impl CoreEngine {
                     now_iso,
                     released_at,
                     release_outcome,
+                    now_iso,
+                    kpi_code,
+                    nc_cost,
+                    start_date,
+                    end_date,
+                    month_key,
                     now_iso
                 ],
             )
@@ -758,6 +841,7 @@ impl CoreEngine {
         now: DateTime<FixedOffset>,
     ) -> Result<ExecuteActionResult, String> {
         let now_iso = now.to_rfc3339();
+        let today = now.format("%Y-%m-%d").to_string();
         let mut created_task_id: Option<String> = None;
         let msg: String;
 
@@ -778,16 +862,19 @@ impl CoreEngine {
                             "UPDATE tasks
                              SET stage = 3, stage_entered_at = ?1, released_at = ?1,
                                  release_outcome = COALESCE(release_outcome, 'clean'),
+                                 end_date = COALESCE(end_date, ?2),
+                                 month_key = CASE WHEN month_key = '' THEN substr(COALESCE(start_date, ?2), 1, 7) ELSE month_key END,
+                                 updated_at = ?1,
                                  snooze_until = NULL
-                             WHERE id = ?2",
-                            params![now_iso, payload.entity_id],
+                             WHERE id = ?3",
+                            params![now_iso, today, payload.entity_id],
                         )
                         .map_err(|e| format!("Failed to release task: {e}"))?;
                 } else {
                     self.conn
                         .execute(
                             "UPDATE tasks
-                             SET stage = ?1, stage_entered_at = ?2, snooze_until = NULL
+                             SET stage = ?1, stage_entered_at = ?2, updated_at = ?2, snooze_until = NULL
                              WHERE id = ?3",
                             params![next_stage, now_iso, payload.entity_id],
                         )
@@ -859,9 +946,12 @@ impl CoreEngine {
                              released_at = ?1,
                              release_outcome = ?2,
                              act_hours = COALESCE(?3, act_hours),
+                             end_date = COALESCE(end_date, ?4),
+                             month_key = CASE WHEN month_key = '' THEN substr(COALESCE(start_date, ?4), 1, 7) ELSE month_key END,
+                             updated_at = ?1,
                              snooze_until = NULL
-                         WHERE id = ?4",
-                        params![now_iso, outcome, act_hours, payload.entity_id],
+                         WHERE id = ?5",
+                        params![now_iso, outcome, act_hours, today, payload.entity_id],
                     )
                     .map_err(|e| format!("Failed to release task: {e}"))?;
 
@@ -905,13 +995,15 @@ impl CoreEngine {
                     .map_err(|e| format!("MissedReq not found: {e}"))?;
 
                 let new_tid = format!("tsk_{}", Uuid::new_v4().simple());
+                let month_key: String = today.chars().take(7).collect();
                 self.conn
                     .execute(
                         "INSERT INTO tasks
                          (id, project_id, parent_missed_req_id, title, duration_tier, entry_mode,
-                          stage, stage_entered_at, started_at, created_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, 'live', 1, ?6, ?6, ?6)",
-                        params![new_tid, project_id, payload.entity_id, note, tier, now_iso],
+                          stage, stage_entered_at, started_at, created_at,
+                          kpi_code, nc_cost, start_date, end_date, month_key, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5, 'live', 1, ?6, ?6, ?6, 'DGN-RF', 0.0, ?7, NULL, ?8, ?6)",
+                        params![new_tid, project_id, payload.entity_id, note, tier, now_iso, today, month_key],
                     )
                     .map_err(|e| format!("Failed to create follow-up task: {e}"))?;
 
@@ -1045,11 +1137,19 @@ impl CoreEngine {
                     "project" => "projects",
                     other => return Err(format!("Cannot snooze entity_type '{other}'")),
                 };
-                let sql = format!("UPDATE {table} SET snooze_until = ?1 WHERE id = ?2");
-                let changed = self
-                    .conn
-                    .execute(&sql, params![until_iso, payload.entity_id])
-                    .map_err(|e| format!("Snooze failed: {e}"))?;
+                let sql = if payload.entity_type == "task" {
+                    "UPDATE tasks SET snooze_until = ?1, updated_at = ?2 WHERE id = ?3".to_string()
+                } else {
+                    format!("UPDATE {table} SET snooze_until = ?1 WHERE id = ?2")
+                };
+                let changed = if payload.entity_type == "task" {
+                    self.conn
+                        .execute(&sql, params![until_iso, now_iso, payload.entity_id])
+                } else {
+                    self.conn
+                        .execute(&sql, params![until_iso, payload.entity_id])
+                }
+                .map_err(|e| format!("Snooze failed: {e}"))?;
                 if changed == 0 {
                     return Err("Target entity not found for snooze.".to_string());
                 }

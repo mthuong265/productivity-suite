@@ -4241,7 +4241,7 @@ pub fn run() {
     let bridge_for_server = tab_bridge.clone();
     let core_engine_store = Arc::new(Mutex::new(
         core_engine::CoreEngine::open(core_engine::default_db_path())
-            .expect("failed to initialize core_work.db"),
+            .expect("failed to initialize core.db"),
     ));
     let heartbeat_engine = Arc::clone(&core_engine_store);
 

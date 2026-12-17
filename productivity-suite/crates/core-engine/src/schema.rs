@@ -3,8 +3,9 @@
 use rusqlite::Connection;
 
 pub const SCHEMA_SQL: &str = r#"
-PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
+PRAGMA busy_timeout = 5000;
+PRAGMA foreign_keys = ON;
 
 -- 1. Projects
 CREATE TABLE IF NOT EXISTS projects (
@@ -116,5 +117,77 @@ CREATE INDEX IF NOT EXISTS idx_nudge_logs_status ON nudge_logs(status, created_a
 
 pub fn init_schema(conn: &Connection) -> Result<(), String> {
     conn.execute_batch(SCHEMA_SQL)
-        .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))
+        .map_err(|e| format!("Failed to initialize SQLite schema: {e}"))?;
+    run_migrations(conn)
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let mut stmt = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| format!("Failed to inspect table {table}: {e}"))?;
+    let cols: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| format!("Failed to read table_info({table}): {e}"))?
+        .filter_map(Result::ok)
+        .collect();
+    Ok(cols.iter().any(|c| c == column))
+}
+
+pub fn run_migrations(conn: &Connection) -> Result<(), String> {
+    let user_version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .map_err(|e| format!("Failed to read PRAGMA user_version: {e}"))?;
+
+    if user_version < 2 {
+        let mut alter_stmts = String::new();
+        let columns = [
+            ("kpi_code", "TEXT NOT NULL DEFAULT 'DGN-RF'"),
+            ("nc_cost", "REAL NOT NULL DEFAULT 0.0"),
+            ("start_date", "TEXT"),
+            ("end_date", "TEXT"),
+            ("month_key", "TEXT NOT NULL DEFAULT ''"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ];
+        for (col, def) in columns {
+            if !has_column(conn, "tasks", col)? {
+                alter_stmts.push_str(&format!("ALTER TABLE tasks ADD COLUMN {col} {def};\n"));
+            }
+        }
+
+        let migration_sql = format!(
+            r#"
+BEGIN TRANSACTION;
+{alter_stmts}
+UPDATE tasks
+SET
+    start_date = COALESCE(start_date, substr(started_at, 1, 10)),
+    end_date   = COALESCE(end_date, substr(released_at, 1, 10), substr(started_at, 1, 10)),
+    month_key  = CASE WHEN month_key = '' THEN substr(started_at, 1, 7) ELSE month_key END,
+    updated_at = CASE WHEN updated_at = '' THEN COALESCE(released_at, stage_entered_at, created_at) ELSE updated_at END;
+
+UPDATE stage_history SET from_state = 'finalize' WHERE from_state = 'upd_doc';
+UPDATE stage_history SET to_state   = 'finalize' WHERE to_state   = 'upd_doc';
+
+INSERT OR IGNORE INTO projects (
+    id, parent_project_id, name, project_type, status,
+    status_entered_at, last_activity_at, created_at
+) VALUES (
+    'proj_general', NULL, 'Vận hành chung', 'ongoing', 'active',
+    datetime('now', 'localtime'), datetime('now', 'localtime'), datetime('now', 'localtime')
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key, stage);
+
+PRAGMA user_version = 2;
+COMMIT;
+"#
+        );
+
+        if let Err(e) = conn.execute_batch(&migration_sql) {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(format!("Failed to run Migration v2: {e}"));
+        }
+    }
+
+    Ok(())
 }

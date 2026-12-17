@@ -85,6 +85,22 @@ pub struct Task {
     pub last_nudged_at: Option<String>,
     pub snooze_until: Option<String>,
     pub created_at: String,
+    #[serde(default = "default_kpi_code")]
+    pub kpi_code: String,
+    #[serde(default)]
+    pub nc_cost: f64,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
+    #[serde(default)]
+    pub month_key: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+fn default_kpi_code() -> String {
+    "DGN-RF".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -199,6 +215,7 @@ pub struct NudgeCandidate {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestProject {
+    #[serde(default)]
     pub name: String,
     #[serde(default)]
     pub match_id: Option<String>,
@@ -229,6 +246,14 @@ pub struct IngestTask {
     pub missed_req_notes: Vec<String>,
     #[serde(default)]
     pub done_at: Option<String>,
+    #[serde(default)]
+    pub kpi_code: Option<String>,
+    #[serde(default)]
+    pub nc_cost: Option<f64>,
+    #[serde(default)]
+    pub start_date: Option<String>,
+    #[serde(default)]
+    pub end_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,7 +265,8 @@ pub struct IngestCheckinMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestParsedChatPayload {
-    pub project: IngestProject,
+    #[serde(default)]
+    pub project: Option<IngestProject>,
     pub task: IngestTask,
     #[serde(default)]
     pub checkin_meta: Option<IngestCheckinMeta>,
