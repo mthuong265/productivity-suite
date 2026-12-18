@@ -5,11 +5,11 @@
 # @ps.icon clipboard-check
 # @ps.description Single-user monthly KPI task board (CUR/NCR/OTD + iPMS Score A1-6) sharing Core v2 SQLite DB (core.db) with Core App & Mochi
 # @ps.ai_hint Manage single user's personal KPI task board (auto-computes CUR/NCR/OTD via Fibonacci & iPMS Score A1-6, shares SQLite core.db v2 with Core App & Mochi, syncs Google Sheet). Commands via `query`:
-# @ps.ai_hint - add {"task":"...","code":"<BEST_CODE>","start_date":"DD/MM/YYYY","end_date":"DD/MM/YYYY","est":8,"act":8,"nc_cost":"-","project":"...","project_id":"...","stage":0|1|2|3,"missed_req_notes":["..."]} — Optional Core v2 fields: `project`/`project_id` (default proj_general), `stage` (0=research, 1=in_progress, 2=finalize, 3=released; default 3 if act>0 else 1), `missed_req_notes` ([...]). ALWAYS pick the best matching code from: DSC-BA (business/task requirements, market/competitor analysis, content audit); DSC-US (user research, surveys, interviews, usability testing); DSC-IR (discovery internal review/brainstorm); DSC-SR (discovery stakeholder/SME/PO review & fixes); DEF-PR (BRD/PRD/URD, user stories, use cases, flows, lofi wireframes); DEF-IR (definition internal review/rework); DEF-CO (cross-team coordination with Dev/PM/PO/BA/Marketing, feasibility/scope); DEF-SR (definition stakeholder review/approval); DGN-RF (UI/UX design, mockup, hifi wireframe, prototype, spec, Figma library/assets, skin/layout); DGN-IR (design internal review, workshop, debate, brainstorm); DGN-CO (Dev/QC handoff, annotations, UAT support, SME design fixes); DPL-PC (release/launch coordination, app stores, release notes, user guide); DPL-CL (closing, archiving, handover). Default dates=today DD/MM/YYYY, nc_cost="-".
+# @ps.ai_hint - add {"task":"...","code":"<BEST_CODE>","start_date":"DD/MM/YYYY","end_date":"DD/MM/YYYY","est":8,"act":8,"nc_cost":"-","project":"...","project_id":"...","stage":-1|0|1|2|3,"missed_req_notes":["..."]} — Optional Core v2 fields: `project`/`project_id` (default proj_general), `stage` (-1=backlog, 0=research, 1=in_progress, 2=finalize, 3=released; default 3 if act>0 else 1), `missed_req_notes` ([...]). ALWAYS pick the best matching code from: DSC-BA (business/task requirements, market/competitor analysis, content audit); DSC-US (user research, surveys, interviews, usability testing); DSC-IR (discovery internal review/brainstorm); DSC-SR (discovery stakeholder/SME/PO review & fixes); DEF-PR (BRD/PRD/URD, user stories, use cases, flows, lofi wireframes); DEF-IR (definition internal review/rework); DEF-CO (cross-team coordination with Dev/PM/PO/BA/Marketing, feasibility/scope); DEF-SR (definition stakeholder review/approval); DGN-RF (UI/UX design, mockup, hifi wireframe, prototype, spec, Figma library/assets, skin/layout); DGN-IR (design internal review, workshop, debate, brainstorm); DGN-CO (Dev/QC handoff, annotations, UAT support, SME design fixes); DPL-PC (release/launch coordination, app stores, release notes, user guide); DPL-CL (closing, archiving, handover). Default dates=today DD/MM/YYYY, nc_cost="-".
 # @ps.ai_hint - TITLE ONTOLOGY (expand short user input into formal BA title `[<Feature>] <Action>`): Features: `YIR` (Year in Review), `Voice Assistant` (Trợ lý giọng nói FPT Play), `Voice Search`, `Live-comment`, `Loyalty`, `Notification`, `Internal`. Expansion templates: (1) `upd doc` for FE/BE/QC/UI -> `[<Feature>] Cập nhật document, bổ sung thông tin/chi tiết cho <team/FE/BE/QC>` (code DEF-PR or DGN-CO if dev notes/handoff) or `Cập nhật document bổ sung UI sau khi thống nhất final UI` (DEF-PR); (2) `handoff`/`dev notes` -> `[<Feature>] Handoff cho các bên liên quan như Dev / QC: dev notes và giải đáp thắc mắc trong quá trình implement` (DGN-CO); (3) `verify`/`test case`/`confirm QC` -> `[<Feature>] Verify, kiểm tra actual và expected theo test case QC cần confirm` (DGN-CO); (4) `designer`/sửa UI -> `[<Feature>] Làm việc với designer điều chỉnh, bổ sung giao diện, đảm bảo đúng requirement input` (DGN-CO); (5) `meeting`/`align`/thống nhất concept -> `[<Feature>] Meeting với các bên liên quan để thống nhất concept, ghi nhận thông tin, bổ sung flow và concept cho <Feature>` (DSC-IR/DEF-CO); (6) `trao đổi` với team/đối tác (e.g. HiFPT) -> `[<Feature>] Trao đổi với <team> xác định <mục tiêu/phương thức tích hợp/hướng hợp tác>` (DEF-CO); (7) `tracking`/`intent` -> `[<Feature>] Define tracking log cho tính năng` (DEF-PR); (8) `kick-off` -> `[<Feature>] Kick-off dự án` (DSC-IR); (9) `internal`/tiến độ -> `[Internal] Cập nhật tiến độ các task đang handle` (DEF-IR).
 # @ps.ai_hint - IDLE/NO-TASK DAY AUTO-SUGGESTION (when user says "hôm nay tôi không làm gì", "chưa làm gì", "log hộ hôm nay"): ALWAYS call `list` for the current month FIRST to find active `[<Feature>]` tags, each feature's latest logged task & `code`, and tasks/hours already logged today. STRICT RULES: (1) DAILY CAP (MAX 2 TASKS & MAX 8H/DAY): Log AT MOST 2 tasks per day TOTAL (including tasks already logged on that date; if 1 task already exists today, add at most 1 more; if >= 2 exist, do not add more). Total `est` <= 8h and total `act` <= 8h across ALL tasks on the same date. Split remaining hours across 1-2 most relevant active features (e.g., 4h+4h=8h or 5h+3h=8h), and set `act` realistically (e.g., `act` = `est` or `est - 1`, NEVER leave `act: 0` unless explicitly 0h). (2) BA ROLE & LIFECYCLE STAGE: Act strictly as a BA (never log pure Designer tasks like "Thiết kế UI/UX, mockup, prototype" — instead use BA phrasing like "Làm việc với designer điều chỉnh, bổ sung giao diện..." or "Cập nhật document..."). Match each feature's CURRENT lifecycle stage (`DSC -> DEF -> DGN-RF/IR -> DGN-CO -> DPL`) — NEVER jump ahead to `DGN-CO` (handoff/implement/QC verify) or `DPL` if latest logs are still in `DSC`/`DEF`/`DGN-RF`. (3) NO RAW PLACEHOLDERS: Never write literal `"thông tin/chi tiết cho FE/BE/QC"` — pick concrete wording matching the feature context. Format all titles with TITLE ONTOLOGY above.
-# @ps.ai_hint - state [YYYY-MM] | list [YYYY-MM] | kpi [YYYY-MM] | codes | update {"id":"...","row":1,"month":"YYYY-MM","task":"...","code":"...","est":8,"act":9,"nc_cost":1,"project":"...","stage":0|1|2|3,"missed_req_notes":["..."]} | delete {"id":"...","row":1,"month":"YYYY-MM"}
-# @ps.ai_hint - projects | upsert_project {"id":"...","name":"...","project_type":"finite|ongoing","status":"active|parked|closed_completed|closed_dropped","review_at":"...","month":"YYYY-MM"} | set_stage {"id":"...","stage":0..3,"act":6,"missed_req_notes":["..."],"month":"YYYY-MM"} | convert_missed_req {"req_id":"...","est":4,"title":"...","code":"...","month":"YYYY-MM"} | wont_do_missed_req {"req_id":"...","month":"YYYY-MM"}
+# @ps.ai_hint - state [YYYY-MM] | list [YYYY-MM] | kpi [YYYY-MM] | codes | update {"id":"...","row":1,"month":"YYYY-MM","task":"...","code":"...","est":8,"act":9,"nc_cost":1,"project":"...","stage":-1|0|1|2|3,"missed_req_notes":["..."]} | delete {"id":"...","row":1,"month":"YYYY-MM"}
+# @ps.ai_hint - projects | upsert_project {"id":"...","name":"...","project_type":"finite|ongoing","status":"active|parked|closed_completed|closed_dropped","review_at":"...","month":"YYYY-MM"} | set_stage {"id":"...","stage":-1..3,"act":6,"missed_req_notes":["..."],"month":"YYYY-MM"} | convert_missed_req {"req_id":"...","est":4,"title":"...","code":"...","month":"YYYY-MM"} | wont_do_missed_req {"req_id":"...","month":"YYYY-MM"}
 # @ps.ai_hint - set_capacity <hours> [YYYY-MM] | set_reviewed <score|auto> [YYYY-MM] | sync [YYYY-MM] | pull [YYYY-MM] | push [YYYY-MM] | dedup [YYYY-MM] | export_csv [YYYY-MM] | export_tsv [YYYY-MM]
 
 import csv
@@ -36,7 +36,7 @@ CONFIG_PATH = DATA_DIR / "config.json"
 CODES_PATH = DATA_DIR / "standard_codes.json"
 META_PATH = DATA_DIR / "monthly_meta.json"
 
-STAGE_NAMES = {0: "research", 1: "in_progress", 2: "finalize", 3: "released"}
+STAGE_NAMES = {-1: "backlog", 0: "research", 1: "in_progress", 2: "finalize", 3: "released"}
 
 DEFAULT_CONFIG = {
     "username": "thuongbm",
@@ -468,9 +468,10 @@ def row_to_task_dict(row, cfg):
         "stage_name": STAGE_NAMES.get(st, "released"),
         "duration_tier": row["duration_tier"] or "fast_track",
         "entry_mode": row["entry_mode"] or ("retroactive" if st == 3 else "live"),
+        "is_backlog": (st == -1),
         "release_outcome": row["release_outcome"],
         "missed_reqs_open_count": int(row["missed_reqs_open_count"] or 0),
-        "is_kpi_counted": (st == 3 or (act_h is not None and act_h > 0)),
+        "is_kpi_counted": (st != -1 and (st == 3 or (act_h is not None and act_h > 0))),
     }
 
 
@@ -494,7 +495,7 @@ def load_tasks(month_key, cfg=None):
                       (SELECT COUNT(*) FROM missed_reqs m WHERE m.source_task_id = t.id AND m.status = 'open') AS missed_reqs_open_count
                FROM tasks t
                LEFT JOIN projects p ON p.id = t.project_id
-               WHERE t.month_key = ?
+               WHERE t.month_key = ? AND t.stage != -1
                ORDER BY t.start_date ASC, t.created_at ASC, t.id ASC;""",
             (month_key,),
         ).fetchall()
@@ -506,7 +507,8 @@ def load_tasks(month_key, cfg=None):
 def load_projects_payload(conn):
     rows = conn.execute(
         """SELECT p.*,
-                  (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.stage < 3) AS open_tasks_count,
+                  (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.stage >= 0 AND t.stage < 3) AS open_tasks_count,
+                  (SELECT COUNT(*) FROM tasks t WHERE t.project_id = p.id AND t.stage = -1) AS backlog_tasks_count,
                   (SELECT COUNT(*) FROM missed_reqs m WHERE m.project_id = p.id AND m.status = 'open') AS open_missed_reqs_count
            FROM projects p
            ORDER BY COALESCE(p.last_activity_at, p.created_at) DESC, p.id ASC;"""
@@ -522,6 +524,7 @@ def load_projects_payload(conn):
             "review_at": r["review_at"],
             "closed_at": r["closed_at"],
             "open_tasks_count": int(r["open_tasks_count"] or 0),
+            "backlog_tasks_count": int(r["backlog_tasks_count"] or 0),
             "open_missed_reqs_count": int(r["open_missed_reqs_count"] or 0),
         }
         for r in rows
@@ -535,9 +538,34 @@ def load_open_live_tasks(conn, cfg):
                   (SELECT COUNT(*) FROM missed_reqs m WHERE m.source_task_id = t.id AND m.status = 'open') AS missed_reqs_open_count
            FROM tasks t
            LEFT JOIN projects p ON p.id = t.project_id
-           WHERE t.stage < 3
+           WHERE t.stage >= 0 AND t.stage < 3
            ORDER BY COALESCE(t.stage_entered_at, t.created_at) ASC, t.id ASC;"""
     ).fetchall()
+    return [row_to_task_dict(r, cfg) for r in rows]
+
+
+def load_backlog_tasks(conn, cfg, project_id=None):
+    if project_id:
+        rows = conn.execute(
+            """SELECT t.*,
+                      COALESCE(p.name, 'Vận hành chung') AS project_name,
+                      (SELECT COUNT(*) FROM missed_reqs m WHERE m.source_task_id = t.id AND m.status = 'open') AS missed_reqs_open_count
+               FROM tasks t
+               LEFT JOIN projects p ON p.id = t.project_id
+               WHERE t.stage = -1 AND t.project_id = ?
+               ORDER BY COALESCE(t.stage_entered_at, t.created_at) DESC, t.id DESC;""",
+            (project_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            """SELECT t.*,
+                      COALESCE(p.name, 'Vận hành chung') AS project_name,
+                      (SELECT COUNT(*) FROM missed_reqs m WHERE m.source_task_id = t.id AND m.status = 'open') AS missed_reqs_open_count
+               FROM tasks t
+               LEFT JOIN projects p ON p.id = t.project_id
+               WHERE t.stage = -1
+               ORDER BY COALESCE(t.stage_entered_at, t.created_at) DESC, t.id DESC;"""
+        ).fetchall()
     return [row_to_task_dict(r, cfg) for r in rows]
 
 
@@ -568,7 +596,7 @@ def load_open_missed_reqs(conn):
 
 
 def filter_kpi_tasks(tasks):
-    return [t for t in tasks if int(t.get("stage", 3)) == 3 or parse_float(t.get("act")) > 0]
+    return [t for t in tasks if int(t.get("stage", 3)) != -1 and (int(t.get("stage", 3)) == 3 or parse_float(t.get("act")) > 0)]
 
 
 # -------------------- Helpers --------------------
@@ -997,13 +1025,14 @@ def build_state_payload(month_key, cfg, codes=None, notice=None, syncing=False):
                       (SELECT COUNT(*) FROM missed_reqs m WHERE m.source_task_id = t.id AND m.status = 'open') AS missed_reqs_open_count
                FROM tasks t
                LEFT JOIN projects p ON p.id = t.project_id
-               WHERE t.month_key = ?
+               WHERE t.month_key = ? AND t.stage != -1
                ORDER BY t.start_date ASC, t.created_at ASC, t.id ASC;""",
             (month_key,),
         ).fetchall()
         tasks = [row_to_task_dict(r, cfg) for r in rows]
         projects = load_projects_payload(conn)
         open_live_tasks = load_open_live_tasks(conn, cfg)
+        backlog_tasks = load_backlog_tasks(conn, cfg)
         open_missed_reqs = load_open_missed_reqs(conn)
     finally:
         conn.close()
@@ -1031,6 +1060,7 @@ def build_state_payload(month_key, cfg, codes=None, notice=None, syncing=False):
         "tsv": build_tsv(tasks, cfg),
         "projects": projects,
         "open_live_tasks": open_live_tasks,
+        "backlog_tasks": backlog_tasks,
         "open_missed_reqs": open_missed_reqs,
     }
 
@@ -2009,12 +2039,13 @@ def handle_add(payload_str, cfg, codes):
     has_act = (act is not None and act > 0)
     nc_val = parse_float(data.get("nc_cost"), 0.0)
     month_key = data.get("month") or month_key_from_date(start_d)
+    task_month_key = "" if data.get("stage") is not None and int(data["stage"]) == -1 else month_key
     now_dt = dt.datetime.now()
     now_iso = now_dt.isoformat(timespec="seconds")
 
     # Infer entry_mode, stage, duration_tier
     if data.get("stage") is not None:
-        stage = max(0, min(3, int(data["stage"])))
+        stage = max(-1, min(3, int(data["stage"])))
         entry_mode = sanitize_cell(data.get("entry_mode") or ("retroactive" if stage == 3 and has_act else "live"))
     elif data.get("entry_mode"):
         entry_mode = sanitize_cell(data["entry_mode"])
@@ -2080,7 +2111,7 @@ def handle_add(payload_str, cfg, codes):
                     tid, project_id, data.get("parent_missed_req_id"), task_text, duration_tier, entry_mode,
                     stage, est, act, now_iso, now_iso, released_at,
                     release_outcome, now_iso,
-                    code, nc_val, start_d.isoformat(), end_d.isoformat(), month_key, now_iso,
+                    code, nc_val, ("" if stage == -1 else start_d.isoformat()), ("" if stage == -1 else end_d.isoformat()), task_month_key, now_iso,
                 ),
             )
             _record_stage_history(conn, "task", tid, None, STAGE_NAMES[stage], now_iso)
@@ -2092,13 +2123,14 @@ def handle_add(payload_str, cfg, codes):
                        ) VALUES (?, ?, ?, ?, 'open', NULL, NULL, NULL, ?, NULL);""",
                     (uuid.uuid4().hex[:8], tid, project_id, note, now_iso),
                 )
-            if stage < 3:
+            if 0 <= stage < 3:
                 _auto_reopen_project_if_needed(conn, project_id, now_iso)
             else:
                 _touch_project_for_retroactive(conn, project_id, end_d.isoformat())
-            _mark_daily_checkin_if_today(conn, start_d, end_d)
+            if stage != -1:
+                _mark_daily_checkin_if_today(conn, start_d, end_d)
 
-        total_cnt = conn.execute("SELECT COUNT(*) FROM tasks WHERE month_key = ?;", (month_key,)).fetchone()[0]
+        total_cnt = conn.execute("SELECT COUNT(*) FROM tasks WHERE month_key = ? AND stage != -1;", (month_key,)).fetchone()[0]
     finally:
         conn.close()
 
@@ -2153,7 +2185,7 @@ def handle_update(payload_str, cfg, codes):
 
         old_stage = int(row["stage"] if row["stage"] is not None else 3)
         if data.get("stage") is not None:
-            new_stage = max(0, min(3, int(data["stage"])))
+            new_stage = max(-1, min(3, int(data["stage"])))
         elif act_present and act is None and old_act is not None and old_stage == 3:
             new_stage = 1
         elif act_present and act is not None and act > 0 and old_stage < 3:
@@ -2179,6 +2211,10 @@ def handle_update(payload_str, cfg, codes):
                 release_outcome = sanitize_cell(data["release_outcome"]) or "clean"
             elif not release_outcome:
                 release_outcome = "clean"
+        elif new_stage == -1:
+            new_month_key = ""
+            released_at = None
+            release_outcome = None
         elif old_stage == 3 and new_stage < 3:
             released_at = None
             release_outcome = None
@@ -2203,7 +2239,7 @@ def handle_update(payload_str, cfg, codes):
             )
             if new_stage != old_stage:
                 _record_stage_history(conn, "task", tid, STAGE_NAMES.get(old_stage), STAGE_NAMES.get(new_stage), now_iso)
-                if old_stage == 3 and new_stage < 3:
+                if old_stage == 3 and 0 <= new_stage < 3:
                     _auto_reopen_project_if_needed(conn, project_id, now_iso)
             for note in missed_notes:
                 conn.execute(
@@ -2218,7 +2254,8 @@ def handle_update(payload_str, cfg, codes):
 
     syncing = maybe_auto_push(new_month_key, cfg) if (new_stage == 3 or (act is not None and act > 0)) else False
     label = f"dòng #{row_num}" if row_num else f"task {tid}"
-    return build_state_payload(new_month_key, cfg, codes=codes, notice=f"Đã lưu {label}", syncing=syncing)
+    resp_month = new_month_key or month_key
+    return build_state_payload(resp_month, cfg, codes=codes, notice=f"Đã lưu {label}", syncing=syncing)
 
 
 def handle_delete(arg_str, cfg, codes):
@@ -2444,7 +2481,7 @@ def handle_set_stage(payload_str, cfg, codes):
         raise ValueError("Thiếu 'id' của task.")
     if data.get("stage") is None:
         raise ValueError("Thiếu 'stage' (0..3).")
-    new_stage = max(0, min(3, int(data["stage"])))
+    new_stage = max(-1, min(3, int(data["stage"])))
     month_key = data.get("month") or dt.date.today().strftime("%Y-%m")
     now_iso = dt.datetime.now().isoformat(timespec="seconds")
     today_iso = dt.date.today().isoformat()
@@ -2467,17 +2504,21 @@ def handle_set_stage(payload_str, cfg, codes):
             if not end_date:
                 end_date = today_iso
             release_outcome = "has_missed_reqs" if missed_notes else (sanitize_cell(data.get("release_outcome") or "") or "clean")
+        elif new_stage == -1:
+            released_at = None
+            release_outcome = None
         elif old_stage == 3 and new_stage < 3:
             release_outcome = None
 
         target_month = row["month_key"] or month_key
+        new_db_month = "" if new_stage == -1 else target_month
         with conn:
             conn.execute(
                 """UPDATE tasks
                    SET stage = ?, act_hours = ?, stage_entered_at = ?, snooze_until = NULL,
-                       released_at = ?, release_outcome = ?, end_date = ?, updated_at = ?
+                       released_at = ?, release_outcome = ?, end_date = ?, month_key = ?, updated_at = ?
                    WHERE id = ?;""",
-                (new_stage, act, now_iso, released_at, release_outcome, end_date, now_iso, tid),
+                (new_stage, act, now_iso, released_at, release_outcome, end_date, new_db_month, now_iso, tid),
             )
             if new_stage != old_stage:
                 _record_stage_history(conn, "task", tid, STAGE_NAMES.get(old_stage), STAGE_NAMES.get(new_stage), now_iso)
@@ -2489,7 +2530,7 @@ def handle_set_stage(payload_str, cfg, codes):
                        ) VALUES (?, ?, ?, ?, 'open', NULL, NULL, NULL, ?, NULL);""",
                     (uuid.uuid4().hex[:8], tid, row["project_id"], note, now_iso),
                 )
-            if old_stage == 3 and new_stage < 3:
+            if old_stage == 3 and 0 <= new_stage < 3:
                 _auto_reopen_project_if_needed(conn, row["project_id"], now_iso)
             elif new_stage == 3:
                 _touch_project_for_retroactive(conn, row["project_id"], end_date or today_iso)
@@ -2652,6 +2693,56 @@ def main():
         print(json.dumps(handle_upsert_project(arg, cfg, codes), ensure_ascii=False))
     elif cmd == "set_stage":
         print(json.dumps(handle_set_stage(arg, cfg, codes), ensure_ascii=False))
+    elif cmd == "list_backlog":
+        req = json.loads(arg) if arg.startswith("{") else {}
+        pid = sanitize_cell(req.get("project_id") or req.get("projectId") or "") or None
+        c3 = _open_ready_db(cfg)
+        try:
+            print(json.dumps({"backlog": load_backlog_tasks(c3, cfg, project_id=pid)}, ensure_ascii=False))
+        finally:
+            c3.close()
+    elif cmd == "start_from_backlog":
+        req = json.loads(arg) if arg.startswith("{") else {"id": arg}
+        tid = sanitize_cell(req.get("id") or req.get("task_id") or "")
+        to_st = max(0, min(1, int(req.get("stage", 1))))
+        now_iso = dt.datetime.now().isoformat(timespec="seconds")
+        today_iso = dt.date.today().isoformat()
+        mk_now = req.get("month") or dt.date.today().strftime("%Y-%m")
+        c3 = _open_ready_db(cfg)
+        try:
+            row = c3.execute("SELECT * FROM tasks WHERE id = ?;", (tid,)).fetchone()
+            if not row:
+                raise ValueError(f"Không tìm thấy backlog task id={tid}.")
+            cols = {r[1] for r in c3.execute("PRAGMA table_info(tasks);").fetchall()}
+            with c3:
+                if "backlog_nudge_count" in cols:
+                    c3.execute(
+                        "UPDATE tasks SET stage = ?, start_date = ?, month_key = ?, stage_entered_at = ?, started_at = COALESCE(started_at, ?), backlog_nudge_count = 0, updated_at = ? WHERE id = ?;",
+                        (to_st, today_iso, mk_now, now_iso, now_iso, now_iso, tid),
+                    )
+                else:
+                    c3.execute(
+                        "UPDATE tasks SET stage = ?, start_date = ?, month_key = ?, stage_entered_at = ?, started_at = COALESCE(started_at, ?), updated_at = ? WHERE id = ?;",
+                        (to_st, today_iso, mk_now, now_iso, now_iso, now_iso, tid),
+                    )
+                _record_stage_history(c3, "task", tid, "backlog", STAGE_NAMES[to_st], now_iso)
+                _auto_reopen_project_if_needed(c3, row["project_id"], now_iso)
+        finally:
+            c3.close()
+        print(json.dumps(build_state_payload(mk_now, cfg, codes=codes, notice=f"Đã bắt đầu task từ Backlog"), ensure_ascii=False))
+    elif cmd == "drop_backlog_task":
+        req = json.loads(arg) if arg.startswith("{") else {"id": arg}
+        tid = sanitize_cell(req.get("id") or req.get("task_id") or "")
+        mk_now = req.get("month") or today_month
+        now_iso = dt.datetime.now().isoformat(timespec="seconds")
+        c3 = _open_ready_db(cfg)
+        try:
+            with c3:
+                c3.execute("DELETE FROM tasks WHERE id = ?;", (tid,))
+                _record_stage_history(c3, "task", tid, "backlog", "dropped", now_iso)
+        finally:
+            c3.close()
+        print(json.dumps(build_state_payload(mk_now, cfg, codes=codes, notice="Đã bỏ task Backlog"), ensure_ascii=False))
     elif cmd == "convert_missed_req":
         print(json.dumps(handle_convert_missed_req(arg, cfg, codes), ensure_ascii=False))
     elif cmd == "wont_do_missed_req":
