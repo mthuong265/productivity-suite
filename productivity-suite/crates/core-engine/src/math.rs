@@ -14,6 +14,7 @@ pub fn parse_iso(s: &str) -> Option<DateTime<FixedOffset>> {
 
 pub fn stage_name(stage: i64) -> &'static str {
     match stage {
+        -1 => "backlog",
         0 => "research",
         1 => "in_progress",
         2 => "finalize",
@@ -328,6 +329,8 @@ pub fn evaluate_candidates(
                     .get(t.id.as_str())
                     .map(|v| v.len())
                     .unwrap_or(0),
+                backlog_nudge_count: None,
+                next_review_days: None,
             },
             available_actions: actions,
         });
@@ -394,6 +397,8 @@ pub fn evaluate_candidates(
                 cap_hours: None,
                 elapsed_in_stage_hours: round2(elapsed_cal),
                 missed_reqs_open_count: open_reqs.len(),
+                backlog_nudge_count: None,
+                next_review_days: None,
             },
             available_actions: vec![
                 NudgeAction {
@@ -424,10 +429,12 @@ pub fn evaluate_candidates(
             .get(p.id.as_str())
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
-        let open_tasks_count = p_tasks.iter().filter(|t| t.stage < 3).count();
+        // Backlog tasks (stage == -1) do NOT count as active open tasks A_P
+        let open_tasks_count = p_tasks.iter().filter(|t| (0..=2).contains(&t.stage)).count();
         if open_tasks_count > 0 {
             continue;
         }
+        let has_non_backlog_tasks = p_tasks.iter().any(|t| t.stage >= 0);
         let open_debt_count: usize = p_tasks
             .iter()
             .filter_map(|t| open_reqs_by_task.get(t.id.as_str()).map(|v| v.len()))
@@ -440,7 +447,7 @@ pub fn evaluate_candidates(
         let snooze_until = p.snooze_until.as_deref().and_then(parse_iso);
 
         // 3a. Closing gate (project_ready_to_close)
-        if p.status == "active" && !p_tasks.is_empty() && open_debt_count == 0 {
+        if p.status == "active" && has_non_backlog_tasks && open_debt_count == 0 {
             let elapsed_work = delta_working_hours(t_last, now, cfg);
             if elapsed_work >= cfg.l_buffer_close
                 && is_eligible(
@@ -472,6 +479,8 @@ pub fn evaluate_candidates(
                         cap_hours: None,
                         elapsed_in_stage_hours: round2(delta_calendar_hours(t_last, now)),
                         missed_reqs_open_count: 0,
+                        backlog_nudge_count: None,
+                        next_review_days: None,
                     },
                     available_actions: vec![
                         NudgeAction {
@@ -560,11 +569,97 @@ pub fn evaluate_candidates(
                         cap_hours: None,
                         elapsed_in_stage_hours: round2(elapsed_cal),
                         missed_reqs_open_count: open_debt_count,
+                        backlog_nudge_count: None,
+                        next_review_days: None,
                     },
                     available_actions: actions,
                 });
             }
         }
+    }
+
+    // 4. Spaced-Repetition Backlog Review (stage == -1)
+    for t in tasks {
+        if t.stage != -1 {
+            continue;
+        }
+        if let Some(snooze) = t.snooze_until.as_deref().and_then(parse_iso) {
+            if now < snooze {
+                continue;
+            }
+        }
+        let ref_dt = t
+            .last_nudged_at
+            .as_deref()
+            .and_then(parse_iso)
+            .or_else(|| parse_iso(&t.stage_entered_at));
+        let Some(t_ref) = ref_dt else {
+            continue;
+        };
+        let k = t.backlog_nudge_count.max(0) as usize;
+        let interval_h = cfg
+            .backlog_intervals_hours
+            .get(k)
+            .copied()
+            .unwrap_or(1440.0);
+        let elapsed_cal = delta_calendar_hours(t_ref, now);
+        if elapsed_cal < interval_h {
+            continue;
+        }
+
+        // Gentle soft score in [1.0, 1.15] so active stuck tasks / closing gates always win argmax
+        let ratio = (elapsed_cal / interval_h) - 1.0;
+        let score = 1.0 + 0.05 * ratio.min(3.0);
+        let next_days: u32 = match k {
+            0 => 7,
+            1 => 14,
+            2 => 30,
+            _ => 60,
+        };
+        let proj_name = project_map
+            .get(t.project_id.as_str())
+            .map(|p| p.name.clone());
+
+        consider(NudgeCandidate {
+            nudge_id: format!("ndg_{}", Uuid::new_v4().simple()),
+            rule_code: "backlog_review".to_string(),
+            score: round2(score),
+            entity: NudgeEntity {
+                entity_type: "task".to_string(),
+                id: t.id.clone(),
+                title: t.title.clone(),
+                project_id: Some(t.project_id.clone()),
+                project_name: proj_name,
+                stage: Some(-1),
+                stage_name: Some("backlog".to_string()),
+                duration_tier: Some(t.duration_tier.clone()),
+            },
+            metrics: NudgeMetrics {
+                elapsed_working_hours: 0.0,
+                cap_hours: None,
+                elapsed_in_stage_hours: round2(elapsed_cal),
+                missed_reqs_open_count: 0,
+                backlog_nudge_count: Some(t.backlog_nudge_count),
+                next_review_days: Some(next_days),
+            },
+            available_actions: vec![
+                NudgeAction {
+                    action_id: "start_from_backlog".to_string(),
+                    label: "Bắt đầu làm ngay".to_string(),
+                    params: None,
+                },
+                NudgeAction {
+                    action_id: "snooze".to_string(),
+                    label: format!("Để sau ({next_days} ngày)"),
+                    params: Some(json!({ "hours": next_days * 24 })),
+                },
+                NudgeAction {
+                    action_id: "drop_backlog_task".to_string(),
+                    label: "Bỏ khỏi Backlog".to_string(),
+                    params: None,
+                },
+            ],
+        });
     }
 
     best

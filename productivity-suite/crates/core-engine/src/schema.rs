@@ -189,5 +189,123 @@ COMMIT;
         }
     }
 
+    let user_version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .map_err(|e| format!("Failed to read PRAGMA user_version: {e}"))?;
+
+    if user_version < 3 {
+        let has_backlog_col = has_column(conn, "tasks", "backlog_nudge_count")?;
+        let backlog_sel = if has_backlog_col {
+            "backlog_nudge_count"
+        } else {
+            "0"
+        };
+
+        let migration_v3_sql = format!(
+            r#"
+PRAGMA foreign_keys = OFF;
+BEGIN TRANSACTION;
+
+CREATE TABLE tasks_v3 (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    parent_missed_req_id TEXT,
+    title TEXT NOT NULL,
+    duration_tier TEXT NOT NULL DEFAULT 'standard'
+        CHECK (duration_tier IN ('fast_track', 'standard')),
+    entry_mode TEXT NOT NULL DEFAULT 'live'
+        CHECK (entry_mode IN ('live', 'retroactive')),
+    stage INTEGER NOT NULL DEFAULT 1
+        CHECK (stage IN (-1, 0, 1, 2, 3)),
+    est_hours REAL,
+    act_hours REAL,
+    stage_entered_at TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    released_at TEXT,
+    release_outcome TEXT
+        CHECK (release_outcome IS NULL OR release_outcome IN ('clean', 'has_missed_reqs')),
+    last_nudged_at TEXT,
+    snooze_until TEXT,
+    created_at TEXT NOT NULL,
+    kpi_code TEXT NOT NULL DEFAULT 'DGN-RF',
+    nc_cost REAL NOT NULL DEFAULT 0.0,
+    start_date TEXT,
+    end_date TEXT,
+    month_key TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL DEFAULT '',
+    backlog_nudge_count INTEGER NOT NULL DEFAULT 0
+);
+
+INSERT INTO tasks_v3 (
+    id, project_id, parent_missed_req_id, title, duration_tier, entry_mode,
+    stage, est_hours, act_hours, stage_entered_at, started_at, released_at,
+    release_outcome, last_nudged_at, snooze_until, created_at,
+    kpi_code, nc_cost, start_date, end_date, month_key, updated_at, backlog_nudge_count
+)
+SELECT
+    id, project_id, parent_missed_req_id, title, duration_tier, entry_mode,
+    stage, est_hours, act_hours, stage_entered_at, started_at, released_at,
+    release_outcome, last_nudged_at, snooze_until, created_at,
+    kpi_code, nc_cost, start_date, end_date, month_key, updated_at, {backlog_sel}
+FROM tasks;
+
+DROP TABLE tasks;
+ALTER TABLE tasks_v3 RENAME TO tasks;
+
+CREATE INDEX IF NOT EXISTS idx_tasks_active ON tasks(project_id, stage, stage_entered_at);
+CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key, stage);
+CREATE INDEX IF NOT EXISTS idx_tasks_backlog ON tasks(stage, project_id);
+
+CREATE TABLE nudge_logs_v3 (
+    id TEXT PRIMARY KEY,
+    rule_code TEXT NOT NULL
+        CHECK (rule_code IN (
+            'task_stuck',
+            'fast_track_cap',
+            'missed_req_untracked',
+            'project_stale',
+            'project_ready_to_close',
+            'daily_checkin',
+            'backlog_review'
+        )),
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('project', 'task', 'missed_req', 'system')),
+    entity_id TEXT NOT NULL,
+    score REAL NOT NULL,
+    generated_message TEXT NOT NULL,
+    available_actions_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'unread'
+        CHECK (status IN ('unread', 'read', 'resolved', 'dismissed')),
+    action_taken TEXT,
+    created_at TEXT NOT NULL,
+    read_at TEXT,
+    resolved_at TEXT
+);
+
+INSERT INTO nudge_logs_v3 (
+    id, rule_code, entity_type, entity_id, score, generated_message,
+    available_actions_json, status, action_taken, created_at, read_at, resolved_at
+)
+SELECT
+    id, rule_code, entity_type, entity_id, score, generated_message,
+    available_actions_json, status, action_taken, created_at, read_at, resolved_at
+FROM nudge_logs;
+
+DROP TABLE nudge_logs;
+ALTER TABLE nudge_logs_v3 RENAME TO nudge_logs;
+
+CREATE INDEX IF NOT EXISTS idx_nudge_logs_status ON nudge_logs(status, created_at DESC);
+
+PRAGMA user_version = 3;
+COMMIT;
+PRAGMA foreign_keys = ON;
+"#
+        );
+
+        if let Err(e) = conn.execute_batch(&migration_v3_sql) {
+            let _ = conn.execute_batch("ROLLBACK; PRAGMA foreign_keys = ON;");
+            return Err(format!("Failed to run Migration v3: {e}"));
+        }
+    }
+
     Ok(())
 }

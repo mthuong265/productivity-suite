@@ -109,7 +109,7 @@ impl CoreEngine {
         Ok(())
     }
 
-    /// Auto-reopen any closed project that currently has open tasks (`stage < 3`).
+    /// Auto-reopen any closed project that currently has active open tasks (`stage IN (0, 1, 2)`).
     pub fn run_auto_reopen(&self, now_iso: &str) -> Result<usize, String> {
         let mut stmt = self
             .conn
@@ -117,7 +117,7 @@ impl CoreEngine {
                 "SELECT p.id, p.status FROM projects p
                  WHERE p.status IN ('closed_completed', 'closed_dropped')
                    AND EXISTS (
-                     SELECT 1 FROM tasks t WHERE t.project_id = p.id AND t.stage < 3
+                     SELECT 1 FROM tasks t WHERE t.project_id = p.id AND t.stage IN (0, 1, 2)
                    )",
             )
             .map_err(|e| format!("Auto-reopen query failed: {e}"))?;
@@ -200,7 +200,8 @@ impl CoreEngine {
             "SELECT id, project_id, parent_missed_req_id, title, duration_tier, entry_mode,
                     stage, est_hours, act_hours, stage_entered_at, started_at, released_at,
                     release_outcome, last_nudged_at, snooze_until, created_at,
-                    kpi_code, nc_cost, start_date, end_date, month_key, updated_at
+                    kpi_code, nc_cost, start_date, end_date, month_key, updated_at,
+                    backlog_nudge_count
              FROM tasks WHERE 1=1",
         );
         let mut bind_vals: Vec<String> = Vec::new();
@@ -247,11 +248,17 @@ impl CoreEngine {
                     end_date: r.get(19)?,
                     month_key: r.get(20)?,
                     updated_at: r.get(21)?,
+                    backlog_nudge_count: r.get(22)?,
                 })
             })
             .map_err(|e| format!("Failed to query tasks: {e}"))?;
 
         Ok(rows.filter_map(Result::ok).collect())
+    }
+
+    pub fn list_backlog(&self, project_id: Option<&str>) -> Result<Vec<Task>, String> {
+        let all = self.list_tasks(project_id, None)?;
+        Ok(all.into_iter().filter(|t| t.stage == -1).collect())
     }
 
     pub fn list_missed_reqs(
@@ -323,16 +330,23 @@ impl CoreEngine {
             return Ok(None);
         };
 
-        // Mark last_nudged_at on the winning entity so cooldown takes effect immediately
-        let table = match cand.entity.entity_type.as_str() {
-            "task" => "tasks",
-            "missed_req" => "missed_reqs",
-            "project" => "projects",
-            _ => "",
-        };
-        if !table.is_empty() {
-            let sql = format!("UPDATE {table} SET last_nudged_at = ?1 WHERE id = ?2");
-            let _ = self.conn.execute(&sql, params![now_iso, cand.entity.id]);
+        // Mark last_nudged_at (and increment backlog_nudge_count for spaced repetition)
+        if cand.rule_code == "backlog_review" {
+            let _ = self.conn.execute(
+                "UPDATE tasks SET last_nudged_at = ?1, backlog_nudge_count = backlog_nudge_count + 1 WHERE id = ?2",
+                params![now_iso, cand.entity.id],
+            );
+        } else {
+            let table = match cand.entity.entity_type.as_str() {
+                "task" => "tasks",
+                "missed_req" => "missed_reqs",
+                "project" => "projects",
+                _ => "",
+            };
+            if !table.is_empty() {
+                let sql = format!("UPDATE {table} SET last_nudged_at = ?1 WHERE id = ?2");
+                let _ = self.conn.execute(&sql, params![now_iso, cand.entity.id]);
+            }
         }
 
         self.pending_candidates
@@ -701,8 +715,9 @@ impl CoreEngine {
         let stage = if is_retro {
             3 // Rule 4.1: retroactive goes straight to stage 3 (released)
         } else {
-            payload.task.stage.unwrap_or(1).clamp(0, 3)
+            payload.task.stage.unwrap_or(1).clamp(-1, 3)
         };
+        let is_backlog = stage == -1;
         let released_at: Option<String> = if stage == 3 {
             Some(t_done_iso.clone())
         } else {
@@ -722,6 +737,8 @@ impl CoreEngine {
                         }
                     }),
             )
+        } else if is_backlog {
+            None
         } else {
             payload.task.release_outcome.clone()
         };
@@ -734,37 +751,37 @@ impl CoreEngine {
             .filter(|s| !s.is_empty())
             .unwrap_or("DGN-RF");
         let nc_cost = payload.task.nc_cost.unwrap_or(0.0);
-        let start_date = payload
-            .task
-            .start_date
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .unwrap_or_else(|| today.clone());
-        let end_date = payload
-            .task
-            .end_date
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .or_else(|| {
-                if stage == 3 {
-                    Some(start_date.clone())
-                } else {
-                    None
-                }
-            });
-        let month_key: String = start_date.chars().take(7).collect();
+        let (start_date, end_date, month_key): (Option<String>, Option<String>, String) =
+            if is_backlog {
+                (None, None, String::new())
+            } else {
+                let sd = payload
+                    .task
+                    .start_date
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| today.clone());
+                let ed = payload
+                    .task
+                    .end_date
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| if stage == 3 { Some(sd.clone()) } else { None });
+                let mk: String = sd.chars().take(7).collect();
+                (Some(sd), ed, mk)
+            };
 
         self.conn
             .execute(
                 "INSERT INTO tasks
                  (id, project_id, parent_missed_req_id, title, duration_tier, entry_mode, stage,
                   est_hours, act_hours, stage_entered_at, started_at, released_at, release_outcome,
-                  created_at, kpi_code, nc_cost, start_date, end_date, month_key, updated_at)
-                 VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                  created_at, kpi_code, nc_cost, start_date, end_date, month_key, updated_at, backlog_nudge_count)
+                 VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0)",
                 params![
                     task_id,
                     project_id,
@@ -791,7 +808,7 @@ impl CoreEngine {
 
         self.record_stage_history("task", &task_id, None, stage_name(stage), &now_iso)?;
 
-        if !is_retro && stage < 3 {
+        if !is_retro && (0..=2).contains(&stage) {
             self.run_auto_reopen(&now_iso)?;
         }
 
@@ -1155,6 +1172,75 @@ impl CoreEngine {
                 }
                 msg = format!("Snoozed until {until_iso}");
             }
+            "start_from_backlog" => {
+                let (cur_stage, project_id): (i64, String) = self
+                    .conn
+                    .query_row(
+                        "SELECT stage, project_id FROM tasks WHERE id = ?1",
+                        params![payload.entity_id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .map_err(|e| format!("Task not found: {e}"))?;
+                let target_stage = payload
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("stage"))
+                    .and_then(|v| v.as_i64())
+                    .filter(|s| *s == 0 || *s == 1)
+                    .unwrap_or(1);
+                let month_key: String = today.chars().take(7).collect();
+                self.conn
+                    .execute(
+                        "UPDATE tasks
+                         SET stage = ?1,
+                             started_at = ?2,
+                             stage_entered_at = ?2,
+                             start_date = ?3,
+                             month_key = ?4,
+                             updated_at = ?2,
+                             snooze_until = NULL,
+                             backlog_nudge_count = 0
+                         WHERE id = ?5",
+                        params![target_stage, now_iso, today, month_key, payload.entity_id],
+                    )
+                    .map_err(|e| format!("Failed to start backlog task: {e}"))?;
+                self.conn
+                    .execute(
+                        "UPDATE projects SET last_activity_at = ?1 WHERE id = ?2",
+                        params![now_iso, project_id],
+                    )
+                    .map_err(|e| format!("Failed to update project activity: {e}"))?;
+                self.record_stage_history(
+                    "task",
+                    &payload.entity_id,
+                    Some(stage_name(cur_stage)),
+                    stage_name(target_stage),
+                    &now_iso,
+                )?;
+                self.run_auto_reopen(&now_iso)?;
+                msg = format!("Started backlog task in {}", stage_name(target_stage));
+            }
+            "drop_backlog_task" => {
+                let cur_stage: i64 = self
+                    .conn
+                    .query_row(
+                        "SELECT stage FROM tasks WHERE id = ?1",
+                        params![payload.entity_id],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| format!("Task not found: {e}"))?;
+                self.conn
+                    .execute("DELETE FROM tasks WHERE id = ?1", params![payload.entity_id])
+                    .map_err(|e| format!("Failed to drop backlog task: {e}"))?;
+                self.record_stage_history(
+                    "task",
+                    &payload.entity_id,
+                    Some(stage_name(cur_stage)),
+                    "dropped",
+                    &now_iso,
+                )?;
+                msg = "Dropped task from Backlog".to_string();
+            }
             other => return Err(format!("Unsupported nudge action: {other}")),
         }
 
@@ -1191,6 +1277,10 @@ impl CoreEngine {
         let filtered: Vec<&Task> = tasks
             .iter()
             .filter(|t| {
+                // Backlog tasks (stage == -1) are strictly excluded from KPI & SLA stats
+                if t.stage == -1 {
+                    return false;
+                }
                 let ref_iso = t.released_at.as_deref().unwrap_or(&t.created_at);
                 let Some(ref_dt) = parse_iso(ref_iso) else {
                     return true;

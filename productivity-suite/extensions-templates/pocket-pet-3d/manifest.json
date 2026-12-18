@@ -1,10 +1,10 @@
 {
   "title": "Pocket Pet 3D — Mochi",
-  "version": "2.31.16",
+  "version": "2.36.5",
   "keyword": "pet3d",
   "mode": "webview",
   "icon": "icon.svg",
-  "description": "Three.js 3D glossy virtual pet handheld with dangling charms, pixel-art LCD, GenZ Pixel AI Chat, 8-form Customizer, LV 50+ Xianxia Cultivation System (18 Realms x 10 Layers + Tribulation Lightning), Ubuntu music-chill & Task Board sync",
+  "description": "Three.js 3D glossy virtual pet handheld with dangling charms, pixel-art LCD, GenZ Pixel AI Chat, 8-form Customizer, LV 50+ Xianxia Cultivation System (18 Realms x 10 Layers + Tribulation Lightning), Ubuntu music-chill, Task Board sync & Mochi Booth 3D Photobooth (WebSocket phone camera, film color grading, instant phone print transfer)",
   "entry": "ui.html",
   "backend": "backend.py",
   "ai_hint": [

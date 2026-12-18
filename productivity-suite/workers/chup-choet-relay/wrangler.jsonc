@@ -1,0 +1,25 @@
+{
+  "name": "chup-choet-relay",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-18",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "BOOTH_ROOM",
+        "class_name": "BoothRoom"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["BoothRoom"]
+    }
+  ]
+}

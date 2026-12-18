@@ -4309,6 +4309,18 @@ fn core_list_tasks(
 }
 
 #[tauri::command]
+fn core_list_backlog(
+    project_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<core_engine::Task>, String> {
+    let eng = state
+        .core_engine
+        .lock()
+        .map_err(|_| "CoreEngine lock failed.".to_string())?;
+    eng.list_backlog(project_id.as_deref())
+}
+
+#[tauri::command]
 fn core_list_missed_reqs(
     project_id: Option<String>,
     status: Option<String>,
@@ -4589,6 +4601,7 @@ pub fn run() {
             core_execute_nudge_action,
             core_list_projects,
             core_list_tasks,
+            core_list_backlog,
             core_list_missed_reqs,
             core_get_kpi_summary,
             core_get_db_path,

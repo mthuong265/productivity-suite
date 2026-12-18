@@ -155,6 +155,13 @@ from modules.cultivation import *  # noqa: E402,F401,F403
 from modules.music import *  # noqa: E402,F401,F403
 from modules.tv_proxy import *  # noqa: E402,F401,F403
 from modules.funfact import get_daily_funfact  # noqa: E402
+from modules.chup_choet import (  # noqa: E402
+    run_chup_choet_server,
+    start_booth_server,
+    start_booth_tunnel,
+    stop_booth_server,
+    get_booth_status,
+)
 
 FORM_NAMES = {
     "egg":       "Trứng Pastel",
@@ -272,7 +279,7 @@ def read_task_board_snapshot():
                 rows = conn.execute(
                     """SELECT title, kpi_code, start_date, end_date, est_hours, act_hours, nc_cost, updated_at, created_at
                        FROM tasks
-                       WHERE month_key = ? AND (stage = 3 OR COALESCE(act_hours, 0) > 0)
+                       WHERE month_key = ? AND stage != -1 AND (stage = 3 OR COALESCE(act_hours, 0) > 0)
                        ORDER BY start_date ASC, created_at ASC, id ASC""",
                     (month_key,),
                 ).fetchall()
@@ -784,7 +791,7 @@ def build_payload(pet, sys_info, tb_info, notice="", music_info=None):
 # MOCHI CORE BRIDGE (Shared SQLite core.db v2 + Local Nudge/Check-in)
 # ============================================================
 CORE_DB_PATH = DATA_DIR / "mochi_core.json"
-CORE_STAGE_NAMES = {0: "research", 1: "in_progress", 2: "finalize", 3: "released"}
+CORE_STAGE_NAMES = {-1: "backlog", 0: "research", 1: "in_progress", 2: "finalize", 3: "released"}
 
 def get_shared_core_db(init_schema: bool = True):
     SHARED_CORE_DB.parent.mkdir(parents=True, exist_ok=True)
@@ -1085,10 +1092,10 @@ def _core_upsert_project_and_task(parsed, db):
     raw_nc = _pick("nc_cost")
     nc_cost = float(raw_nc) if raw_nc is not None else 0.0
     raw_start = str(_pick("start_date") or "").strip()[:10]
-    start_date = raw_start if len(raw_start) == 10 else today_iso
+    start_date = raw_start if len(raw_start) == 10 else ("" if stage == -1 else today_iso)
     raw_end = str(_pick("end_date") or "").strip()[:10]
     end_date = raw_end if len(raw_end) == 10 else (start_date if stage == 3 else None)
-    month_key = start_date[:7] if len(start_date) >= 7 else now_dt.strftime("%Y-%m")
+    month_key = "" if stage == -1 else (start_date[:7] if len(start_date) >= 7 else now_dt.strftime("%Y-%m"))
 
     conn = get_shared_core_db(init_schema=True)
     try:
@@ -1113,7 +1120,7 @@ def _core_upsert_project_and_task(parsed, db):
         pstatus = proj_row["status"]
 
         # Project auto-reopen / activity rules (Core v2 spec)
-        if stage < 3 and pstatus != "active":
+        if 0 <= stage < 3 and pstatus != "active":
             is_closed = str(pstatus).startswith("closed")
             conn.execute(
                 """UPDATE projects
@@ -1131,21 +1138,28 @@ def _core_upsert_project_and_task(parsed, db):
 
         task_id = _pick("task_id", "id")
         existing = conn.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone() if task_id else None
+        if not existing:
+            raw_title = str(_pick("title") or "").strip()
+            if raw_title and stage == -1:
+                existing = conn.execute(
+                    "SELECT * FROM tasks WHERE project_id = ? AND LOWER(TRIM(title)) = LOWER(?) ORDER BY updated_at DESC LIMIT 1;",
+                    (pid, raw_title),
+                ).fetchone()
         if existing:
             old_stage = int(existing["stage"] if existing["stage"] is not None else 1)
             new_est = est_h if raw_est is not None else float(existing["est_hours"] or 0.0)
             new_act = act_h if raw_act is not None else float(existing["act_hours"] or 0.0)
             new_kpi = kpi_code if _pick("kpi_code", "code") is not None else (existing["kpi_code"] or "DGN-RF")
             new_nc = nc_cost if raw_nc is not None else float(existing["nc_cost"] or 0.0)
-            new_start = raw_start if len(raw_start) == 10 else (existing["start_date"] or start_date)
-            rel_at = now_iso if stage >= 3 else existing["released_at"]
+            new_start = "" if stage == -1 else (raw_start if len(raw_start) == 10 else (existing["start_date"] or start_date))
+            rel_at = None if stage == -1 else (now_iso if stage >= 3 else existing["released_at"])
             if len(raw_end) == 10:
                 end_d = raw_end
             elif stage >= 3 and not existing["end_date"]:
                 end_d = today_iso
             else:
                 end_d = existing["end_date"]
-            new_mk = (existing["month_key"] or "").strip() or (new_start[:7] if len(new_start) >= 7 else month_key)
+            new_mk = "" if stage == -1 else ((existing["month_key"] or "").strip() or (new_start[:7] if len(new_start) >= 7 else month_key))
             conn.execute(
                 """UPDATE tasks
                    SET stage = ?, est_hours = ?, act_hours = ?, stage_entered_at = ?,
@@ -1156,6 +1170,10 @@ def _core_upsert_project_and_task(parsed, db):
                  rel_at, outcome, new_kpi, new_nc, new_start, end_d, new_mk, now_iso, existing["id"]),
             )
             if stage != old_stage:
+                if stage == -1:
+                    cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks);").fetchall()}
+                    if "backlog_nudge_count" in cols:
+                        conn.execute("UPDATE tasks SET backlog_nudge_count = 0 WHERE id = ?;", (existing["id"],))
                 conn.execute(
                     "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, ?, ?, ?);",
                     (uuid.uuid4().hex[:10], existing["id"], CORE_STAGE_NAMES.get(old_stage, "in_progress"), CORE_STAGE_NAMES.get(stage, "in_progress"), now_iso),
@@ -1211,10 +1229,43 @@ def _core_mutate_task_or_project(tid=None, pid=None, aid=""):
             if row:
                 cur_st = int(row["stage"] if row["stage"] is not None else 1)
                 new_st = cur_st
+                if aid == "drop_backlog_task":
+                    conn.execute("DELETE FROM tasks WHERE id = ?;", (tid,))
+                    conn.execute(
+                        "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, 'backlog', 'dropped', ?);",
+                        (uuid.uuid4().hex[:10], tid, now_iso),
+                    )
+                    conn.commit()
+                    return
+                if aid == "start_from_backlog":
+                    new_st = 1
+                    mk_now = today_iso[:7]
+                    conn.execute(
+                        "UPDATE tasks SET stage = ?, stage_entered_at = ?, started_at = COALESCE(started_at, ?), start_date = ?, month_key = ?, updated_at = ? WHERE id = ?;",
+                        (new_st, now_iso, now_iso, today_iso, mk_now, now_iso, tid),
+                    )
+                    conn.execute(
+                        "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, ?, ?, ?);",
+                        (uuid.uuid4().hex[:10], tid, CORE_STAGE_NAMES.get(cur_st, "backlog"), CORE_STAGE_NAMES.get(new_st, "in_progress"), now_iso),
+                    )
+                    # Auto-reopen project if closed
+                    proj_id_row = row["project_id"]
+                    if proj_id_row and proj_id_row != "proj_general":
+                        prow_b = conn.execute("SELECT status FROM projects WHERE id = ?;", (proj_id_row,)).fetchone()
+                        if prow_b and str(prow_b["status"] or "") != "active":
+                            old_ps = str(prow_b["status"])
+                            is_cl = old_ps.startswith("closed")
+                            conn.execute(
+                                "UPDATE projects SET status = 'active', status_entered_at = ?, last_activity_at = ?, reopen_count = reopen_count + ?, closed_at = CASE WHEN ? THEN NULL ELSE closed_at END WHERE id = ?;",
+                                (now_iso, now_iso, 1 if is_cl else 0, 1 if is_cl else 0, proj_id_row),
+                            )
+                    _mark_daily_checkin_reported(conn)
+                    conn.commit()
+                    return
                 if aid == "next_stage":
                     new_st = min(3, cur_st + 1)
                 elif aid == "prev_stage":
-                    new_st = max(0, cur_st - 1)
+                    new_st = max(-1, cur_st - 1)
                 elif aid in ("release", "release_clean", "release_task"):
                     new_st = 3
                 elif aid in ("clear_missed", "create_missed_task", "wont_do"):
@@ -1295,7 +1346,8 @@ def build_morning_brief(db, logs=None, now_dt=None):
     dt = now_dt or datetime.now()
     today_iso = dt.strftime("%Y-%m-%d")
     all_tasks = db.get("tasks", [])
-    open_tasks = [t for t in all_tasks if int(t.get("stage", 1)) < 3]
+    open_tasks = [t for t in all_tasks if 0 <= int(t.get("stage", 1)) < 3]
+    backlog_tasks = [t for t in all_tasks if int(t.get("stage", 1)) == -1]
     nudge_list = logs if logs is not None else apply_stale_check(db)
     pending_nudges = [n for n in nudge_list if n.get("status") in ("unread", "read") and not n.get("stale")]
     sla_task_ids = {
@@ -1341,6 +1393,7 @@ def build_morning_brief(db, logs=None, now_dt=None):
         "date_key": today_iso,
         "date_label": dt.strftime("%d/%m"),
         "open_count": len(open_tasks),
+        "backlog_count": len(backlog_tasks),
         "logged_today_count": logged_today_count,
         "overdue_count": len(overdue_tasks),
         "overdue_titles": [t.get("title") or "Task không tên" for t in overdue_tasks[:2]],
@@ -1368,6 +1421,8 @@ def apply_stale_check(db):
                     stale = True
                 if rc == "missed_req_untracked" and not t.get("missed_req_notes"):
                     stale = True
+                if rc == "backlog_review" and int(t.get("stage", 1)) != -1:
+                    stale = True
             if pid and pid in projs_by_id:
                 p = projs_by_id[pid]
                 p_st = str(p.get("status") or "")
@@ -1386,10 +1441,13 @@ def build_core_payload(db):
     pending = [n for n in logs if n.get("status") in ("unread", "read") and not n.get("stale")]
     unread = [n for n in pending if n.get("status") == "unread"]
     all_tasks = db.get("tasks", [])[:60]
-    open_tasks = [t for t in all_tasks if int(t.get("stage", 1)) < 3]
+    open_tasks = [t for t in all_tasks if 0 <= int(t.get("stage", 1)) < 3]
+    backlog_tasks = [t for t in all_tasks if int(t.get("stage", 1)) == -1]
     return {
         "existing_projects": db.get("projects", []),
         "open_tasks": open_tasks,
+        "backlog_tasks": backlog_tasks,
+        "backlog_count": len(backlog_tasks),
         "all_tasks": all_tasks,
         "nudge_logs": logs[:40],
         "pending_nudge": unread[0] if unread else None,
@@ -1406,6 +1464,10 @@ def build_core_payload(db):
 def main():
     if len(sys.argv) > 2 and sys.argv[1] == "_tv_proxy":
         _run_tv_proxy_server(int(sys.argv[2]))
+        return
+
+    if len(sys.argv) > 5 and sys.argv[1] == "_chup_choet":
+        run_chup_choet_server(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5])
         return
 
     if len(sys.argv) > 2 and sys.argv[1] == "_sfx":
@@ -1430,6 +1492,22 @@ def main():
         clip = read_clipboard_text()
         url, vid = extract_youtube_id(clip)
         print(json.dumps({"ok": True, "url": url, "video_id": vid}, ensure_ascii=False))
+        return
+
+    if cmd == "booth_start":
+        print(json.dumps(start_booth_server(), ensure_ascii=False))
+        return
+
+    if cmd == "booth_tunnel":
+        print(json.dumps(start_booth_tunnel(), ensure_ascii=False))
+        return
+
+    if cmd == "booth_status":
+        print(json.dumps(get_booth_status(), ensure_ascii=False))
+        return
+
+    if cmd == "booth_stop":
+        print(json.dumps(stop_booth_server(), ensure_ascii=False))
         return
 
     if cmd == "yt_next":
@@ -2019,6 +2097,20 @@ def main():
     elif cmd == "core_context":
         db = load_core_db()
         print(json.dumps({"ok": True, "core": build_core_payload(db)}, ensure_ascii=False))
+        return
+
+    elif cmd == "core_list_backlog":
+        db = load_core_db()
+        try:
+            req = json.loads(arg or "{}")
+        except Exception:
+            req = {}
+        filter_pid = str(req.get("projectId") or req.get("project_id") or "").strip()
+        items = [
+            t for t in db.get("tasks", [])
+            if int(t.get("stage", 1)) == -1 and (not filter_pid or t.get("project_id") == filter_pid)
+        ]
+        print(json.dumps({"ok": True, "backlog": items, "count": len(items)}, ensure_ascii=False))
         return
 
     elif cmd == "core_ingest":

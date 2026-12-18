@@ -365,7 +365,7 @@ mod tests {
             .conn()
             .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(user_ver, 2);
+        assert_eq!(user_ver, 3);
         assert_eq!(journal.to_lowercase(), "wal");
 
         // Verify proj_general exists and is ongoing
@@ -446,5 +446,167 @@ mod tests {
         let _ = fs::remove_file(&db_path);
         let _ = fs::remove_file(db_path.with_extension("db-wal"));
         let _ = fs::remove_file(db_path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn backlog_stage_minus_one_spaced_repetition_and_kpi_isolation() {
+        let mut eng = CoreEngine::open_in_memory().unwrap();
+        let user_ver: i64 = eng
+            .conn()
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(user_ver, 3);
+
+        let t0 = dt("2026-12-01T09:00:00+07:00");
+        // Create & close a finite project first
+        let first = eng
+            .ingest_parsed_chat(
+                IngestParsedChatPayload {
+                    project: Some(IngestProject {
+                        name: "Portal".to_string(),
+                        match_id: Some("prj_portal".to_string()),
+                        project_type: Some("finite".to_string()),
+                        intent: None,
+                        parent_project_id: None,
+                    }),
+                    task: IngestTask {
+                        title: "Initial release".to_string(),
+                        entry_mode: Some("live".to_string()),
+                        stage: Some(3),
+                        est_hours: Some(8.0),
+                        act_hours: Some(8.0),
+                        duration_tier: Some("fast_track".to_string()),
+                        release_outcome: Some("clean".to_string()),
+                        missed_req_notes: vec![],
+                        done_at: Some("2026-12-01T17:00:00+07:00".to_string()),
+                        kpi_code: None,
+                        nc_cost: None,
+                        start_date: None,
+                        end_date: None,
+                    },
+                    checkin_meta: None,
+                },
+                t0,
+            )
+            .unwrap();
+
+        eng.execute_nudge_action(
+            ExecuteNudgeActionPayload {
+                action_id: "close_project".to_string(),
+                entity_type: "project".to_string(),
+                entity_id: first.project_id.clone(),
+                nudge_id: None,
+                params: None,
+            },
+            dt("2026-12-02T10:00:00+07:00"),
+        )
+        .unwrap();
+
+        // Add a backlog task (stage = -1) to the closed project
+        let bl = eng
+            .ingest_parsed_chat(
+                IngestParsedChatPayload {
+                    project: Some(IngestProject {
+                        name: "Portal".to_string(),
+                        match_id: Some("prj_portal".to_string()),
+                        project_type: Some("finite".to_string()),
+                        intent: None,
+                        parent_project_id: None,
+                    }),
+                    task: IngestTask {
+                        title: "Nice-to-have animation".to_string(),
+                        entry_mode: Some("live".to_string()),
+                        stage: Some(-1),
+                        est_hours: Some(4.0),
+                        act_hours: None,
+                        duration_tier: Some("fast_track".to_string()),
+                        release_outcome: None,
+                        missed_req_notes: vec![],
+                        done_at: None,
+                        kpi_code: None,
+                        nc_cost: None,
+                        start_date: None,
+                        end_date: None,
+                    },
+                    checkin_meta: None,
+                },
+                dt("2026-12-03T10:00:00+07:00"),
+            )
+            .unwrap();
+
+        // Must NOT reopen closed project, and must NOT have start_date/month_key or pollute KPI
+        let projs = eng.list_projects(None).unwrap();
+        let portal = projs.iter().find(|p| p.id == "prj_portal").unwrap();
+        assert_eq!(portal.status, "closed_completed");
+
+        let backlog = eng.list_backlog(Some("prj_portal")).unwrap();
+        assert_eq!(backlog.len(), 1);
+        assert_eq!(backlog[0].stage, -1);
+        assert_eq!(backlog[0].start_date, None);
+        assert_eq!(backlog[0].month_key, "");
+
+        let kpi = eng.get_kpi_summary(None, None).unwrap();
+        assert_eq!(kpi.total_tasks, 1); // Only the released task, NOT the backlog task
+
+        // Spaced repetition: 2 days later -> too early (< 3d)
+        assert!(eng
+            .evaluate_heartbeat(dt("2026-12-05T10:00:00+07:00"), false)
+            .unwrap()
+            .is_none());
+
+        // 3 days later -> triggers 1st backlog_review (count 0 -> 1, next_review_days = 7)
+        let c1 = eng
+            .evaluate_heartbeat(dt("2026-12-06T10:00:00+07:00"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c1.rule_code, "backlog_review");
+        assert_eq!(c1.entity.stage, Some(-1));
+        assert_eq!(c1.entity.stage_name.as_deref(), Some("backlog"));
+        assert_eq!(c1.metrics.next_review_days, Some(7));
+
+        // 4 days after 1st nudge -> still quiet (needs 7 days now)
+        assert!(eng
+            .evaluate_heartbeat(dt("2026-12-10T10:00:00+07:00"), false)
+            .unwrap()
+            .is_none());
+
+        // 7 days after 1st nudge -> triggers 2nd backlog_review (count 1 -> 2, next_review_days = 14)
+        let c2 = eng
+            .evaluate_heartbeat(dt("2026-12-13T10:00:00+07:00"), false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(c2.rule_code, "backlog_review");
+        assert_eq!(c2.metrics.backlog_nudge_count, Some(1));
+        assert_eq!(c2.metrics.next_review_days, Some(14));
+
+        // Starting from backlog activates task (stage 1, sets start_date/month_key) & auto-reopens project
+        let start_t = dt("2026-12-14T09:00:00+07:00");
+        eng.execute_nudge_action(
+            ExecuteNudgeActionPayload {
+                action_id: "start_from_backlog".to_string(),
+                entity_type: "task".to_string(),
+                entity_id: bl.task_id.clone(),
+                nudge_id: Some(c2.nudge_id.clone()),
+                params: None,
+            },
+            start_t,
+        )
+        .unwrap();
+
+        assert!(eng.list_backlog(Some("prj_portal")).unwrap().is_empty());
+        let active_tasks = eng.list_tasks(Some("prj_portal"), None).unwrap();
+        let started = active_tasks.iter().find(|t| t.id == bl.task_id).unwrap();
+        assert_eq!(started.stage, 1);
+        assert_eq!(started.start_date.as_deref(), Some("2026-12-14"));
+        assert_eq!(started.month_key, "2026-12");
+
+        let portal_after = eng
+            .list_projects(None)
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == "prj_portal")
+            .unwrap();
+        assert_eq!(portal_after.status, "active");
+        assert_eq!(portal_after.reopen_count, 1);
     }
 }

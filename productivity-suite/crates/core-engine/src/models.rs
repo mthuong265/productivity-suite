@@ -23,6 +23,7 @@ pub struct SlaConfig {
     pub cooldown_fast_track_working: f64,
     pub cooldown_standard_cal: f64,
     pub cooldown_project_cal: f64,
+    pub backlog_intervals_hours: Vec<f64>,
 }
 
 impl Default for SlaConfig {
@@ -46,6 +47,8 @@ impl Default for SlaConfig {
             cooldown_fast_track_working: 4.0,
             cooldown_standard_cal: 72.0,
             cooldown_project_cal: 336.0,
+            // Spaced-repetition memory curve: 3d -> 7d -> 14d -> 30d -> 60d
+            backlog_intervals_hours: vec![72.0, 168.0, 336.0, 720.0, 1440.0],
         }
     }
 }
@@ -97,6 +100,8 @@ pub struct Task {
     pub month_key: String,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default)]
+    pub backlog_nudge_count: i64,
 }
 
 fn default_kpi_code() -> String {
@@ -201,6 +206,10 @@ pub struct NudgeMetrics {
     pub cap_hours: Option<f64>,
     pub elapsed_in_stage_hours: f64,
     pub missed_reqs_open_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backlog_nudge_count: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_review_days: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
