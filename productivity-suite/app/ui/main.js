@@ -40,6 +40,7 @@ const historyPreviewText = document.getElementById("history-preview-text");
 const historyInfoRows = document.getElementById("history-info-rows");
 const historyMetaEl = document.getElementById("history-meta");
 const histEditBtn = document.getElementById("hist-edit-btn");
+const histSaveBtn = document.getElementById("hist-save-btn");
 const histCopyBtn = document.getElementById("hist-copy-btn");
 const histConfBtn = document.getElementById("hist-conf-btn");
 const histPinBtn = document.getElementById("hist-pin-btn");
@@ -48,6 +49,8 @@ const histFilterWrap = document.getElementById("hist-filter-wrap");
 const histFilterBtn = document.getElementById("hist-filter-btn");
 const histFilterLabel = document.getElementById("hist-filter-label");
 const histFilterMenu = document.getElementById("hist-filter-menu");
+const histImgCtxMenu = document.getElementById("hist-img-ctx-menu");
+const histCtxPinBtn = document.getElementById("hist-ctx-pin");
 
 const scratchpadView = document.getElementById("scratchpad-view");
 const scratchpadInput = document.getElementById("scratchpad-input");
@@ -373,6 +376,7 @@ function switchView(view, opts = {}) {
   const prevView = appEl.dataset.view;
   appEl.dataset.view = view;
   closeActionPanel();
+  closeHistImgCtxMenu();
   if (!opts.silent && prevView && prevView !== view) {
     // Launch pixel wave immediately on the outgoing view (if enabled in Settings),
     // then reveal the incoming view ~115ms later right as the wave crest sweeps across.
@@ -1074,15 +1078,27 @@ async function applyPaletteFilter() {
   // 2. Smart Context Predictions (+ Highlighted Selection Quote suggestion when query is empty)
   let contextItems = [];
   if (!q && activePrimarySelection) {
-    const snippet = activePrimarySelection.replace(/\s+/g, " ").trim().slice(0, 52);
+    const cleanSelection = activePrimarySelection.replace(/\s+/g, " ").trim();
+    const snippet = cleanSelection.slice(0, 52);
+    const ellipsis = cleanSelection.length > 52 ? "…" : "";
     contextItems.push({
       kind: "ai_quote",
       id: "ai.quote_selection",
-      title: `Ask AI about "${snippet}${activePrimarySelection.length > 52 ? "…" : ""}"`,
+      title: `Ask AI about "${snippet}${ellipsis}"`,
       payload: activePrimarySelection,
       category: "Selected Text",
       icon: "sparkles",
       tag: "Quote → AI",
+      enabled: true,
+    });
+    contextItems.push({
+      kind: "translate",
+      id: "translate.selection",
+      title: `Translate "${snippet}${ellipsis}"`,
+      query: cleanSelection,
+      category: "Selected Text",
+      icon: "languages",
+      tag: "Google Translate",
       enabled: true,
     });
   }
@@ -1285,9 +1301,64 @@ histFilterMenu.addEventListener("click", (e) => {
   searchInput.focus();
 });
 
+function closeHistImgCtxMenu() {
+  if (histImgCtxMenu) histImgCtxMenu.classList.add("hidden");
+}
+
+function openHistImgCtxMenu(clientX, clientY) {
+  const active = historyItems[historySelectedIndex];
+  if (!histImgCtxMenu || !active || !active.image_path) return;
+  if (histCtxPinBtn) {
+    histCtxPinBtn.textContent = active.pinned ? "Unpin" : "Pin";
+  }
+  histImgCtxMenu.classList.remove("hidden");
+  const w = histImgCtxMenu.offsetWidth || 175;
+  const h = histImgCtxMenu.offsetHeight || 165;
+  const left = Math.max(8, Math.min(window.innerWidth - w - 8, clientX));
+  const top = Math.max(8, Math.min(window.innerHeight - h - 8, clientY));
+  histImgCtxMenu.style.left = `${left}px`;
+  histImgCtxMenu.style.top = `${top}px`;
+}
+
+if (historyPreviewImgWrap) {
+  historyPreviewImgWrap.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    openHistImgCtxMenu(e.clientX, e.clientY);
+  });
+}
+
+if (histImgCtxMenu) {
+  histImgCtxMenu.addEventListener("click", async (e) => {
+    const btn = e.target.closest(".hist-ctx-item");
+    if (!btn) return;
+    const action = btn.dataset.ctx;
+    const cur = historyItems[historySelectedIndex];
+    closeHistImgCtxMenu();
+    if (!cur || !cur.image_path) return;
+
+    if (action === "edit") {
+      const url = await getHistoryImageUrl(cur.id);
+      if (url) imageEditor.open(url);
+    } else if (action === "save") {
+      runAsyncTask("save_history_image_to_file", { id: cur.id });
+    } else if (action === "copy") {
+      runAsyncTask("copy_history_item", { id: cur.id });
+    } else if (action === "pin") {
+      await invoke("toggle_pin_history_item", { id: cur.id });
+      await refreshHistory();
+    } else if (action === "delete") {
+      await invoke("delete_history_item", { id: cur.id });
+      await refreshHistory();
+    }
+  });
+}
+
 document.addEventListener("click", (e) => {
   if (!histFilterWrap.contains(e.target)) {
     closeHistFilterMenu();
+  }
+  if (histImgCtxMenu && !histImgCtxMenu.contains(e.target)) {
+    closeHistImgCtxMenu();
   }
 });
 
@@ -1420,6 +1491,13 @@ function buildHistoryRow(item, idx, pendingThumbs = null) {
     selectHistoryIndex(idx);
     runAsyncTask("copy_history_item", { id: item.id });
   });
+  if (item.image_path) {
+    row.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      selectHistoryIndex(idx);
+      openHistImgCtxMenu(e.clientX, e.clientY);
+    });
+  }
   return row;
 }
 
@@ -1502,6 +1580,7 @@ function updateHistoryPreview() {
     historyMetaEl.textContent = `${active.image_width || "?"}×${active.image_height || "?"} · ${kb} KB`;
     histConfBtn.classList.add("hidden");
     histEditBtn.classList.remove("hidden");
+    histSaveBtn.classList.remove("hidden");
 
     infoRows.push(["Type", "Image"]);
     infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
@@ -1515,6 +1594,7 @@ function updateHistoryPreview() {
     historyMetaEl.textContent = col.label;
     histConfBtn.classList.add("hidden");
     histEditBtn.classList.add("hidden");
+    histSaveBtn.classList.add("hidden");
 
     infoRows.push(["Type", "Color"]);
     infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
@@ -1542,6 +1622,7 @@ function updateHistoryPreview() {
     historyMetaEl.textContent = `${active.char_count} chars`;
     histConfBtn.classList.add("hidden");
     histEditBtn.classList.add("hidden");
+    histSaveBtn.classList.add("hidden");
 
     infoRows.push(["Type", type === "email" ? "Email" : "Link"]);
     infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
@@ -1553,6 +1634,7 @@ function updateHistoryPreview() {
     historyMetaEl.textContent = `${active.char_count} chars`;
     histConfBtn.classList.remove("hidden");
     histEditBtn.classList.add("hidden");
+    histSaveBtn.classList.add("hidden");
 
     infoRows.push(["Type", active.html ? "Rich Text" : "Text"]);
     infoRows.push(["Copied", formatCopiedTime(active.timestamp_secs)]);
@@ -1611,6 +1693,8 @@ function renderHistory() {
     historyPreviewText.textContent = "";
     historyInfoRows.innerHTML = "";
     historyMetaEl.textContent = "0 items";
+    histEditBtn.classList.add("hidden");
+    histSaveBtn.classList.add("hidden");
     return;
   }
 
@@ -1622,7 +1706,8 @@ function renderHistory() {
 
 async function runAsyncTask(cmdName, args = {}) {
   setStatus("loading", "Working...");
-  const isPicker = cmdName === "pick_and_convert_file";
+  const isPicker =
+    cmdName === "pick_and_convert_file" || cmdName === "save_history_image_to_file";
   if (isPicker) pickerOpen = true;
   try {
     const msg = await invoke(cmdName, args);
@@ -1824,6 +1909,20 @@ function openActionPanel() {
               if (cur) runAsyncTask("copy_history_item", { id: cur.id });
             },
           },
+          ...(historyItems[historySelectedIndex]?.image_path
+            ? [
+                {
+                  label: "Save Image...",
+                  shortcut: "Ctrl+S",
+                  run: () => {
+                    const cur = historyItems[historySelectedIndex];
+                    if (cur && cur.image_path) {
+                      runAsyncTask("save_history_image_to_file", { id: cur.id });
+                    }
+                  },
+                },
+              ]
+            : []),
           {
             label: "Convert to Confluence",
             shortcut: "Ctrl+Shift+↵",
@@ -2186,6 +2285,13 @@ histEditBtn.addEventListener("click", async () => {
   if (url) imageEditor.open(url);
 });
 
+histSaveBtn.addEventListener("click", () => {
+  const cur = historyItems[historySelectedIndex];
+  if (cur && cur.image_path) {
+    runAsyncTask("save_history_image_to_file", { id: cur.id });
+  }
+});
+
 // Event bindings
 searchInput.addEventListener("input", handleSearchChange);
 searchInput.addEventListener("compositionupdate", handleSearchChange);
@@ -2283,7 +2389,9 @@ window.addEventListener("keydown", async (event) => {
 
   if (event.key === "Escape") {
     event.preventDefault();
-    if (!histFilterMenu.classList.contains("hidden")) {
+    if (histImgCtxMenu && !histImgCtxMenu.classList.contains("hidden")) {
+      closeHistImgCtxMenu();
+    } else if (!histFilterMenu.classList.contains("hidden")) {
       closeHistFilterMenu();
     } else if (imageEditor.isOpen()) {
       imageEditor.close();
@@ -2330,6 +2438,9 @@ window.addEventListener("keydown", async (event) => {
       } else {
         runAsyncTask("copy_history_item", { id: cur.id });
       }
+    } else if (ctrl && key === "s" && cur && cur.image_path) {
+      event.preventDefault();
+      runAsyncTask("save_history_image_to_file", { id: cur.id });
     } else if (ctrl && key === "p" && cur) {
       event.preventDefault();
       await invoke("toggle_pin_history_item", { id: cur.id });

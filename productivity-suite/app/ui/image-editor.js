@@ -21,6 +21,7 @@ export function createImageEditor({ invoke, setStatus, setKeepOpen, getImeMode, 
   const sizeValEl = document.getElementById("img-ed-size-val");
   const undoBtn = document.getElementById("img-ed-undo");
   const cancelBtn = document.getElementById("img-ed-cancel");
+  const saveBtn = document.getElementById("img-ed-save");
   const copyBtn = document.getElementById("img-ed-copy");
 
   let isOpen = false;
@@ -778,6 +779,27 @@ export function createImageEditor({ invoke, setStatus, setKeepOpen, getImeMode, 
   undoBtn.addEventListener("click", undo);
   cancelBtn.addEventListener("click", () => close());
 
+  async function saveToFile() {
+    if (!sourceCanvas || !saveBtn) return;
+    if (pendingCrop) applyPendingCrop();
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+    try {
+      const finalCanvas = renderFullResCanvas();
+      const dataUrl = finalCanvas.toDataURL("image/png");
+      const msg = await invoke("save_edited_image_data_url", { dataUrl });
+      setStatus("done", msg);
+    } catch (err) {
+      const msg = String(err);
+      setStatus(msg.includes("cancelled") ? "default" : "error", msg);
+    } finally {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save PNG";
+    }
+  }
+
+  if (saveBtn) saveBtn.addEventListener("click", saveToFile);
+
   copyBtn.addEventListener("click", async () => {
     if (!sourceCanvas) return;
     if (pendingCrop) applyPendingCrop();
@@ -863,6 +885,11 @@ export function createImageEditor({ invoke, setStatus, setKeepOpen, getImeMode, 
       if (event.key === "]" && (tool === "text" || annotations[selectedIdx]?.type === "text")) {
         event.preventDefault();
         applyTextSize(textSize + 4);
+        return true;
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        saveToFile();
         return true;
       }
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {

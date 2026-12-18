@@ -974,7 +974,7 @@ fn export_scratchpad_txt(
         .unwrap_or_else(|_| PathBuf::from("/tmp"));
     let default_dest = base_dir.join(format!("note-{stamp}.txt"));
 
-    state.dialog_open.store(true, Ordering::SeqCst);
+    let was_fs = prepare_window_for_dialog(&app, &state);
     let dest_opt = save_file_native("Save Scratchpad as .txt", &default_dest, "txt");
     let result = match dest_opt {
         Some(mut dest) => {
@@ -989,6 +989,11 @@ fn export_scratchpad_txt(
         None => Err("Save cancelled.".to_string()),
     };
     restore_window_after_dialog(&app, &state);
+    if was_fs {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_fullscreen(true);
+        }
+    }
     result
 }
 
@@ -2148,6 +2153,126 @@ fn base64_decode_bytes(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+fn default_image_save_path(prefix: &str) -> PathBuf {
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let base_dir = std::env::var("HOME")
+        .map(|h| {
+            let home = PathBuf::from(&h);
+            let pics = home.join("Pictures");
+            if pics.is_dir() {
+                return pics;
+            }
+            let downloads = home.join("Downloads");
+            if downloads.is_dir() {
+                return downloads;
+            }
+            home
+        })
+        .unwrap_or_else(|_| PathBuf::from("/tmp"));
+    base_dir.join(format!("{prefix}-{stamp}.png"))
+}
+
+async fn run_async_png_save_dialog(
+    app: &AppHandle,
+    state: &AppState,
+    title: &str,
+    default_dest: &PathBuf,
+) -> Option<PathBuf> {
+    state.dialog_open.store(true, Ordering::SeqCst);
+    let mut was_fs = false;
+    if let Some(win) = app.get_webview_window("main") {
+        was_fs = win.is_fullscreen().unwrap_or(false);
+        let _ = win.set_always_on_top(false);
+        if was_fs {
+            let _ = win.set_fullscreen(false);
+        }
+        let _ = win.hide();
+    }
+    let _ = tauri::async_runtime::spawn_blocking(|| {
+        std::thread::sleep(Duration::from_millis(60));
+    })
+    .await;
+
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter("PNG Image", &["png"]);
+    if let Some(name) = default_dest.file_name().and_then(|s| s.to_str()) {
+        dialog = dialog.set_file_name(name);
+    }
+    if let Some(parent) = default_dest.parent() {
+        dialog = dialog.set_directory(parent);
+    }
+    let picked = dialog.save_file().await.map(|f| f.path().to_path_buf());
+
+    restore_window_after_dialog(app, state);
+    if was_fs {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.set_fullscreen(true);
+        }
+    }
+    picked
+}
+
+#[tauri::command]
+async fn save_history_image_to_file(
+    id: u64,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let png_bytes = {
+        let store = state
+            .history
+            .lock()
+            .map_err(|_| "History lock failed.".to_string())?;
+        let item = store
+            .get(id)
+            .ok_or_else(|| "History item not found.".to_string())?;
+        let img_path = item
+            .image_path
+            .as_deref()
+            .ok_or_else(|| "Selected history item is not an image.".to_string())?;
+        fs::read(img_path).map_err(|e| format!("Failed to read image: {e}"))?
+    };
+
+    let default_dest = default_image_save_path("clipboard");
+    match run_async_png_save_dialog(&app, &state, "Save Clipboard Image as PNG", &default_dest).await
+    {
+        Some(mut dest) => {
+            if dest.extension().is_none() {
+                dest.set_extension("png");
+            }
+            fs::write(&dest, &png_bytes).map_err(|e| format!("Failed to save image: {e}"))?;
+            Ok(format!("Saved image to {}", dest.display()))
+        }
+        None => Err("Save cancelled.".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn save_edited_image_data_url(
+    data_url: String,
+    state: State<'_, AppState>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let b64 = data_url
+        .strip_prefix("data:image/png;base64,")
+        .unwrap_or(data_url.as_str());
+    let png_bytes = base64_decode_bytes(b64)?;
+
+    let default_dest = default_image_save_path("edited-clipboard");
+    match run_async_png_save_dialog(&app, &state, "Save Edited Image as PNG", &default_dest).await
+    {
+        Some(mut dest) => {
+            if dest.extension().is_none() {
+                dest.set_extension("png");
+            }
+            fs::write(&dest, &png_bytes).map_err(|e| format!("Failed to save image: {e}"))?;
+            Ok(format!("Saved image to {}", dest.display()))
+        }
+        None => Err("Save cancelled.".to_string()),
+    }
+}
+
 #[tauri::command]
 fn copy_edited_image_data_url(
     data_url: String,
@@ -2277,6 +2402,20 @@ fn save_file_native(title: &str, default_path: &PathBuf, ext: &str) -> Option<Pa
         dialog = dialog.set_directory(parent);
     }
     dialog.save_file()
+}
+
+fn prepare_window_for_dialog(app: &AppHandle, state: &AppState) -> bool {
+    state.dialog_open.store(true, Ordering::SeqCst);
+    let mut was_fs = false;
+    if let Some(win) = app.get_webview_window("main") {
+        was_fs = win.is_fullscreen().unwrap_or(false);
+        let _ = win.set_always_on_top(false);
+        if was_fs {
+            let _ = win.set_fullscreen(false);
+            let _ = win.hide();
+        }
+    }
+    was_fs
 }
 
 fn restore_window_after_dialog(app: &AppHandle, state: &AppState) {
@@ -4419,6 +4558,8 @@ pub fn run() {
             copy_history_item,
             get_history_image_data_url,
             copy_edited_image_data_url,
+            save_history_image_to_file,
+            save_edited_image_data_url,
             get_file_thumbnail_data_url,
             convert_history_item_to_confluence,
             toggle_pin_history_item,
