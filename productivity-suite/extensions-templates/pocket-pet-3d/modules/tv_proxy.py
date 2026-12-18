@@ -1,11 +1,18 @@
 """Mini TV YouTube resolver, stream cache, local Range proxy & clipboard extractor."""
+import hashlib
+import http.client
 import json
 import os
+import random
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -71,19 +78,204 @@ def ensure_ytdlp_cmd():
 
 
 TV_PROXY_META = DATA_DIR / "tv_proxy.json"
-TV_PROXY_VER = 10
+TV_PROXY_VER = 12
 YT_STREAM_CACHE = DATA_DIR / "yt_stream_cache.json"
+
+# Upstream chunking & head cache tuning for instant seek on long YouTube videos (>5 min)
+_FIRST_CHUNK_BYTES = 512 * 1024       # 512 KB initial burst -> minimal TTFB on seek/start
+_SECOND_CHUNK_BYTES = 2 * 1024 * 1024 # 2 MB ramp-up chunk
+_STEADY_CHUNK_BYTES = 4 * 1024 * 1024 # 4 MB steady chunks (bypasses open-ended CDN throttling)
+_HEAD_CACHE_MAX = 1024 * 1024         # Cache first 1 MB (ftyp/moov/sidx atoms) in RAM for 0ms re-reads
+
+
+def _parse_range_header(range_hdr: str, total_len: int):
+    """Parse HTTP Range header ('bytes=start-end' or 'bytes=start-'). Returns (start, end) or None."""
+    if not range_hdr:
+        return None
+    m = re.match(r"^bytes=(\d*)-(\d*)$", range_hdr.strip())
+    if not m:
+        return None
+    s_raw, e_raw = m.group(1), m.group(2)
+    if not s_raw and not e_raw:
+        return None
+    if not s_raw:
+        # Suffix range: bytes=-N
+        suffix = int(e_raw)
+        if suffix <= 0 or total_len <= 0:
+            return None
+        start = max(0, total_len - suffix)
+        end = total_len - 1
+        return start, end
+    start = int(s_raw)
+    if e_raw:
+        end = int(e_raw)
+        if total_len > 0:
+            end = min(end, total_len - 1)
+    else:
+        end = (total_len - 1) if total_len > 0 else -1
+    return start, end
+
+
+def _extract_total_len(headers) -> int:
+    cr = headers.get("Content-Range") or ""
+    if "/" in cr:
+        tail = cr.split("/")[-1].strip()
+        if tail.isdigit():
+            return int(tail)
+    cl = headers.get("Content-Length") or ""
+    if cl.isdigit():
+        return int(cl)
+    return 0
+
+
+class _UpstreamPool:
+    """Thread-safe HTTP/1.1 Keep-Alive connection pool for fast bounded Range fetches.
+    Automatically falls back to urllib when a system HTTP/HTTPS proxy is configured."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._pools = {}  # (scheme, host, port) -> list[HTTPConnection]
+        self._ssl_ctx = ssl.create_default_context()
+        self._ssl_ctx.check_hostname = False
+        self._ssl_ctx.verify_mode = ssl.CERT_NONE
+        self._use_urllib = bool(urllib.request.getproxies())
+
+    def _acquire(self, scheme: str, host: str, port: int):
+        key = (scheme, host, port)
+        with self._lock:
+            lst = self._pools.get(key)
+            if lst:
+                return lst.pop()
+        if scheme == "https":
+            conn = http.client.HTTPSConnection(host, port, timeout=12, context=self._ssl_ctx)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=12)
+        return conn
+
+    def _release(self, scheme: str, host: str, port: int, conn):
+        if conn is None or conn.sock is None:
+            return
+        key = (scheme, host, port)
+        with self._lock:
+            lst = self._pools.setdefault(key, [])
+            if len(lst) < 6:
+                lst.append(conn)
+            else:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+
+    def open_range(self, url: str, ua: str, range_val: str):
+        """Open a GET request with Range header.
+        Returns (status, headers_dict, reader_obj, release_fn, final_url)."""
+        hdrs = {
+            "User-Agent": ua or "Mozilla/5.0",
+            "Accept-Encoding": "identity",
+            "Connection": "keep-alive",
+        }
+        if range_val:
+            hdrs["Range"] = range_val
+
+        if self._use_urllib:
+            req = urllib.request.Request(url, headers=hdrs, method="GET")
+            resp = urllib.request.urlopen(req, timeout=14)
+            final_url = resp.geturl() or url
+            hmap = {k.lower(): v for k, v in resp.headers.items()}
+            def _close_urllib(keep=False):
+                try:
+                    resp.close()
+                except Exception:
+                    pass
+            return resp.status, hmap, resp, _close_urllib, final_url
+
+        cur_url = url
+        for _hop in range(5):
+            parsed = urllib.parse.urlsplit(cur_url)
+            scheme = (parsed.scheme or "https").lower()
+            host = parsed.hostname or ""
+            port = parsed.port or (443 if scheme == "https" else 80)
+            path = parsed.path or "/"
+            if parsed.query:
+                path = f"{path}?{parsed.query}"
+
+            last_exc = None
+            for attempt in range(2):
+                conn = self._acquire(scheme, host, port)
+                try:
+                    conn.request("GET", path, headers=hdrs)
+                    resp = conn.getresponse()
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    if attempt == 1:
+                        raise last_exc
+            else:
+                raise last_exc or OSError("upstream_failed")
+
+            hmap = {k.lower(): v for k, v in resp.getheaders()}
+            if resp.status in (301, 302, 303, 307, 308) and hmap.get("location"):
+                loc = urllib.parse.urljoin(cur_url, hmap["location"])
+                try:
+                    resp.read()
+                except Exception:
+                    pass
+                if hmap.get("connection", "").lower() != "close":
+                    self._release(scheme, host, port, conn)
+                else:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                cur_url = loc
+                continue
+
+            if resp.status >= 400:
+                try:
+                    resp.read()
+                except Exception:
+                    pass
+                if hmap.get("connection", "").lower() != "close":
+                    self._release(scheme, host, port, conn)
+                else:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                raise urllib.error.HTTPError(cur_url, resp.status, resp.reason, resp.headers, None)
+
+            def _make_release(_scheme=scheme, _host=host, _port=port, _conn=conn, _resp=resp, _hmap=hmap):
+                def _rel(keep=True):
+                    if keep and not _resp.isclosed():
+                        # Only reuse if fully drained
+                        keep = False
+                    if keep and _hmap.get("connection", "").lower() != "close":
+                        self._release(_scheme, _host, _port, _conn)
+                    else:
+                        try:
+                            _conn.close()
+                        except Exception:
+                            pass
+                return _rel
+
+            return resp.status, hmap, resp, _make_release(), cur_url
+
+        raise OSError("too_many_redirects")
 
 
 def _run_tv_proxy_server(port: int):
-    """Proven urllib-based HTTP/1.1 local CORS proxy (full system-proxy/TLS support)
-    with fast 16KB chunk streaming, TCP_NODELAY, and safe GET-based HEAD probing."""
+    """High-speed HTTP/1.1 local CORS proxy with Keep-Alive upstream pooling,
+    adaptive bounded Range chunking (512KB -> 2MB -> 4MB) to bypass YouTube CDN
+    throttling on long videos, and 1MB RAM header cache for instant seeking."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-    import socket
-    import threading
-    import urllib.error
 
     store = {}
+    store_lock = threading.Lock()
+    upstream = _UpstreamPool()
     last_activity = [time.time()]
 
     def watchdog():
@@ -114,10 +306,13 @@ def _run_tv_proxy_server(port: int):
             self.send_header("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges")
             self.send_header("Cache-Control", "no-store")
 
-        def _send_empty(self, code: int):
+        def _send_empty(self, code: int, extra_headers=None):
             try:
                 self.send_response(code)
                 self._cors()
+                if extra_headers:
+                    for k, v in extra_headers.items():
+                        self.send_header(k, v)
                 self.send_header("Content-Length", "0")
                 self.send_header("Connection", "close")
                 self.end_headers()
@@ -138,14 +333,21 @@ def _run_tv_proxy_server(port: int):
                 except Exception:
                     data = {}
                 tok = hashlib.sha1(f"{time.time()}{random.random()}".encode()).hexdigest()[:12]
-                store[tok] = {
-                    "v": data.get("v") or "",
-                    "a": data.get("a") or "",
-                    "ua": data.get("ua") or "Mozilla/5.0",
-                }
-                if len(store) > 32:
-                    oldest = next(iter(store))
-                    store.pop(oldest, None)
+                with store_lock:
+                    store[tok] = {
+                        "v": data.get("v") or "",
+                        "a": data.get("a") or "",
+                        "ua": data.get("ua") or "Mozilla/5.0",
+                        "v_len": int(data.get("v_len") or 0),
+                        "a_len": int(data.get("a_len") or 0),
+                        "v_ct": data.get("v_ct") or "",
+                        "a_ct": data.get("a_ct") or "",
+                        "v_head": bytearray(),
+                        "a_head": bytearray(),
+                    }
+                    if len(store) > 16:
+                        oldest = next(iter(store))
+                        store.pop(oldest, None)
                 body = json.dumps({"ok": True, "token": tok}).encode("utf-8")
                 self.send_response(200)
                 self._cors()
@@ -156,6 +358,27 @@ def _run_tv_proxy_server(port: int):
                 self.wfile.write(body)
                 return
             self._send_empty(404)
+
+        def _ensure_meta(self, entry: dict, kind: str):
+            """Ensure total_len & content_type are cached for this stream."""
+            len_k, ct_k = f"{kind}_len", f"{kind}_ct"
+            if entry.get(len_k, 0) > 0 and entry.get(ct_k):
+                return entry[len_k], entry[ct_k]
+            target = entry.get(kind) or ""
+            status, hmap, resp, rel, final_url = upstream.open_range(target, entry.get("ua"), "bytes=0-0")
+            try:
+                resp.read()
+                rel(keep=True)
+            except Exception:
+                rel(keep=False)
+            if final_url and final_url != target:
+                entry[kind] = final_url
+            total = _extract_total_len({"Content-Range": hmap.get("content-range", ""), "Content-Length": hmap.get("content-length", "")})
+            ct = hmap.get("content-type") or ("audio/mp4" if kind == "a" else "video/mp4")
+            if total > 0:
+                entry[len_k] = total
+            entry[ct_k] = ct
+            return total, ct
 
         def _proxy_stream(self, head_only: bool = False):
             last_activity[0] = time.time()
@@ -169,91 +392,167 @@ def _run_tv_proxy_server(port: int):
                 if not head_only:
                     self.wfile.write(body)
                 return
+
             parts = self.path.strip("/").split("/")
-            if len(parts) == 3 and parts[0] == "s" and parts[1] in store and parts[2] in ("v", "a"):
-                entry = store[parts[1]]
-                target = entry.get(parts[2])
-                if not target:
-                    self._send_empty(404)
+            if not (len(parts) == 3 and parts[0] == "s" and parts[2] in ("v", "a")):
+                self._send_empty(404)
+                return
+
+            with store_lock:
+                entry = store.get(parts[1])
+            if not entry or not entry.get(parts[2]):
+                self._send_empty(404)
+                return
+
+            kind = parts[2]
+            ua = entry.get("ua") or "Mozilla/5.0"
+            head_key = f"{kind}_head"
+
+            try:
+                total_len, content_type = self._ensure_meta(entry, kind)
+            except urllib.error.HTTPError as he:
+                self._send_empty(he.code)
+                return
+            except Exception:
+                self._send_empty(502)
+                return
+
+            if head_only:
+                self.send_response(200)
+                self._cors()
+                if content_type:
+                    self.send_header("Content-Type", content_type)
+                if total_len > 0:
+                    self.send_header("Content-Length", str(total_len))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                return
+
+            range_hdr = self.headers.get("Range")
+            parsed_rng = _parse_range_header(range_hdr, total_len) if range_hdr else None
+            if range_hdr and parsed_rng is None:
+                self._send_empty(416, {"Content-Range": f"bytes */{total_len}"})
+                return
+
+            if parsed_rng is not None:
+                req_start, req_end = parsed_rng
+                if total_len > 0 and (req_start >= total_len or req_start > req_end):
+                    self._send_empty(416, {"Content-Range": f"bytes */{total_len}"})
                     return
-                hdrs = {
-                    "User-Agent": entry.get("ua") or "Mozilla/5.0",
-                    "Accept-Encoding": "identity",
-                }
-                if head_only:
-                    hdrs["Range"] = "bytes=0-0"
-                elif self.headers.get("Range"):
-                    hdrs["Range"] = self.headers["Range"]
+                is_partial = True
+            else:
+                req_start = 0
+                req_end = (total_len - 1) if total_len > 0 else -1
+                is_partial = False
+
+            # Fallback for streams without known total_len (rare)
+            if total_len <= 0 or req_end < 0:
                 try:
-                    import socket as _sock
-                    self.connection.setsockopt(_sock.IPPROTO_TCP, _sock.TCP_NODELAY, 1)
-                except Exception:
-                    pass
-                req = urllib.request.Request(target, headers=hdrs, method="GET")
-                try:
-                    _resp_obj = None
-                    for _attempt in range(2):
-                        try:
-                            _resp_obj = urllib.request.urlopen(req, timeout=15)
-                            break
-                        except urllib.error.HTTPError:
-                            raise
-                        except Exception:
-                            if _attempt == 1:
-                                raise
-                            time.sleep(0.15)
-                    with _resp_obj as resp:
-                        if head_only:
-                            self.send_response(200)
-                            self._cors()
-                            ct = resp.headers.get("Content-Type")
-                            if ct:
-                                self.send_header("Content-Type", ct)
-                            cr = resp.headers.get("Content-Range") or ""
-                            total_len = cr.split("/")[-1].strip() if "/" in cr else (resp.headers.get("Content-Length") or "")
-                            if total_len.isdigit():
-                                self.send_header("Content-Length", total_len)
-                            self.send_header("Accept-Ranges", "bytes")
-                            self.send_header("Connection", "close")
-                            self.end_headers()
-                            return
-                        self.send_response(resp.status)
-                        self._cors()
-                        for k in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
-                            val = resp.headers.get(k)
-                            if val:
-                                self.send_header(k, val)
-                        if not resp.headers.get("Accept-Ranges"):
-                            self.send_header("Accept-Ranges", "bytes")
-                        self.send_header("Connection", "close")
-                        self.end_headers()
-                        while True:
-                            chunk = resp.read(65536)
-                            if not chunk:
-                                break
-                            try:
-                                self.wfile.write(chunk)
-                                last_activity[0] = time.time()
-                            except (BrokenPipeError, ConnectionResetError, OSError):
-                                break
-                except urllib.error.HTTPError as he:
+                    status, hmap, resp, rel, final_url = upstream.open_range(entry[kind], ua, range_hdr or "")
+                    if final_url and final_url != entry[kind]:
+                        entry[kind] = final_url
+                    self.send_response(status)
+                    self._cors()
+                    for k in ("content-type", "content-length", "content-range", "accept-ranges"):
+                        if hmap.get(k):
+                            self.send_header(k.title(), hmap[k])
+                    if not hmap.get("accept-ranges"):
+                        self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
                     try:
-                        self.send_response(he.code)
-                        self._cors()
-                        if he.headers:
-                            for k in ("Content-Range", "Accept-Ranges"):
-                                v = he.headers.get(k)
-                                if v:
-                                    self.send_header(k, v)
-                        self.send_header("Content-Length", "0")
-                        self.send_header("Connection", "close")
-                        self.end_headers()
-                    except Exception:
-                        pass
+                        while True:
+                            buf = resp.read(16384)
+                            if not buf:
+                                break
+                            self.wfile.write(buf)
+                            last_activity[0] = time.time()
+                        rel(keep=True)
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        rel(keep=False)
+                except urllib.error.HTTPError as he:
+                    self._send_empty(he.code)
                 except Exception:
                     self._send_empty(502)
                 return
-            self._send_empty(404)
+
+            resp_len = req_end - req_start + 1
+            headers_sent = False
+            cur = req_start
+            chunk_idx = 0
+
+            def _send_stream_headers():
+                nonlocal headers_sent
+                if headers_sent:
+                    return
+                self.send_response(206 if is_partial else 200)
+                self._cors()
+                if content_type:
+                    self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(resp_len))
+                if is_partial:
+                    self.send_header("Content-Range", f"bytes {req_start}-{req_end}/{total_len}")
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                headers_sent = True
+
+            try:
+                # 1. Serve instantly from RAM head_cache if request starts inside cached prefix (0..1MB)
+                head_buf = entry.get(head_key)
+                if head_buf and cur < len(head_buf):
+                    avail_end = min(req_end, len(head_buf) - 1)
+                    _send_stream_headers()
+                    self.wfile.write(memoryview(head_buf)[cur : avail_end + 1])
+                    cur = avail_end + 1
+                    last_activity[0] = time.time()
+
+                # 2. Stream remaining bytes in fast bounded upstream Range chunks over Keep-Alive pool
+                while cur <= req_end:
+                    if chunk_idx == 0:
+                        win = _FIRST_CHUNK_BYTES
+                    elif chunk_idx == 1:
+                        win = _SECOND_CHUNK_BYTES
+                    else:
+                        win = _STEADY_CHUNK_BYTES
+                    c_end = min(req_end, cur + win - 1)
+                    status, hmap, resp, rel, final_url = upstream.open_range(
+                        entry[kind], ua, f"bytes={cur}-{c_end}"
+                    )
+                    if final_url and final_url != entry[kind]:
+                        entry[kind] = final_url
+                    _send_stream_headers()
+                    wrote_any = False
+                    client_gone = False
+                    try:
+                        while True:
+                            buf = resp.read(16384)
+                            if not buf:
+                                break
+                            wrote_any = True
+                            # Populate sequential RAM head cache for first 1MB (ftyp/moov/sidx)
+                            if head_buf is not None and cur == len(head_buf) and len(head_buf) < _HEAD_CACHE_MAX:
+                                need = _HEAD_CACHE_MAX - len(head_buf)
+                                head_buf.extend(buf[:need])
+                            self.wfile.write(buf)
+                            cur += len(buf)
+                            last_activity[0] = time.time()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        client_gone = True
+                    finally:
+                        rel(keep=not client_gone)
+                    if client_gone or not wrote_any:
+                        break
+                    chunk_idx += 1
+            except urllib.error.HTTPError as he:
+                if not headers_sent:
+                    self._send_empty(he.code)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+            except Exception:
+                if not headers_sent:
+                    self._send_empty(502)
 
         def do_HEAD(self):
             self._proxy_stream(head_only=True)
@@ -267,8 +566,7 @@ def _run_tv_proxy_server(port: int):
 
 
 def _ensure_tv_proxy_port():
-    """Return port of running local CORS proxy (v2), spawning detached daemon if needed."""
-    import socket
+    """Return port of running local CORS proxy, spawning detached daemon if needed."""
     try:
         if TV_PROXY_META.exists():
             meta = json.loads(TV_PROXY_META.read_text(encoding="utf-8"))
@@ -304,12 +602,18 @@ def _ensure_tv_proxy_port():
     return 0
 
 
-def _wrap_via_cors_proxy(stream_url: str, audio_url: str = None, ua: str = "Mozilla/5.0"):
+def _wrap_via_cors_proxy(stream_url: str, audio_url: str = None, ua: str = "Mozilla/5.0", v_len: int = 0, v_ct: str = ""):
     port = _ensure_tv_proxy_port()
     if not port:
         return stream_url, audio_url
     try:
-        payload = json.dumps({"v": stream_url, "a": audio_url or "", "ua": ua}).encode("utf-8")
+        payload = json.dumps({
+            "v": stream_url,
+            "a": audio_url or "",
+            "ua": ua,
+            "v_len": int(v_len or 0),
+            "v_ct": v_ct or "",
+        }).encode("utf-8")
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/register",
             data=payload,
@@ -465,8 +769,8 @@ def _save_yt_cache(vid: str, data: dict):
         pass
 
 
-def _probe_stream_ok(url: str, ua: str = "Mozilla/5.0") -> bool:
-    """Fast 1-byte Range probe to ensure googlevideo URL is playable (not 403 PO-token blocked)."""
+def _probe_stream_meta(url: str, ua: str = "Mozilla/5.0"):
+    """Fast 1-byte Range probe returning (ok, total_len, content_type)."""
     try:
         req = urllib.request.Request(
             url,
@@ -474,9 +778,13 @@ def _probe_stream_ok(url: str, ua: str = "Mozilla/5.0") -> bool:
             method="GET",
         )
         with urllib.request.urlopen(req, timeout=5) as r:
-            return r.status in (200, 206)
+            if r.status in (200, 206):
+                total = _extract_total_len(r.headers)
+                ct = r.headers.get("Content-Type") or ""
+                return True, total, ct
+            return False, 0, ""
     except Exception:
-        return False
+        return False, 0, ""
 
 
 def resolve_youtube_stream(url: str, force_fresh: bool = False):
@@ -487,7 +795,10 @@ def resolve_youtube_stream(url: str, force_fresh: bool = False):
         if cached and cached.get("raw_stream_url"):
             v_url, a_url = cached["raw_stream_url"], cached.get("raw_audio_url")
             if cached.get("mode") != "hls":
-                v_url, a_url = _wrap_via_cors_proxy(v_url, a_url, cached.get("ua") or "Mozilla/5.0")
+                v_url, a_url = _wrap_via_cors_proxy(
+                    v_url, a_url, cached.get("ua") or "Mozilla/5.0",
+                    v_len=cached.get("v_len") or 0, v_ct=cached.get("v_ct") or "",
+                )
             return {
                 "ok": True,
                 "title": cached.get("title") or "YouTube Mini-TV",
@@ -521,9 +832,12 @@ def resolve_youtube_stream(url: str, force_fresh: bool = False):
                         if picked:
                             ua = picked.get("ua") or (info.get("http_headers") or {}).get("User-Agent") or "Mozilla/5.0"
                             raw_v, raw_a = picked["stream_url"], picked["audio_url"]
-                            if picked["mode"] != "hls" and not _probe_stream_ok(raw_v, ua):
-                                last_err = "Luồng bị YouTube từ chối (403), đang thử cách khác"
-                                continue
+                            v_len, v_ct = 0, ""
+                            if picked["mode"] != "hls":
+                                ok_p, v_len, v_ct = _probe_stream_meta(raw_v, ua)
+                                if not ok_p:
+                                    last_err = "Luồng bị YouTube từ chối (403), đang thử cách khác"
+                                    continue
                             title = str(info.get("title") or "YouTube Mini-TV")[:80]
                             uploader = str(info.get("uploader") or info.get("channel") or "")[:40]
                             duration = info.get("duration") or 0
@@ -536,10 +850,12 @@ def resolve_youtube_stream(url: str, force_fresh: bool = False):
                                 "raw_audio_url": raw_a,
                                 "height": picked["height"],
                                 "ua": ua,
+                                "v_len": v_len,
+                                "v_ct": v_ct,
                             })
                             v_url, a_url = raw_v, raw_a
                             if picked["mode"] != "hls":
-                                v_url, a_url = _wrap_via_cors_proxy(v_url, a_url, ua)
+                                v_url, a_url = _wrap_via_cors_proxy(v_url, a_url, ua, v_len=v_len, v_ct=v_ct)
                             return {
                                 "ok": True,
                                 "title": title,
@@ -561,3 +877,8 @@ def resolve_youtube_stream(url: str, force_fresh: bool = False):
         except Exception as e:
             last_err = str(e)
     return {"ok": False, "error": last_err[:140] or "resolve_failed"}
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2 and sys.argv[1] == "_tv_proxy":
+        _run_tv_proxy_server(int(sys.argv[2]))

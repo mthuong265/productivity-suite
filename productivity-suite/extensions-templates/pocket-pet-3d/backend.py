@@ -731,6 +731,10 @@ def build_payload(pet, sys_info, tb_info, notice="", music_info=None):
             "best_pop": int(pet.get("best_pop", 0)),
             "best_snake": int(pet.get("best_snake", 0)),
             "best_flappy": int(pet.get("best_flappy", 0)),
+            "best_2048": int(pet.get("best_2048", 0)),
+            "best_sudoku": int(pet.get("best_sudoku", 0)),
+            "best_tetris": int(pet.get("best_tetris", 0)),
+            "best_mines": int(pet.get("best_mines", 0)),
             "focus_done": int(pet.get("focus_done", 0)),
             "focus_minutes": clamp_focus_minutes(pet.get("focus_minutes", 5)),
             "focus_end_ts": end_ts,
@@ -936,6 +940,7 @@ def default_core_db():
         "tasks": [],
         "nudge_logs": [],
         "stage_labels": {},
+        "closed_groups": {},
         "checkin": {
             "date": today_str(),
             "morning_asked": False,
@@ -954,6 +959,7 @@ def load_core_db():
             if isinstance(d, dict):
                 base["nudge_logs"] = d.get("nudge_logs") or []
                 base["stage_labels"] = d.get("stage_labels") or {}
+                base["closed_groups"] = d.get("closed_groups") or {}
                 ck = d.get("checkin") or base["checkin"]
                 if ck.get("date") != today_str():
                     ck["date"] = today_str()
@@ -1037,6 +1043,7 @@ def save_core_db(db):
     local_only = {
         "nudge_logs": db.get("nudge_logs") or [],
         "stage_labels": db.get("stage_labels") or {},
+        "closed_groups": db.get("closed_groups") or {},
         "checkin": db.get("checkin") or default_core_db()["checkin"],
     }
     CORE_DB_PATH.write_text(json.dumps(local_only, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1363,7 +1370,8 @@ def apply_stale_check(db):
                     stale = True
             if pid and pid in projs_by_id:
                 p = projs_by_id[pid]
-                if rc in ("project_stale", "project_ready_to_close") and p.get("status") in ("closed", "dropped"):
+                p_st = str(p.get("status") or "")
+                if rc in ("project_stale", "project_ready_to_close") and (p_st.startswith("closed") or p_st in ("closed", "dropped")):
                     stale = True
             item["stale"] = stale
             if stale:
@@ -1391,6 +1399,7 @@ def build_core_payload(db):
         "morning_brief": build_morning_brief(db, logs=logs),
         "quiet_hours": is_quiet_hours(),
         "checkin": db.get("checkin", {}),
+        "closed_groups": db.get("closed_groups") or {},
     }
 
 
@@ -1589,9 +1598,10 @@ def main():
         toks = arg.split()
         gname = toks[0].lower() if len(toks) >= 2 else "guess"
         try:
-            pts = max(0, min(500, int(toks[-1]))) if toks else 10
+            raw_score = max(0, int(toks[-1])) if toks else 10
         except ValueError:
-            pts = 0
+            raw_score = 0
+        pts = min(500, raw_score)
         pet["sleeping"] = False
         pet["traveling"] = False
         pet["mood"] = clamp(pet["mood"] + min(30, 8 + pts // 2))
@@ -1600,8 +1610,8 @@ def main():
         pet["xp"] += gained_xp
         pet["coins"] += pts
         best_key = f"best_{gname}"
-        if best_key in pet and pts > int(pet.get(best_key, 0)):
-            pet[best_key] = pts
+        if best_key in pet and raw_score > int(pet.get(best_key, 0)):
+            pet[best_key] = raw_score
         notice = f"+{pts} Xu · +{gained_xp} XP" + progress_quest(pet, "play")
         cult = sync_cultivation_unlock_and_qi(pet)
         if cult.get("unlocked") and pts > 0:
@@ -2100,11 +2110,19 @@ def main():
         except Exception:
             req = {}
         tid = req.get("task_id")
+        pid = req.get("project_id")
+        gkey = str(req.get("group_key") or "").strip().lower()
         aid = req.get("action_id") or "next_stage"
-        if tid:
-            _core_mutate_task_or_project(tid=tid, aid=aid)
-            if aid in ("release", "release_clean", "release_task"):
+        if tid or (pid and pid != "proj_general"):
+            _core_mutate_task_or_project(tid=tid, pid=(pid if pid != "proj_general" else None), aid=aid)
+            if tid and aid in ("release", "release_clean", "release_task"):
                 db["checkin"]["user_reported_today"] = 1
+        if gkey:
+            cg = db.setdefault("closed_groups", {})
+            if aid in ("close_project", "drop_project"):
+                cg[gkey] = True
+            elif aid == "reopen_project":
+                cg.pop(gkey, None)
         save_core_db(db)
         db = load_core_db()
         pet["coins"] = int(pet.get("coins", 0)) + 6

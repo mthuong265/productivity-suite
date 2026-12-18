@@ -12,8 +12,43 @@
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
 
+    #resizeBoundsOverlay {
+      position: fixed; inset: 0;
+      z-index: 1;
+      pointer-events: none;
+      opacity: 0;
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.28);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      border: 1.5px dashed rgba(45, 212, 191, 0.72);
+      box-shadow: inset 0 0 24px rgba(45, 212, 191, 0.14);
+      transition: opacity 0.16s ease;
+    }
+    #resizeBoundsOverlay.show { opacity: 1; }
+    #resizeBoundsOverlay .resize-corner-grip {
+      position: absolute; right: 6px; bottom: 6px;
+      width: 14px; height: 14px;
+      border-right: 2.5px solid #2dd4bf;
+      border-bottom: 2.5px solid #2dd4bf;
+      border-bottom-right-radius: 4px;
+      opacity: 0.92;
+    }
+    #resizeBoundsOverlay .resize-size-pill {
+      position: absolute; right: 24px; bottom: 10px;
+      padding: 3px 8px; border-radius: 999px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid rgba(45, 212, 191, 0.45);
+      color: #ccfbf1; font-size: 11px; font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.2px;
+      white-space: nowrap;
+    }
+    body.mini-pill #resizeBoundsOverlay { display: none !important; }
+
     #stage {
       position: fixed; inset: 0; width: 100%; height: 100%;
+      z-index: 2;
       background: transparent;
       cursor: grab;
     }
@@ -205,6 +240,7 @@
   </style>
 </head>
 <body>
+  <div id="resizeBoundsOverlay" aria-hidden="true"><span class="resize-size-pill" id="resizeSizePill"></span><span class="resize-corner-grip"></span></div>
   <div id="stage"></div>
   <canvas id="petOnlyCanvas" width="340" height="260"></canvas>
   <div id="miniPillBar" title="Bấm để mở lại Pocket Pet 3D">
@@ -1600,6 +1636,9 @@
         MOCHI_CORE_STATE.checkin_due = coreData.checkin_due || null;
         MOCHI_CORE_STATE.morning_brief = coreData.morning_brief || null;
         MOCHI_CORE_STATE.quiet_hours = Boolean(coreData.quiet_hours);
+        if (coreData.closed_groups && typeof coreData.closed_groups === 'object') {
+          MOCHI_CORE_STATE.closed_groups = { ...coreData.closed_groups };
+        }
         if (coreData.morning_brief && coreData.morning_brief.should_show) {
           triggerMorningBriefIfDue(coreData.morning_brief);
         }
@@ -2159,23 +2198,57 @@
       }
 
       const LS_CLOSED_GROUPS = 'mochi_closed_tag_groups_v1';
+      const CLOSED_TAG_GROUPS_MEM = {};
       function getClosedTagGroups() {
+        const merged = {};
         try {
           const obj = JSON.parse(localStorage.getItem(LS_CLOSED_GROUPS) || '{}');
-          return (obj && typeof obj === 'object') ? obj : {};
-        } catch (_) { return {}; }
+          if (obj && typeof obj === 'object') Object.assign(merged, obj);
+        } catch (_) {}
+        if (MOCHI_CORE_STATE.closed_groups && typeof MOCHI_CORE_STATE.closed_groups === 'object') {
+          Object.assign(merged, MOCHI_CORE_STATE.closed_groups);
+        }
+        for (const [k, v] of Object.entries(CLOSED_TAG_GROUPS_MEM)) {
+          if (v) merged[k] = true;
+          else delete merged[k];
+        }
+        return merged;
       }
       function setTagGroupClosed(key, closed, projectId = '') {
-        const map = getClosedTagGroups();
-        if (closed) map[key] = true; else delete map[key];
-        try { localStorage.setItem(LS_CLOSED_GROUPS, JSON.stringify(map)); } catch (_) {}
-        if (projectId && projectId !== 'proj_general' && window.ps && typeof window.ps.run === 'function') {
-          try {
-            window.ps.run('core_task_action ' + JSON.stringify({
-              project_id: projectId,
-              action_id: closed ? 'close_project' : 'reopen_project',
-            }));
-          } catch (_) {}
+        const k = String(key || '').trim().toLowerCase();
+        if (!k) return;
+        CLOSED_TAG_GROUPS_MEM[k] = Boolean(closed);
+        if (!MOCHI_CORE_STATE.closed_groups) MOCHI_CORE_STATE.closed_groups = {};
+        if (closed) MOCHI_CORE_STATE.closed_groups[k] = true;
+        else delete MOCHI_CORE_STATE.closed_groups[k];
+        try {
+          const map = getClosedTagGroups();
+          if (closed) map[k] = true; else delete map[k];
+          localStorage.setItem(LS_CLOSED_GROUPS, JSON.stringify(map));
+        } catch (_) {}
+        // Optimistically update in-memory project status so UI switches tabs immediately
+        const projs = MOCHI_CORE_STATE.existing_projects || [];
+        const targetProj = projs.find(p =>
+          (projectId && p.id === projectId) ||
+          (p.id !== 'proj_general' && String(p.name || '').trim().toLowerCase() === k)
+        );
+        const effPid = projectId || (targetProj ? targetProj.id : '');
+        if (targetProj) {
+          targetProj.status = closed ? 'closed_completed' : 'active';
+        }
+        if (window.ps && typeof window.ps.run === 'function') {
+          Promise.resolve(window.ps.run('core_task_action ' + JSON.stringify({
+            group_key: k,
+            project_id: (effPid && effPid !== 'proj_general') ? effPid : '',
+            action_id: closed ? 'close_project' : 'reopen_project',
+          }))).then((res) => {
+            if (res && res.json) {
+              if (res.json.core) applyCorePayload(res.json.core);
+              if (typeof res.json.coins === 'number') { S.pet.coins = res.json.coins; updateHud(); }
+            }
+            lcdDirty = true;
+            lastLcdDraw = 0;
+          }).catch(() => {});
         }
       }
 
@@ -2299,8 +2372,10 @@
                   sfx(nextClosed ? 'win' : 'click');
                   setTagGroupClosed(activeGroup.key, nextClosed, activeGroup.projectId);
                   selectedTaskGroupKey = null;
+                  taskBoardPage = 0;
                   nudgeLogTab = nextClosed ? 'resolved' : 'tasks';
                   lcdDirty = true;
+                  lastLcdDraw = 0;
                   showSpeech(nextClosed ? `Đã chốt dự án ${activeGroup.name}!` : `Đã mở lại ${activeGroup.name}!`, 2600);
                 }
               };
@@ -2446,7 +2521,7 @@
         }
 
         // ================= TAB 3: COMPLETED PROJECTS (100% DONE) =================
-        if (nudgeLogTab === 'resolved' && doneGroups.length > 0 && resolvedLogs.length === 0) {
+        if (nudgeLogTab === 'resolved' && doneGroups.length > 0) {
           drawGroupedTaskList(doneGroups, 'Chưa có dự án hoàn thành');
           return;
         }
@@ -2557,6 +2632,7 @@
       const miniTv = {
         active: false,
         bossHidden: false,
+        bgPlaying: false,
         phase: 'idle',
         error: '',
         url: '',
@@ -2688,7 +2764,7 @@
         lcdDirty = true;
       };
       tvVideo.onended = () => {
-        if (!miniTv.active) return;
+        if (!miniTv.active && !miniTv.bgPlaying) return;
         // Guard against WebKitGTK/GStreamer premature EOF while seeking long videos (e.g. 12m of 60m)
         const dur = Number(tvVideo.duration || 0);
         const cur = Number(tvVideo.currentTime || 0);
@@ -2697,6 +2773,7 @@
           return;
         }
         miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        miniTv.bgPlaying = false;
         miniTv.playing = false;
         miniTv.phase = 'ended';
         try { tvVideo.pause(); } catch (_) {}
@@ -2705,7 +2782,8 @@
         lcdDirty = true;
       };
       tvVideo.onerror = () => {
-        if (!miniTv.active) return;
+        if (!miniTv.active && !miniTv.bgPlaying) return;
+        if (miniTv.bgPlaying) miniTv.bgPlaying = false;
         miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
         if (!miniTv._retriedFresh && miniTv.url) {
           miniTv._retriedFresh = true;
@@ -2725,15 +2803,17 @@
       // Lightweight safety sync ONLY if a video falls back to dual-stream (runs every 1s)
       // Note: intentionally does NOT bail on tvVideo.seeking (WebKitGTK can leave seeking=true while playing)
       setInterval(() => {
-        if (!miniTv.active || miniTv.mode !== 'dual' || miniTv.phase !== 'ready' || !tvAudio.src) return;
+        if ((!miniTv.active && !miniTv.bgPlaying) || miniTv.mode !== 'dual' || miniTv.phase !== 'ready' || !tvAudio.src) return;
         if (tvVideo.paused || miniTv._seekingPause || miniTv._awaitVideoStartForAudio) return;
-        const videoIsAdvancing = (miniTv._lastAdvanceAt > 0 && (performance.now() - miniTv._lastAdvanceAt) < 750);
-        if (!videoIsAdvancing) {
-          // Video is buffering/stalled -> pause audio silently instead of looping!
-          if (!tvAudio.paused) { try { tvAudio.pause(); } catch (_) {} }
-          miniTv._awaitVideoStartForAudio = true;
-          miniTv._forwardAccum = 0;
-          return;
+        // Only check canvas-frame advance while MiniTV is on-screen; in background, keep audio flowing smoothly!
+        if (screen === 'mini_tv') {
+          const videoIsAdvancing = (miniTv._lastAdvanceAt > 0 && (performance.now() - miniTv._lastAdvanceAt) < 750);
+          if (!videoIsAdvancing) {
+            if (!tvAudio.paused) { try { tvAudio.pause(); } catch (_) {} }
+            miniTv._awaitVideoStartForAudio = true;
+            miniTv._forwardAccum = 0;
+            return;
+          }
         }
         if (tvAudio.paused) {
           try { tvAudio.currentTime = tvVideo.currentTime; } catch (_) {}
@@ -2795,23 +2875,37 @@
           lcdDirty = true;
         };
 
+        const applyFastSeek = (el, sec) => {
+          const jump = Math.abs(sec - (Number(el.currentTime) || 0));
+          if (jump > 1.5 && typeof el.fastSeek === 'function') {
+            try { el.fastSeek(sec); return; } catch (_) {}
+          }
+          el.currentTime = sec;
+        };
+
         try {
-          if (shouldPlay) {
+          // For muxed streams, seek directly while playing (avoids WebKitGTK pause->preroll->play stall!)
+          // Only pause during seek for dual-stream so audio stays locked to video.
+          if (shouldPlay && isDual) {
             miniTv._seekingPause = true;
             try { tvVideo.pause(); } catch (_) {}
-            if (isDual) {
-              try { tvAudio.pause(); } catch (_) {}
+            try { tvAudio.pause(); } catch (_) {}
+            tvVideo.addEventListener('seeked', resumeAfterSeek, { once: true });
+            applyFastSeek(tvVideo, t);
+            tvAudio.currentTime = t;
+            const seekFallbackMs = dur > 300 ? 1400 : 900;
+            setTimeout(resumeAfterSeek, seekFallbackMs);
+          } else {
+            miniTv._seekingPause = false;
+            applyFastSeek(tvVideo, t);
+            if (shouldPlay && tvVideo.paused) {
+              const sp = TV_SPEEDS[miniTv.speedIdx];
+              tvVideo.playbackRate = sp;
+              tvVideo.muted = miniTv.muted;
+              tvVideo.volume = 1.0;
+              tvVideo.play().catch(() => {});
             }
           }
-          tvVideo.addEventListener('seeked', resumeAfterSeek, { once: true });
-          tvVideo.currentTime = t;
-          if (isDual) {
-            // Pre-seek audio silently in parallel while paused so it's 100% buffered & ready!
-            tvAudio.currentTime = t;
-          }
-          // Long videos (>5 min) need extra time for upstream GOP/keyframe fetch before calling play()
-          const seekFallbackMs = dur > 300 ? (isDual ? 2600 : 1800) : (isDual ? 1500 : 700);
-          setTimeout(resumeAfterSeek, seekFallbackMs);
         } catch (_) {
           miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
         }
@@ -2994,9 +3088,46 @@
         lcdDirty = true;
       }
 
+      function minimizeMiniTvToBackground(quiet = false) {
+        const hasMedia = Boolean(tvVideo.currentSrc || tvVideo.src || miniTv.demoMode);
+        if (miniTv.phase !== 'ready' || !hasMedia || (!miniTv.demoMode && tvVideo.paused)) {
+          suspendMiniTvState();
+          return false;
+        }
+        clipYtPrompt = null;
+        miniTv.active = false;
+        miniTv.bossHidden = false;
+        miniTv.bgPlaying = false;
+        miniTv.bgPlaying = true;
+        miniTv.playing = true;
+        // Keep tvVideo (and tvAudio if dual) running continuously in background with zero canvas overhead!
+        if (miniTv.mode === 'dual' && tvAudio.src && tvAudio.paused && !tvVideo.paused) {
+          try { tvAudio.currentTime = tvVideo.currentTime; tvAudio.play().catch(() => {}); } catch (_) {}
+        }
+        if (screen === 'mini_tv') screen = 'main';
+        if (!quiet) showSpeech('🎧 Mini TV đang phát trong nền — mở Mini TV để xem lại nhé!', 2200);
+        lcdDirty = true;
+        lastLcdDraw = 0;
+        return true;
+      }
+
+      function resumeMiniTvFromBackground() {
+        if (!miniTv.bgPlaying) return false;
+        miniTv.bgPlaying = false;
+        miniTv.bossHidden = false;
+        miniTv.active = true;
+        screen = 'mini_tv';
+        miniTv._lastAdvanceAt = performance.now();
+        wakeTvHud();
+        lcdDirty = true;
+        lastLcdDraw = 0;
+        return true;
+      }
+
       function suspendMiniTvState() {
         miniTv._seekGen++;
         miniTv._seekingPause = false; miniTv._awaitVideoStartForAudio = false;
+        miniTv.bgPlaying = false;
         if (miniTv.phase === 'idle') {
           miniTv.active = false;
           return;
@@ -3064,6 +3195,16 @@
 
       async function openMiniTvFromHub() {
         sfx('click');
+        if (miniTv.bgPlaying) {
+          resumeMiniTvFromBackground();
+          readClipboardYouTubeNow().then((clipYt) => {
+            if (clipYt && clipYt.videoId && clipYt.videoId !== miniTv.videoId) {
+              lastPromptedYtId = null;
+              triggerSneakWatchPrompt(clipYt.url, clipYt.videoId, true);
+            }
+          }).catch(() => {});
+          return;
+        }
         const clipYt = await readClipboardYouTubeNow();
         if (miniTv.bossHidden) {
           resumeMiniTvFromBoss();
@@ -3108,6 +3249,7 @@
         screen = 'mini_tv';
         miniTv.active = true;
         miniTv.bossHidden = false;
+        miniTv.bgPlaying = false;
         miniTv.phase = 'resolving';
         miniTv._retriedFresh = Boolean(forceFresh);
         miniTv.error = '';
@@ -3542,6 +3684,8 @@
         let rx = clsX - gap;
         const bossB  = { id: 'tv_boss',  x: (rx -= bossW), y: btnY, w: bossW, h: btnH, action: () => { sfx('click'); stopMiniTv(true); } };
         rx -= gap;
+        const bgB    = { id: 'tv_bg',    x: (rx -= iconW), y: btnY, w: iconW, h: btnH, action: () => { sfx('click'); minimizeMiniTvToBackground(false); } };
+        rx -= gap;
         const pasteB = { id: 'tv_paste', x: (rx -= iconW), y: btnY, w: iconW, h: btnH, action: () => smartPasteOrCheckMiniTv() };
         rx -= gap;
         const muteB  = { id: 'tv_mute',  x: (rx -= iconW), y: btnY, w: iconW, h: btnH, action: () => { sfx('click'); miniTv.muted = !miniTv.muted; if (miniTv.mode === 'dual') tvAudio.muted = miniTv.muted; else tvVideo.muted = miniTv.muted; wakeTvHud(); } };
@@ -3549,12 +3693,13 @@
         const spdB   = { id: 'tv_spd',   x: (rx -= spdW),  y: btnY, w: spdW,  h: btnH, action: () => { sfx('click'); miniTv.speedIdx = (miniTv.speedIdx + 1) % TV_SPEEDS.length; const sp = TV_SPEEDS[miniTv.speedIdx]; tvVideo.playbackRate = sp; tvAudio.playbackRate = sp; wakeTvHud(); } };
         rx -= gap;
         const fitB   = { id: 'tv_fit',   x: (rx -= iconW), y: btnY, w: iconW, h: btnH, action: () => { sfx('click'); miniTv.fitCover = !miniTv.fitCover; wakeTvHud(); } };
-        touchHotspots.push(fitB, spdB, muteB, pasteB, bossB, clsB);
+        touchHotspots.push(fitB, spdB, muteB, pasteB, bgB, bossB, clsB);
 
         drawLcdBtn(fitB,   '⤢', miniTv.fitCover ? '#0d9488' : 'rgba(30,41,59,0.88)', '#14b8a6');
         drawLcdBtn(spdB,   `${TV_SPEEDS[miniTv.speedIdx]}x`, 'rgba(30,41,59,0.88)', '#334155');
         drawLcdBtn(muteB,  miniTv.muted ? '🔇' : '🔊', 'rgba(30,41,59,0.88)', '#334155');
         drawLcdBtn(pasteB, '📋', 'rgba(30,41,59,0.88)', '#334155');
+        drawLcdBtn(bgB,    '🎧', '#0284c7', '#0ea5e9');
         drawLcdBtn(bossB,  bossLbl, '#dc2626', '#ef4444');
         // Draw visual ✕ inside its padded hotspot
         px(clsX, btnY, clsW, btnH, hoveredHotspotId === clsB.id ? '#ef4444' : 'rgba(51,65,85,0.92)');
@@ -7322,7 +7467,7 @@
             { icon: 'palette', label: 'Ngoại hình', tint: '#fce7f3', accent: '#db2777', action: () => { sfx('click'); S.pet.sleeping = false; screen = 'customize'; } },
             { icon: 'trophy',  label: 'Hồ sơ',    tint: '#e0f2fe', accent: '#0284c7', dot: hasUnclaimedQ ? '#f97316' : null, action: () => { sfx('click'); screen = 'hourly'; } },
             { icon: 'scroll',  label: 'Theo dõi', tint: '#dcfce7', accent: '#0f766e', dot: MOCHI_CORE_STATE.unread_count > 0 ? '#ef4444' : null, action: () => openNudgeLog('tasks') },
-            { icon: 'tv',      label: 'Mini TV',  tint: '#fee2e2', accent: '#dc2626', dot: miniTv.bossHidden ? '#ef4444' : null, action: () => openMiniTvFromHub() },
+            { icon: 'tv',      label: 'Mini TV',  tint: '#fee2e2', accent: '#dc2626', dot: miniTv.bgPlaying ? '#22c55e' : (miniTv.bossHidden ? '#ef4444' : null), action: () => openMiniTvFromHub() },
             { icon: 'bulb',    label: 'Fun Fact', tint: '#e0f2fe', accent: '#0284c7', action: () => { sfx('click'); openFunFactScreen(true); } },
           ];
           if (cultUnlocked) {
@@ -7383,6 +7528,7 @@
         }
         if (screen === 'nudge_log') {
           drawNudgeLogScreen(now);
+          drawInScreenSpeech(now);
           return;
         }
         if (screen === 'mini_tv') {
@@ -9550,7 +9696,9 @@
         if (SAVEABLE_GAMES.includes(screen)) saveCurrentGameState(screen);
         sfx('click');
         if (screen === 'mini_tv') {
-          stopMiniTv(true, true);
+          if (!minimizeMiniTvToBackground(true)) {
+            stopMiniTv(true, true);
+          }
           updateHud();
           return;
         }
@@ -10427,8 +10575,8 @@
             taskBoardPage = 0;
             nudgeLogPage = 0;
             screen = 'nudge_log';
-            if (typeof MochiCoreBridge !== 'undefined' && typeof MochiCoreBridge.refresh === 'function') {
-              try { MochiCoreBridge.refresh(); } catch (e) {}
+            if (typeof MochiCoreBridge !== 'undefined' && typeof MochiCoreBridge.getContext === 'function') {
+              MochiCoreBridge.getContext().catch(() => {});
             }
             lcdDirty = true;
             lastLcdDraw = 0;
@@ -11196,7 +11344,9 @@
           }
           if (id === 'tv_boss') { toggleMiniTvBoss(); return; }
           if (id === 4) { goHome(); return; }
-          suspendMiniTvState();
+          if (!minimizeMiniTvToBackground(true)) {
+            suspendMiniTvState();
+          }
         }
         if (typeof id === 'string' && id.startsWith('tv_')) return;
         dinoRun = false; catchRun = false; popRun = false; snakeRun = false; flappyRun = false; tetRun = false;
@@ -16033,20 +16183,32 @@
         if (screen !== 'mini_tv') pollSystemMusic();
         updateMiniPill();
       }, 5000);
+      let lastMorningPollKey = '';
       let lastEveningPollKey = '';
       function checkDailyCheckinClock() {
         const now = new Date();
         const day = now.getDay(); // 0=Sun, 6=Sat
         if (day === 0 || day === 6) return;
+        const inMiniGame = ['snake', 'tetris', 'dino', 'flappy', 'catch', 'pop', 'g2048', 'sudoku', 'mines', 'guess'].includes(screen);
+        if (inMiniGame || morningBriefPopup.active) return;
         const h = now.getHours();
         const dk = typeof getLocalDateKeyVN === 'function' ? getLocalDateKeyVN() : now.toISOString().slice(0, 10);
-        if (h >= 17 && h < 21) {
+        if (h < 17) {
+          let seenMorn = '';
+          try { seenMorn = localStorage.getItem(LS_MORNING_BRIEF_SEEN) || ''; } catch (_) {}
+          if (seenMorn !== dk && lastMorningPollKey !== dk) {
+            lastMorningPollKey = dk;
+            if (typeof MochiCoreBridge !== 'undefined' && typeof MochiCoreBridge.getContext === 'function') {
+              MochiCoreBridge.getContext().catch(() => { lastMorningPollKey = ''; });
+            }
+          }
+        } else if (h >= 17 && h < 21) {
           let seenEve = '';
           try { seenEve = localStorage.getItem(LS_EVENING_BRIEF_SEEN) || ''; } catch (_) {}
-          if (seenEve !== dk && !morningBriefPopup.active && lastEveningPollKey !== dk) {
+          if (seenEve !== dk && lastEveningPollKey !== dk) {
             lastEveningPollKey = dk;
             if (typeof MochiCoreBridge !== 'undefined' && typeof MochiCoreBridge.getContext === 'function') {
-              MochiCoreBridge.getContext().catch(() => {});
+              MochiCoreBridge.getContext().catch(() => { lastEveningPollKey = ''; });
             }
           }
         }
@@ -16054,6 +16216,50 @@
       setInterval(checkDailyCheckinClock, 30000);
       setInterval(checkHydrationReminder, 15000);
       setInterval(updateMiniPill, 1000);
+      (function setupResizeBoundsHint() {
+        const overlay = document.getElementById('resizeBoundsOverlay');
+        const pill = document.getElementById('resizeSizePill');
+        if (!overlay) return;
+        const ZONE_PX = 36;
+        let hoverCorner = false;
+        let resizeActive = false;
+        let resizeHideTimer = null;
+        let lastW = window.innerWidth;
+        let lastH = window.innerHeight;
+
+        const syncOverlay = () => {
+          if (pill) pill.textContent = `${window.innerWidth} × ${window.innerHeight}`;
+          const visible = !document.body.classList.contains('mini-pill') && (hoverCorner || resizeActive);
+          overlay.classList.toggle('show', visible);
+        };
+
+        const checkCorner = (e) => {
+          if (!e || typeof e.clientX !== 'number') return;
+          const inCorner = (e.clientX >= window.innerWidth - ZONE_PX) && (e.clientY >= window.innerHeight - ZONE_PX);
+          if (inCorner !== hoverCorner) {
+            hoverCorner = inCorner;
+            syncOverlay();
+          }
+        };
+
+        window.addEventListener('pointermove', checkCorner, { passive: true });
+        window.addEventListener('mousemove', checkCorner, { passive: true });
+        window.addEventListener('pointerleave', () => { hoverCorner = false; syncOverlay(); });
+        window.addEventListener('blur', () => { hoverCorner = false; resizeActive = false; syncOverlay(); });
+        window.addEventListener('resize', () => {
+          const w = window.innerWidth, h = window.innerHeight;
+          if (w === lastW && h === lastH) return;
+          lastW = w; lastH = h;
+          if (performance.now() < 1200) return;
+          resizeActive = true;
+          syncOverlay();
+          clearTimeout(resizeHideTimer);
+          resizeHideTimer = setTimeout(() => {
+            resizeActive = false;
+            syncOverlay();
+          }, 480);
+        });
+      })();
       loadingEl.classList.add('hide');
       requestAnimationFrame(animate);
     }
