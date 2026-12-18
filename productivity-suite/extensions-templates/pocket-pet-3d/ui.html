@@ -267,16 +267,33 @@
         'https://unpkg.com/three@0.160.0/build/three.min.js'
       ];
       let idx = 0;
+      function safeStart() {
+        try {
+          initApp();
+        } catch (err) {
+          console.error('[Mochi Boot Fatal]', err);
+          const el = document.getElementById('loadingOverlay');
+          if (el) {
+            el.classList.remove('hide');
+            el.style.whiteSpace = 'pre-wrap';
+            el.style.textAlign = 'center';
+            el.style.padding = '16px';
+            el.textContent = 'Lỗi khởi tạo 3D: ' + (err && err.message ? err.message : String(err));
+          }
+        }
+      }
       function next() {
-        if (window.THREE) { initApp(); return; }
+        if (window.THREE) { safeStart(); return; }
         if (idx >= urls.length) {
-          document.getElementById('loadingOverlay').textContent = 'Three.js unavailable';
+          document.getElementById('loadingOverlay').textContent = 'Không tải được Three.js (kiểm tra mạng)';
           return;
         }
         const s = document.createElement('script');
         s.src = urls[idx++];
-        s.onload = () => initApp();
-        s.onerror = () => next();
+        let settled = false;
+        const t = setTimeout(() => { if (!settled && !window.THREE) { settled = true; next(); } }, 8000);
+        s.onload = () => { if (!settled) { settled = true; clearTimeout(t); safeStart(); } };
+        s.onerror = () => { if (!settled) { settled = true; clearTimeout(t); next(); } };
         document.head.appendChild(s);
       }
       next();
@@ -286,6 +303,20 @@
       const THREE = window.THREE;
       const stageEl = document.getElementById('stage');
       const loadingEl = document.getElementById('loadingOverlay');
+      let _sceneReady = false;
+      let _pendingShellAppearance = null;
+      const SHELL_REGISTRY = Object.create(null);
+      const SHELL_BUILD_ERRORS = Object.create(null);
+      function safeBuildShell(id, fn) {
+        try {
+          fn();
+          return true;
+        } catch (err) {
+          SHELL_BUILD_ERRORS[id] = String(err && err.message ? err.message : err);
+          console.error('[Mochi Shell:' + id + '] Build failed (isolated, fallback -> classic):', err);
+          return false;
+        }
+      }
 
       // ============================================================
       // 1. STATE & BACKEND BRIDGE + PERSISTENT POMODORO
@@ -321,6 +352,39 @@
         { id: 'holo_shell',     name: 'Pha Lê Bạc',        price: 380, min_lv: 22, col: '#cbd5e1', grad: ['#e2e8f0', '#bae6fd', '#f5d0fe'] },
         { id: 'retro_pro',      name: 'Retro Studio',      price: 320, min_lv: 10, col: '#e7dfd3' },
       ];
+      const ALL_SHELL_MODELS = [
+        { id: 'classic',       name: 'Mẫu gốc',         price: 0,    min_lv: 1,  col: '#14b89c' },
+        { id: 'desk_pc',       name: 'Máy Tính Bàn',    price: 600,  min_lv: 3,  col: '#8ec5ff' },
+        { id: 'crt_tv',        name: 'TV Cổ Điển',      price: 1000, min_lv: 6,  col: '#cbd5e1' },
+        { id: 'retro_pro',     name: 'Máy Retro',       price: 1600, min_lv: 10, col: '#e7dfd3' },
+        { id: 'crystal_heart', name: 'Trái Tim Pha Lê', price: 2400, min_lv: 14, col: '#93c5fd' },
+        { id: 'y2k_bear',      name: 'Gấu Y2K',         price: 3500, min_lv: 18, col: '#c8beb3' },
+      ];
+      const ALL_SHELL_COLORS = [
+        { id: 'mint',           name: 'Bạc Hà',           price: 0,    min_lv: 1,  col: '#14b89c' },
+        { id: 'sky_blue',       name: 'Xanh Bầu Trời',    price: 220,  min_lv: 1,  col: '#8ec5ff', face: 0xeff6ff },
+        { id: 'matcha_shell',   name: 'Matcha Kem',       price: 260,  min_lv: 2,  col: '#84cc16' },
+        { id: 'taro_shell',     name: 'Khoai Môn Sữa',    price: 320,  min_lv: 3,  col: '#c084fc' },
+        { id: 'coral_shell',    name: 'Cam Đào San Hô',   price: 400,  min_lv: 4,  col: '#fb7185' },
+        { id: 'midnight_shell', name: 'Xanh Đêm Đậm',     price: 520,  min_lv: 5,  col: '#1e3a8a', face: 0xdbeafe },
+        { id: 'sakura_shell',   name: 'Hồng Sakura',      price: 650,  min_lv: 6,  col: '#f472b6', face: 0xfff1f2 },
+        { id: 'sunset_grad',    name: 'Hoàng Hôn Đà Lạt', price: 850,  min_lv: 8,  col: '#f97316', grad: ['#f97316', '#ec4899', '#6366f1'] },
+        { id: 'cotton_grad',    name: 'Kẹo Bông Pastel',  price: 1050, min_lv: 10, col: '#f9a8d4', grad: ['#f9a8d4', '#fde68a', '#93c5fd'], face: 0xfffdf7 },
+        { id: 'aurora_grad',    name: 'Cực Quang Băng',   price: 1300, min_lv: 12, col: '#06b6d4', grad: ['#06b6d4', '#34d399', '#a855f7'] },
+        { id: 'cyber_shell',    name: 'Carbon Neon',      price: 1550, min_lv: 14, col: '#1e293b', face: 0x1e293b },
+        { id: 'vapor_grad',     name: 'Vaporwave 90s',    price: 1850, min_lv: 16, col: '#ec4899', grad: ['#ec4899', '#8b5cf6', '#06b6d4'], face: 0x1e1b4b },
+        { id: 'gold_shell',     name: 'Vàng 24K',         price: 2400, min_lv: 20, col: '#eab308' },
+        { id: 'holo_shell',     name: 'Pha Lê Bạc',       price: 3200, min_lv: 25, col: '#cbd5e1', grad: ['#e2e8f0', '#bae6fd', '#f5d0fe'] },
+      ];
+      const ALL_SHELL_STICKERS = [
+        { id: 'none',           name: 'Không dán',       price: 0,    min_lv: 1,  col: '#94a3b8', stickers: [] },
+        { id: 'sticker_kawaii', name: 'Sticker Kawaii',  price: 350,  min_lv: 2,  col: '#f472b6', stickers: ['star_kawaii', 'strawberry', 'cat_paw', 'cloud_smile', 'heart_pixel'] },
+        { id: 'sticker_boba',   name: 'Sticker Trà Sữa', price: 550,  min_lv: 5,  col: '#d6b287', stickers: ['boba_cup', 'flan', 'strawberry', 'smile_flower', 'star_kawaii'] },
+        { id: 'sticker_saigon', name: 'Sticker Sài Gòn', price: 850,  min_lv: 8,  col: '#14b8a6', stickers: ['ca_phe', 'banh_mi', 'vn_star', 'frog_cute', 'smile_flower'] },
+        { id: 'sticker_y2k',    name: 'Sticker Y2K',     price: 1250, min_lv: 12, col: '#38bdf8', stickers: ['bolt_y2k', 'sparkle_y2k', 'disc_cd', 'heart_pixel', 'star_kawaii'] },
+      ];
+      let shellSubTab = 'models'; // 'models' | 'colors' | 'stickers'
+
 
       // ============================================================
       // HỆ THỐNG TU TIÊN (LV 50+): 18 ĐẠI CẢNH GIỚI × 10 TẦNG = 180 CẤP
@@ -613,7 +677,7 @@
           level_title: 'Tân Binh',
           accessories: ['evisu', 'baothu', 'phonglon', 'toong'], equipped: 'none',
           auras: [], equipped_aura: 'none',
-          vip_shells: [], equipped_shell: '',
+          vip_shells: [], equipped_shell: '', shell_models: ['classic'], equipped_model: 'classic', shell_colors: ['mint'], equipped_color: 'mint', shell_stickers: ['none'], equipped_sticker: 'none',
           themes: ALL_THEMES.map(t => t.id), theme: 'pastel',
           appearance: { ...DEFAULT_APP },
           sleeping: false, traveling: false, travel_dest: '',
@@ -1414,14 +1478,17 @@
       };
 
       function defaultActionsForRule(ruleCode, subStatus = '') {
+        const nextStageLbl = (subStatus === 'in_progress' || subStatus === 'stage_1')
+          ? 'Chuyển sang Chốt & Bàn giao'
+          : 'Chuyển bước';
         if (ruleCode === 'fast_track_cap') return [
-          { id: 'next_stage', label: 'Chuyển bước' },
-          { id: 'release_clean', label: 'Release sạch' },
+          { id: 'next_stage', label: nextStageLbl },
+          { id: 'release_task', label: 'Release sạch' },
           { id: 'snooze_4h', label: 'Hoãn 4h' },
         ];
         if (ruleCode === 'task_stuck') return [
-          { id: 'next_stage', label: 'Chuyển bước' },
-          { id: 'release', label: 'Release' },
+          { id: 'next_stage', label: nextStageLbl },
+          { id: 'release_task', label: 'Release' },
           { id: 'snooze_7d', label: 'Hoãn 7 ngày' },
         ];
         if (ruleCode === 'missed_req_untracked') return [
@@ -1463,6 +1530,64 @@
         return c.generated_message || `Cập nhật tiến độ cho ${title} nhé!`;
       }
 
+      const LS_MORNING_BRIEF_SEEN = 'mochi_morning_brief_seen_v1';
+      const LS_EVENING_BRIEF_SEEN = 'mochi_evening_brief_seen_v1';
+      const morningBriefPopup = {
+        active: false,
+        mode: 'morning',
+        dateKey: '',
+        data: null,
+      };
+
+      function triggerMorningBriefIfDue(brief) {
+        if (!brief || !brief.should_show) return;
+        const dateKey = String(brief.date_key || '');
+        if (!dateKey) return;
+        const mode = (brief.mode === 'evening') ? 'evening' : 'morning';
+        const lsKey = mode === 'evening' ? LS_EVENING_BRIEF_SEEN : LS_MORNING_BRIEF_SEEN;
+        let seen = '';
+        try { seen = localStorage.getItem(lsKey) || ''; } catch (_) {}
+        if (seen === dateKey && !brief.force_show) return;
+        if (morningBriefPopup.active && morningBriefPopup.dateKey === dateKey && morningBriefPopup.mode === mode) {
+          morningBriefPopup.data = brief;
+          return;
+        }
+        const inMiniGame = ['snake', 'tetris', 'dino', 'flappy', 'catch', 'pop', 'g2048', 'sudoku', 'mines', 'guess'].includes(screen);
+        if (inMiniGame) return;
+        morningBriefPopup.active = true;
+        morningBriefPopup.mode = mode;
+        morningBriefPopup.dateKey = dateKey;
+        morningBriefPopup.data = brief;
+        if (mode === 'evening' && typeof sendDesktopNotify === 'function') {
+          const openCnt = Number(brief.open_count || 0);
+          sendDesktopNotify(
+            '🌇 Mochi nhắc cuối ngày (17:00)',
+            openCnt > 0
+              ? `Còn ${openCnt} task đang mở — cập nhật hoặc chốt việc trước khi nghỉ nhé!`
+              : 'Đã 17:00 rồi! Kiểm tra nhanh công việc hôm nay cùng Mochi nhé!'
+          );
+        }
+        lcdDirty = true;
+        lastLcdDraw = 0;
+      }
+
+      function dismissMorningBrief(ackMode) {
+        const mode = (ackMode === 'evening' || (!ackMode && morningBriefPopup.mode === 'evening')) ? 'evening' : 'morning';
+        const lsKey = mode === 'evening' ? LS_EVENING_BRIEF_SEEN : LS_MORNING_BRIEF_SEEN;
+        const dk = morningBriefPopup.dateKey || (typeof getLocalDateKeyVN === 'function' ? getLocalDateKeyVN() : '');
+        morningBriefPopup.active = false;
+        if (dk) {
+          try { localStorage.setItem(lsKey, dk); } catch (_) {}
+        }
+        MOCHI_CORE_STATE.checkin_due = null;
+        if (MOCHI_CORE_STATE.morning_brief) MOCHI_CORE_STATE.morning_brief.should_show = false;
+        if (typeof MochiCoreBridge !== 'undefined' && typeof MochiCoreBridge.ackCheckin === 'function') {
+          MochiCoreBridge.ackCheckin(mode).catch(() => {});
+        }
+        lcdDirty = true;
+        lastLcdDraw = 0;
+      }
+
       function applyCorePayload(coreData) {
         if (!coreData || typeof coreData !== 'object') return;
         MOCHI_CORE_STATE.existing_projects = coreData.existing_projects || [];
@@ -1473,7 +1598,11 @@
         MOCHI_CORE_STATE.unread_count = Number(coreData.unread_count || 0);
         MOCHI_CORE_STATE.pending_count = Number(coreData.pending_count || 0);
         MOCHI_CORE_STATE.checkin_due = coreData.checkin_due || null;
+        MOCHI_CORE_STATE.morning_brief = coreData.morning_brief || null;
         MOCHI_CORE_STATE.quiet_hours = Boolean(coreData.quiet_hours);
+        if (coreData.morning_brief && coreData.morning_brief.should_show) {
+          triggerMorningBriefIfDue(coreData.morning_brief);
+        }
         lcdDirty = true;
       }
 
@@ -1598,6 +1727,22 @@
           });
           recomputeLocalCoreCounts();
         },
+        async ackCheckin(mode = 'morning') {
+          if (window.ps && window.ps.core && typeof window.ps.core.ackCheckin === 'function') {
+            const res = await window.ps.core.ackCheckin(mode);
+            if (res && res.core) applyCorePayload(res.core);
+            return res;
+          }
+          if (window.ps && typeof window.ps.run === 'function') {
+            try {
+              const res = await window.ps.run(`core_checkin_ack ${mode}`);
+              if (res && res.json && res.json.core) applyCorePayload(res.json.core);
+              return res && res.json ? res.json : { ok: true };
+            } catch (_) {}
+          }
+          MOCHI_CORE_STATE.checkin_due = null;
+          return { ok: true };
+        },
         async updateTaskStage(taskId, actionId = 'next_stage') {
           if (window.ps && window.ps.core && typeof window.ps.core.updateTaskStage === 'function') {
             const res = await window.ps.core.updateTaskStage(taskId, actionId);
@@ -1620,8 +1765,13 @@
             const cur = Number(t.stage || 1);
             if (actionId === 'next_stage') t.stage = Math.min(3, cur + 1);
             else if (actionId === 'prev_stage') t.stage = Math.max(1, cur - 1);
-            else if (actionId === 'release' || actionId === 'release_clean') t.stage = 3;
+            else if (actionId === 'release' || actionId === 'release_clean' || actionId === 'release_task') t.stage = 3;
             else if (actionId === 'clear_missed') { t.missed_req_notes = []; t.release_outcome = 'clean'; }
+            const stageNames = { 0: 'research', 1: 'in_progress', 2: 'finalize', 3: 'released' };
+            t.stage_name = stageNames[t.stage] || 'in_progress';
+            const todayIso = new Date().toISOString().slice(0, 10);
+            if (t.stage >= 3 && !t.end_date) t.end_date = todayIso;
+            if (!t.month_key) t.month_key = (t.start_date || todayIso).slice(0, 7);
             t.updated_at = new Date().toISOString();
             if (t.stage >= 3) {
               (MOCHI_CORE_STATE.nudge_logs || []).forEach(n => {
@@ -3489,9 +3639,22 @@
       // Tetris (10x18 ultra-lightweight step-driven)
       const TET_W = 10, TET_H = 18;
       let tetBoard = [], tetCur = null, tetNext = 0, tetScore = 0, tetLines = 0, tetOver = false, tetRun = false, tetAcc = 0;
-      // Minesweeper / Dò mìn (12x9, 15 mines, 100% event-driven)
-      const MIN_W = 12, MIN_H = 9, MIN_TOTAL = 15;
+      // Minesweeper / Dò mìn (configurable grid size & difficulty, Chording + Right-Click flags)
+      const MIN_GRID_PRESETS = [
+        { id: 'sm', label: '9×9',   w: 9,  h: 9  },
+        { id: 'md', label: '14×10', w: 14, h: 10 },
+        { id: 'lg', label: '18×12', w: 18, h: 12 },
+      ];
+      const MIN_DIFF_PRESETS = [
+        { id: 'easy', label: 'Dễ',  ratio: 0.12 },
+        { id: 'med',  label: 'Vừa', ratio: 0.17 },
+        { id: 'hard', label: 'Khó', ratio: 0.22 },
+      ];
+      let minGridPreset = 'md', minDiffPreset = 'med';
+      let MIN_W = 14, MIN_H = 10, MIN_TOTAL = 24;
+      let minSetupMode = true;
       let minMines = [], minRev = [], minFlags = [], minNums = [], minInit = false, minFlagMode = false, minWon = false, minOver = false, minBoomIdx = -1;
+      let _minBoardRect = { ox: 0, oy: 0, cell: 28, bw: 0, bh: 0 };
       let catchX = 320, catchScore = 0, catchDrops = [], catchEndAt = 0, catchRun = false;
       let popStars = [], popScore = 0, popEndAt = 0, popRun = false;
 
@@ -3727,6 +3890,32 @@
               else { p.coins -= found.price; p.auras.push(arg); p.equipped_aura = arg; notice = `Mở khóa ${found.name} (-${found.price} Xu)!`; }
             }
           }
+        } else if (cmd === 'buy_model' || cmd === 'equip_model' || cmd === 'buy_color' || cmd === 'equip_color' || cmd === 'buy_sticker' || cmd === 'equip_sticker') {
+          const isM = cmd.endsWith('_model'), isC = cmd.endsWith('_color');
+          const cat = isM ? ALL_SHELL_MODELS : (isC ? ALL_SHELL_COLORS : ALL_SHELL_STICKERS);
+          const ownK = isM ? 'shell_models' : (isC ? 'shell_colors' : 'shell_stickers');
+          const eqK  = isM ? 'equipped_model' : (isC ? 'equipped_color' : 'equipped_sticker');
+          const defId = isM ? 'classic' : (isC ? 'mint' : 'none');
+          p[ownK] = Array.isArray(p[ownK]) ? p[ownK] : [defId];
+          const found = cat.find(x => x.id === arg);
+          if (found) {
+            if (found.price === 0 || p[ownK].includes(arg)) {
+              if (!p[ownK].includes(arg)) p[ownK].push(arg);
+              p[eqK] = arg;
+              if (typeof applyShellAppearance === 'function') applyShellAppearance(p.equipped_model, p.equipped_color, p.equipped_sticker);
+              notice = `Đã đổi: ${found.name}!`;
+            } else if ((p.level || 1) < found.min_lv) {
+              notice = `Cần LV ${found.min_lv} để mở ${found.name}!`;
+            } else if ((p.coins || 0) < found.price) {
+              notice = `Cần ${found.price} Xu để mua ${found.name}!`;
+            } else {
+              p.coins -= found.price;
+              p[ownK].push(arg);
+              p[eqK] = arg;
+              if (typeof applyShellAppearance === 'function') applyShellAppearance(p.equipped_model, p.equipped_color, p.equipped_sticker);
+              notice = `Mở khóa ${found.name} (-${found.price} Xu)!`;
+            }
+          }
         } else if (cmd === 'buy_shell' || cmd === 'equip_shell') {
           p.vip_shells = p.vip_shells || [];
           if (arg === 'mint' || !arg) { p.equipped_shell = ''; applyShellColor('mint'); notice = 'Đã đổi vỏ Bạc Hà!'; }
@@ -3905,8 +4094,8 @@
               if (res.json.music && typeof res.json.music.playing === 'boolean') {
                 musicState = res.json.music;
               }
-              if (S.pet && S.pet.equipped_shell && SHELL_COLORS[S.pet.equipped_shell]) {
-                applyShellColor(S.pet.equipped_shell);
+              if (S.pet && typeof applyShellAppearance === 'function') {
+                applyShellAppearance(S.pet.equipped_model || 'classic', S.pet.equipped_color || 'mint', S.pet.equipped_sticker || 'none');
               }
               if (S.pet && Array.isArray(S.pet.charms) && typeof window._syncCharmsFromPet === 'function') {
                 window._syncCharmsFromPet(S.pet.charms);
@@ -5270,6 +5459,48 @@
           if (id !== 'none') {
             px(cx - 11, cy - 1, 2, 2, col); px(cx + 9, cy - 1, 2, 2, col);
           }
+        } else if (kind === 'model') {
+          if (id === 'y2k_bear') {
+            px(cx - 7, cy - 10, 4, 3, col); px(cx + 3, cy - 10, 4, 3, col);
+            px(cx - 3, cy - 11, 2, 2, '#94a3b8');
+            px(cx - 7, cy - 8, 14, 18, K); px(cx - 6, cy - 7, 12, 16, col);
+            px(cx - 5, cy - 6, 10, 8, '#0f172a');
+            px(cx - 5, cy + 3, 2, 2, '#e87f6b'); px(cx + 3, cy + 3, 2, 2, '#ebd084');
+            px(cx - 2, cy + 4, 4, 2, '#454850');
+            px(cx - 4, cy + 6, 2, 2, '#8bcbb4'); px(cx + 2, cy + 6, 2, 2, '#a68ce8');
+          } else if (id === 'crystal_heart') {
+            px(cx - 8, cy - 8, 6, 4, col); px(cx + 2, cy - 8, 6, 4, col);
+            px(cx - 10, cy - 5, 20, 7, col); px(cx - 8, cy + 2, 16, 4, col);
+            px(cx - 5, cy + 6, 10, 3, col); px(cx - 2, cy + 9, 4, 2, col);
+            px(cx - 7, cy - 5, 14, 6, '#0f172a');
+            px(cx - 5, cy + 3, 2, 2, '#f27c72'); px(cx - 2, cy + 3, 2, 2, '#f5cf5b');
+            px(cx + 1, cy + 3, 2, 2, '#6dd4b1'); px(cx + 4, cy + 3, 2, 2, '#b08ef5');
+          } else if (id === 'desk_pc') {
+            px(cx - 9, cy - 9, 18, 12, K); px(cx - 8, cy - 8, 16, 10, col);
+            px(cx - 6, cy - 6, 12, 6, '#0f172a');
+            px(cx - 10, cy + 3, 20, 6, K); px(cx - 9, cy + 4, 18, 4, '#f8f0dc');
+            px(cx - 7, cy + 5, 2, 2, '#eb6f54'); px(cx - 4, cy + 5, 2, 2, '#f2be42');
+            px(cx + 2, cy + 5, 5, 2, '#334155');
+          } else if (id === 'crt_tv') {
+            px(cx - 5, cy - 10, 2, 3, '#475569'); px(cx + 3, cy - 10, 2, 3, '#475569');
+            px(cx - 10, cy - 7, 20, 15, K); px(cx - 9, cy - 6, 18, 13, col);
+            px(cx - 7, cy - 4, 11, 9, '#0f172a'); px(cx + 6, cy - 3, 2, 2, '#334155'); px(cx + 6, cy + 1, 2, 2, '#334155');
+          } else if (id === 'retro_pro') {
+            px(cx - 7, cy - 10, 14, 20, K); px(cx - 6, cy - 9, 12, 18, col);
+            px(cx - 4, cy - 7, 8, 6, '#0f172a'); px(cx - 4, cy + 2, 4, 4, '#334155'); px(cx + 2, cy + 3, 2, 2, '#ef4444');
+          } else {
+            px(cx - 10, cy - 7, 20, 14, K); px(cx - 9, cy - 6, 18, 12, col);
+            px(cx - 7, cy - 4, 10, 8, '#0f172a'); px(cx + 5, cy - 3, 3, 3, '#eb6f54'); px(cx + 5, cy + 1, 3, 3, '#38c9b0');
+          }
+        } else if (kind === 'sticker') {
+          if (id === 'none') {
+            px(cx - 7, cy - 7, 14, 14, '#e2e8f0');
+            px(cx - 5, cy - 1, 10, 2, '#64748b');
+          } else {
+            px(cx - 8, cy - 8, 16, 16, '#ffffff');
+            px(cx - 6, cy - 6, 12, 12, col);
+            px(cx - 2, cy - 2, 4, 4, '#fffbeb');
+          }
         } else if (kind === 'shell') {
           // Mini handheld console silhouette with real gradient & sticker preview!
           const shMeta = ALL_VIP_SHELLS.find(s => s.id === id);
@@ -5392,18 +5623,61 @@
           curPage = auraPage;
           setPage = (d) => { auraPage = (auraPage + d + tp) % tp; lastLcdDraw = 0; };
         } else if (tabId === 'shells') {
-          rawList = ALL_VIP_SHELLS.map(s => ({
-            kind: 'shell', id: s.id, name: s.name.replace(' (Mặc định)', ''), col: s.col,
-            owned: s.id === 'mint' || (S.pet.vip_shells || []).includes(s.id),
-            equipped: (S.pet.equipped_shell || 'mint') === s.id,
-            price: s.price, minLv: s.min_lv,
-            onClick: (owned, lvOk) => {
-              if (!owned && !lvOk) { sfx('fail'); showSpeech(`Cần LV ${s.min_lv} để mở vỏ ${s.name}!`, 2600); return; }
-              sfx(owned ? 'click' : 'gift'); runBackend(owned ? `equip_shell ${s.id}` : `buy_shell ${s.id}`);
-              if (owned) applyShellColor(s.id);
-            }
-          }));
-          const sp = Math.ceil(rawList.length / perPage);
+          const subTabs = [
+            { id: 'models',   lbl: 'Kiểu vỏ' },
+            { id: 'colors',   lbl: 'Màu sắc' },
+            { id: 'stickers', lbl: 'Sticker' },
+          ];
+          const subY = tabY + tabH + 6, subH = 24, subGap = 6;
+          const subW = Math.floor((rw - 20 - subGap * 2) / 3);
+          subTabs.forEach((st, idx) => {
+            const sx = rx + 10 + idx * (subW + subGap);
+            const act = (shellSubTab === st.id);
+            const hov = (hoveredHotspotId === 'shsub_' + st.id);
+            drawPixelCardBox(sx, subY, subW, subH, act ? '#0f766e' : (hov ? '#ffffff' : '#f3ead5'), '#2b221a', null, 'rgba(43,34,26,0.12)', 1);
+            ctx.fillStyle = act ? '#ffffff' : '#334155'; ctx.font = `800 12px ${SANS}`;
+            ctx.fillText(st.lbl, sx + Math.round((subW - ctx.measureText(st.lbl).width) / 2), subY + 16);
+            touchHotspots.push({ id: 'shsub_' + st.id, x: sx, y: subY, w: subW, h: subH, action: () => { sfx('click'); shellSubTab = st.id; shellPage = 0; lastLcdDraw = 0; lcdDirty = true; } });
+          });
+
+          if (shellSubTab === 'models') {
+            rawList = ALL_SHELL_MODELS.map(m => ({
+              kind: 'model', id: m.id, name: m.name, col: m.col,
+              owned: m.price === 0 || (S.pet.shell_models || ['classic']).includes(m.id),
+              equipped: (S.pet.equipped_model || 'classic') === m.id,
+              price: m.price, minLv: m.min_lv,
+              onClick: (owned, lvOk) => {
+                if (!owned && !lvOk) { sfx('fail'); showSpeech(`Cần LV ${m.min_lv} để mở ${m.name}!`, 2600); return; }
+                sfx(owned ? 'click' : 'gift');
+                runBackend(owned ? `equip_model ${m.id}` : `buy_model ${m.id}`);
+              }
+            }));
+          } else if (shellSubTab === 'colors') {
+            rawList = ALL_SHELL_COLORS.map(c => ({
+              kind: 'shell', id: c.id, name: c.name, col: c.col,
+              owned: c.price === 0 || (S.pet.shell_colors || ['mint']).includes(c.id),
+              equipped: (S.pet.equipped_color || 'mint') === c.id,
+              price: c.price, minLv: c.min_lv,
+              onClick: (owned, lvOk) => {
+                if (!owned && !lvOk) { sfx('fail'); showSpeech(`Cần LV ${c.min_lv} để mở màu ${c.name}!`, 2600); return; }
+                sfx(owned ? 'click' : 'gift');
+                runBackend(owned ? `equip_color ${c.id}` : `buy_color ${c.id}`);
+              }
+            }));
+          } else {
+            rawList = ALL_SHELL_STICKERS.map(st => ({
+              kind: 'sticker', id: st.id, name: st.name, col: st.col,
+              owned: st.price === 0 || (S.pet.shell_stickers || ['none']).includes(st.id),
+              equipped: (S.pet.equipped_sticker || 'none') === st.id,
+              price: st.price, minLv: st.min_lv,
+              onClick: (owned, lvOk) => {
+                if (!owned && !lvOk) { sfx('fail'); showSpeech(`Cần LV ${st.min_lv} để mở ${st.name}!`, 2600); return; }
+                sfx(owned ? 'click' : 'gift');
+                runBackend(owned ? `equip_sticker ${st.id}` : `buy_sticker ${st.id}`);
+              }
+            }));
+          }
+          const sp = Math.max(1, Math.ceil(rawList.length / perPage));
           shellPage = ((shellPage % sp) + sp) % sp;
           curPage = shellPage;
           setPage = (d) => { shellPage = (shellPage + d + sp) % sp; lastLcdDraw = 0; lcdDirty = true; };
@@ -5424,7 +5698,7 @@
         const pageSlice = rawList.slice(curPage * perPage, (curPage + 1) * perPage);
 
         // 2x3 Visual Pixel Product Cards
-        const startY = tabY + tabH + 10;
+        const startY = tabY + tabH + (tabId === 'shells' ? 36 : 10);
         const hasFooter = (tabId === 'shop' || totalPages > 1);
         const gridH = fh - (startY - ry) - (hasFooter ? 52 : 14);
         const gapX = 10, gapY = 10;
@@ -5576,6 +5850,7 @@
       }
 
       function checkDailyFunFactOnBoot() {
+        if (morningBriefPopup.active) return;
         const todayKey = getLocalDateKeyVN();
         let seen = '';
         try { seen = localStorage.getItem(LS_FUNFACT_SEEN) || ''; } catch (_) {}
@@ -8709,11 +8984,156 @@
           return;
         }
         if (screen === 'mines') {
-          // Ultra-lightweight Classic Windows 95 Pixel Minesweeper (12x9, 15 mines)
-          px(0, 44, W, H - 44, '#cbd5e1');
-          const cell = 28, ox = 28, oy = 78, bw = MIN_W * cell, bh = MIN_H * cell;
-          px(ox - 4, oy - 4, bw + 8, bh + 8, '#64748b');
+          px(0, 44, W, H - 44, '#0f172a');
+          const _gp = MIN_GRID_PRESETS.find(g => g.id === minGridPreset) || MIN_GRID_PRESETS[1];
+          const _dp = MIN_DIFF_PRESETS.find(d => d.id === minDiffPreset) || MIN_DIFF_PRESETS[1];
+          const _calcMines = Math.max(8, Math.round(_gp.w * _gp.h * _dp.ratio));
+
+          // === PRE-GAME SETUP SCREEN: Choose Grid Size & Difficulty ===
+          if (minSetupMode) {
+            // Header bar
+            px(0, 44, W, 38, '#1e293b');
+            px(0, 81, W, 1, '#334155');
+            ctx.fillStyle = '#f8fafc'; ctx.font = `900 17px ${SANS}`;
+            ctx.fillText('💣 DÒ MÌN', 16, 69);
+            const closeBtn = { id: 'min_setup_close', x: W - 40, y: 50, w: 28, h: 26, action: () => { screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+            touchHotspots.push(closeBtn);
+            px(closeBtn.x, closeBtn.y, closeBtn.w, closeBtn.h, hoveredHotspotId === closeBtn.id ? '#dc2626' : '#334155');
+            ctx.fillStyle = '#ffffff'; ctx.font = `900 14px ${SANS}`;
+            ctx.fillText('✕', closeBtn.x + 8, closeBtn.y + 18);
+
+            // Centered Setup Card
+            const cx0 = 72, cy0 = 96, cw = W - 144, ch = 286;
+            px(cx0, cy0, cw, ch, '#1e293b');
+            ctx.strokeStyle = '#334155'; ctx.lineWidth = 2;
+            ctx.strokeRect(cx0 + 1, cy0 + 1, cw - 2, ch - 2);
+
+            // Section 1: Grid Size
+            ctx.fillStyle = '#94a3b8'; ctx.font = `800 12px ${SANS}`;
+            ctx.fillText('▦ KÍCH THƯỚC LƯỚI', cx0 + 20, cy0 + 28);
+            MIN_GRID_PRESETS.forEach((gp, idx) => {
+              const bx = cx0 + 20 + idx * 156, by = cy0 + 38, bw = 144, bh = 44;
+              const active = (minGridPreset === gp.id);
+              const bid = `min_gp_${gp.id}`;
+              touchHotspots.push({ id: bid, x: bx, y: by, w: bw, h: bh, action: () => { minGridPreset = gp.id; lcdDirty = true; sfx('click'); } });
+              px(bx, by, bw, bh, active ? '#2563eb' : (hoveredHotspotId === bid ? '#334155' : '#0f172a'));
+              ctx.strokeStyle = active ? '#60a5fa' : '#334155'; ctx.lineWidth = 2;
+              ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+              ctx.fillStyle = active ? '#ffffff' : '#e2e8f0'; ctx.font = `900 15px ${SANS}`;
+              ctx.fillText(gp.label, bx + 16, by + 20);
+              ctx.fillStyle = active ? '#dbeafe' : '#94a3b8'; ctx.font = `700 11px ${SANS}`;
+              ctx.fillText(`${gp.w * gp.h} ô`, bx + 16, by + 36);
+            });
+
+            // Section 2: Difficulty
+            ctx.fillStyle = '#94a3b8'; ctx.font = `800 12px ${SANS}`;
+            ctx.fillText('⚡ ĐỘ KHÓ', cx0 + 20, cy0 + 106);
+            MIN_DIFF_PRESETS.forEach((dp, idx) => {
+              const bx = cx0 + 20 + idx * 156, by = cy0 + 116, bw = 144, bh = 44;
+              const active = (minDiffPreset === dp.id);
+              const bid = `min_dp_${dp.id}`;
+              const mCnt = Math.max(8, Math.round(_gp.w * _gp.h * dp.ratio));
+              touchHotspots.push({ id: bid, x: bx, y: by, w: bw, h: bh, action: () => { minDiffPreset = dp.id; lcdDirty = true; sfx('click'); } });
+              const actCol = dp.id === 'easy' ? '#16a34a' : (dp.id === 'med' ? '#d97706' : '#dc2626');
+              px(bx, by, bw, bh, active ? actCol : (hoveredHotspotId === bid ? '#334155' : '#0f172a'));
+              ctx.strokeStyle = active ? '#ffffff' : '#334155'; ctx.lineWidth = 2;
+              ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
+              ctx.fillStyle = active ? '#ffffff' : '#e2e8f0'; ctx.font = `900 15px ${SANS}`;
+              ctx.fillText(dp.label, bx + 16, by + 20);
+              ctx.fillStyle = active ? '#f8fafc' : '#94a3b8'; ctx.font = `700 11px ${SANS}`;
+              ctx.fillText(`💣 ${mCnt} mìn`, bx + 16, by + 36);
+            });
+
+            // Summary strip
+            px(cx0 + 20, cy0 + 174, cw - 40, 32, '#0f172a');
+            ctx.fillStyle = '#cbd5e1'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText(`Đã chọn:  ▦ ${_gp.label}   ·   ⚡ ${_dp.label}   ·   💣 ${_calcMines} mìn`, cx0 + 36, cy0 + 195);
+
+            // Start button (+ Resume button if an in-progress game exists)
+            const hasSaved = Boolean(loadSavedGamesMap().mines);
+            const startBtn = {
+              id: 'min_start',
+              x: hasSaved ? (cx0 + 20) : (cx0 + 118),
+              y: cy0 + 220,
+              w: hasSaved ? 220 : 260,
+              h: 44,
+              action: () => {
+                minSetupMode = false;
+                initMines(_gp.w, _gp.h, _calcMines);
+                clearSavedGame('mines');
+                sfx('click');
+              }
+            };
+            touchHotspots.push(startBtn);
+            px(startBtn.x, startBtn.y, startBtn.w, startBtn.h, hoveredHotspotId === startBtn.id ? '#16a34a' : '#22c55e');
+            ctx.fillStyle = '#052e16'; ctx.font = `900 16px ${SANS}`;
+            ctx.fillText('▶  BẮT ĐẦU CHƠI', startBtn.x + (hasSaved ? 34 : 54), startBtn.y + 28);
+
+            if (hasSaved) {
+              const resBtn = {
+                id: 'min_resume', x: cx0 + 256, y: cy0 + 220, w: 220, h: 44,
+                action: () => {
+                  if (restoreSavedGameState('mines')) { minSetupMode = false; lcdDirty = true; sfx('click'); }
+                }
+              };
+              touchHotspots.push(resBtn);
+              px(resBtn.x, resBtn.y, resBtn.w, resBtn.h, hoveredHotspotId === resBtn.id ? '#3b82f6' : '#2563eb');
+              ctx.fillStyle = '#ffffff'; ctx.font = `900 15px ${SANS}`;
+              ctx.fillText('↻  TIẾP TỤC VÁN CŨ', resBtn.x + 26, resBtn.y + 28);
+            }
+
+            // Bottom subtle instruction bar
+            px(0, H - 24, W, 24, '#090f1a');
+            ctx.fillStyle = '#94a3b8'; ctx.font = `700 11px ${SANS}`;
+            ctx.fillText('Chuột trái: Mở ô / Chording (ô số)   ·   Chuột phải: Đặt / Bỏ cờ   ·   Double click trái: Chording', 42, H - 8);
+            return;
+          }
+
+          // === IN-GAME HEADER: Game Name | Grid Size | Mines Left | Restart & Close Icons ===
+          px(0, 44, W, 38, '#1e293b');
+          px(0, 81, W, 1, '#334155');
+          ctx.fillStyle = '#f8fafc'; ctx.font = `900 16px ${SANS}`;
+          ctx.fillText('💣 DÒ MÌN', 14, 69);
+
+          // Clickable Grid Size badge (tap to switch grid/difficulty)
+          const gridBadge = { id: 'min_cfg', x: 126, y: 50, w: 84, h: 26, action: () => { saveCurrentGameState('mines'); minSetupMode = true; lcdDirty = true; sfx('click'); } };
+          touchHotspots.push(gridBadge);
+          px(gridBadge.x, gridBadge.y, gridBadge.w, gridBadge.h, hoveredHotspotId === gridBadge.id ? '#475569' : '#334155');
+          ctx.fillStyle = '#e2e8f0'; ctx.font = `800 12px monospace`;
+          ctx.fillText(`▦ ${MIN_W}×${MIN_H}`, gridBadge.x + 11, gridBadge.y + 17);
+
+          // Remaining mines counter badge
+          const flagsUsed = minFlags.filter(Boolean).length;
+          const minesLeft = MIN_TOTAL - flagsUsed;
+          px(222, 50, 86, 26, '#0f172a');
+          ctx.strokeStyle = '#334155'; ctx.lineWidth = 1;
+          ctx.strokeRect(222.5, 50.5, 85, 25);
+          ctx.fillStyle = minesLeft < 0 ? '#fbbf24' : '#f87171';
+          ctx.font = `900 14px monospace`;
+          ctx.fillText(`🚩 ${String(minesLeft).padStart(2, '0')}`, 235, 68);
+
+          // Right icon buttons: Restart (↻) and Close (✕)
+          const mRst = { id: 'min_rst', x: W - 76, y: 50, w: 30, h: 26, action: () => { initMines(MIN_W, MIN_H, MIN_TOTAL); clearSavedGame('mines'); sfx('click'); } };
+          const mExt = { id: 'min_ext', x: W - 40, y: 50, w: 30, h: 26, action: () => { saveCurrentGameState('mines'); screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+          touchHotspots.push(mRst, mExt);
+          for (const [b, ch, bg] of [[mRst, '↻', '#2563eb'], [mExt, '✕', '#475569']]) {
+            const hov = hoveredHotspotId === b.id;
+            px(b.x, b.y, b.w, b.h, hov ? '#dc2626' : bg);
+            ctx.fillStyle = '#ffffff'; ctx.font = `900 15px ${SANS}`;
+            ctx.fillText(ch, b.x + 9, b.y + 18);
+          }
+
+          // === CENTERED MINESWEEPER BOARD ===
+          const availW = W - 28, availH = H - 82 - 26 - 10;
+          const cell = Math.max(18, Math.min(34, Math.floor(Math.min(availW / MIN_W, availH / MIN_H))));
+          const bw = MIN_W * cell, bh = MIN_H * cell;
+          const ox = Math.floor((W - bw) / 2);
+          const oy = 86 + Math.floor((availH - bh) / 2);
+          _minBoardRect = { ox, oy, cell, bw, bh };
+
+          px(ox - 4, oy - 4, bw + 8, bh + 8, '#334155');
           const numColors = ['', '#2563eb', '#16a34a', '#dc2626', '#1e3a8a', '#991b1b', '#0d9488', '#0f172a', '#475569'];
+          const fontSize = Math.max(12, Math.floor(cell * 0.62));
 
           for (let r = 0; r < MIN_H; r++) {
             for (let c = 0; c < MIN_W; c++) {
@@ -8727,84 +9147,65 @@
                 px(cx, cy, cell, cell, idx === minBoomIdx ? '#ef4444' : '#e2e8f0');
                 px(cx, cy, cell, 1, '#94a3b8'); px(cx, cy, 1, cell, '#94a3b8');
                 if (minMines[idx]) {
-                  // Crisp pixel bomb
-                  px(cx + 8, cy + 8, 12, 12, '#0f172a');
-                  px(cx + 6, cy + 12, 16, 4, '#0f172a');
-                  px(cx + 12, cy + 6, 4, 16, '#0f172a');
-                  px(cx + 10, cy + 10, 4, 4, '#ffffff');
+                  // Scaled crisp bomb icon
+                  const br = Math.max(4, Math.floor(cell * 0.24));
+                  const mx = cx + Math.floor(cell / 2), my = cy + Math.floor(cell / 2);
+                  ctx.fillStyle = '#0f172a';
+                  ctx.beginPath(); ctx.arc(mx, my, br, 0, Math.PI * 2); ctx.fill();
+                  px(mx - br - 2, my - 1, (br + 2) * 2, 2, '#0f172a');
+                  px(mx - 1, my - br - 2, 2, (br + 2) * 2, '#0f172a');
+                  px(mx - Math.floor(br * 0.45), my - Math.floor(br * 0.45), 3, 3, '#ffffff');
                 } else if (minNums[idx] > 0) {
                   ctx.fillStyle = numColors[minNums[idx]];
-                  ctx.font = `900 18px monospace`;
-                  ctx.fillText(String(minNums[idx]), cx + 9, cy + 20);
+                  ctx.font = `900 ${fontSize}px monospace`;
+                  ctx.textAlign = 'center';
+                  ctx.fillText(String(minNums[idx]), cx + cell / 2, cy + cell * 0.72);
+                  ctx.textAlign = 'left';
                 }
               } else {
-                // Classic raised 3D Windows 95 pixel tile
+                // Raised 3D classic tile
+                const bev = cell >= 26 ? 3 : 2;
                 px(cx, cy, cell, cell, hov ? '#f8fafc' : '#cbd5e1');
-                px(cx, cy, cell, 3, '#ffffff'); px(cx, cy, 3, cell, '#ffffff');
-                px(cx, cy + cell - 3, cell, 3, '#64748b'); px(cx + cell - 3, cy, 3, cell, '#64748b');
+                px(cx, cy, cell, bev, '#ffffff'); px(cx, cy, bev, cell, '#ffffff');
+                px(cx, cy + cell - bev, cell, bev, '#64748b'); px(cx + cell - bev, cy, bev, cell, '#64748b');
                 if (minFlags[idx]) {
-                  // Crisp red pixel flag
-                  px(cx + 12, cy + 6, 2, 16, '#0f172a');
-                  px(cx + 8, cy + 20, 10, 3, '#0f172a');
-                  px(cx + 14, cy + 6, 8, 7, '#ef4444');
+                  const fx = cx + Math.floor(cell * 0.42), fy = cy + Math.floor(cell * 0.20);
+                  const fh = Math.floor(cell * 0.58);
+                  px(fx, fy, 2, fh, '#0f172a');
+                  px(fx - 4, fy + fh - 2, 10, 3, '#0f172a');
+                  px(fx + 2, fy, Math.max(6, Math.floor(cell * 0.30)), Math.max(5, Math.floor(cell * 0.26)), '#ef4444');
                 }
               }
             }
           }
 
-          // Right HUD Panel
-          const rx = 384;
-          ctx.fillStyle = '#0f172a'; ctx.font = `900 22px ${SANS}`;
-          ctx.fillText('DÒ MÌN', rx, 98);
-          const mRst = { id: 'min_rst', x: W - 108, y: 74, w: 38, h: 30, action: () => { initMines(); sfx('click'); } };
-          const mExt = { id: 'min_ext', x: W - 62,  y: 74, w: 38, h: 30, action: () => { saveCurrentGameState('mines'); screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
-          touchHotspots.push(mRst, mExt);
-          for (const [b, ch, bg] of [[mRst, '↻', '#dc2626'], [mExt, '✕', '#475569']]) {
-            const hov = hoveredHotspotId === b.id;
-            px(b.x, b.y, b.w, b.h, hov ? '#0f172a' : bg);
-            ctx.fillStyle = '#ffffff'; ctx.font = `900 17px ${SANS}`;
-            ctx.fillText(ch, b.x + 11, b.y + 21);
-          }
-
-          // Mine counter & wins
-          const flagsUsed = minFlags.filter(Boolean).length;
-          px(rx, 118, 108, 52, '#0f172a');
-          ctx.fillStyle = '#94a3b8'; ctx.font = `800 11px ${SANS}`; ctx.fillText('CÒN MÌN', rx + 10, 134);
-          ctx.fillStyle = '#ef4444'; ctx.font = `900 24px monospace`; ctx.fillText(String(MIN_TOTAL - flagsUsed).padStart(2, '0'), rx + 10, 160);
-
-          px(rx + 118, 118, 110, 52, '#0f172a');
-          ctx.fillStyle = '#fde68a'; ctx.font = `800 11px ${SANS}`; ctx.fillText('★ THẮNG', rx + 128, 134);
-          ctx.fillStyle = '#ffffff'; ctx.font = `900 24px monospace`; ctx.fillText(String(S.pet.best_mines || 0), rx + 128, 160);
-
-          // Big clear Mode Switcher: MỞ Ô vs CẮM CỜ
-          const openBtn = { id: 'min_open', x: rx, y: 188, w: 228, h: 56, action: () => { minFlagMode = false; lcdDirty = true; sfx('click'); } };
-          const flagBtn = { id: 'min_flag', x: rx, y: 256, w: 228, h: 56, action: () => { minFlagMode = true; lcdDirty = true; sfx('click'); } };
-          touchHotspots.push(openBtn, flagBtn);
-
-          px(openBtn.x, openBtn.y, openBtn.w, openBtn.h, !minFlagMode ? '#2563eb' : '#e2e8f0');
-          ctx.strokeStyle = !minFlagMode ? '#1e3a8a' : '#94a3b8'; ctx.lineWidth = 3;
-          ctx.strokeRect(openBtn.x + 1.5, openBtn.y + 1.5, openBtn.w - 3, openBtn.h - 3);
-          ctx.fillStyle = !minFlagMode ? '#ffffff' : '#334155'; ctx.font = `900 19px ${SANS}`;
-          ctx.fillText('⛏  CHẾ ĐỘ MỞ Ô', openBtn.x + 32, openBtn.y + 35);
-
-          px(flagBtn.x, flagBtn.y, flagBtn.w, flagBtn.h, minFlagMode ? '#dc2626' : '#e2e8f0');
-          ctx.strokeStyle = minFlagMode ? '#991b1b' : '#94a3b8'; ctx.lineWidth = 3;
-          ctx.strokeRect(flagBtn.x + 1.5, flagBtn.y + 1.5, flagBtn.w - 3, flagBtn.h - 3);
-          ctx.fillStyle = minFlagMode ? '#ffffff' : '#334155'; ctx.font = `900 19px ${SANS}`;
-          ctx.fillText('🚩  CHẾ ĐỘ CẮM CỜ', flagBtn.x + 24, flagBtn.y + 35);
-
+          // Win / Game Over compact overlay
           if (minWon || minOver) {
-            px(ox + 26, oy + 78, bw - 52, 98, 'rgba(15, 23, 42, 0.94)');
+            const ow = 310, oh = 104;
+            const ovx = Math.floor((W - ow) / 2), ovy = Math.floor((H - oh) / 2);
+            px(ovx, ovy, ow, oh, 'rgba(15, 23, 42, 0.94)');
             ctx.strokeStyle = minWon ? '#4ade80' : '#f87171'; ctx.lineWidth = 3;
-            ctx.strokeRect(ox + 27.5, oy + 79.5, bw - 55, 95);
-            ctx.fillStyle = minWon ? '#86efac' : '#fca5a5'; ctx.font = `900 20px ${SANS}`;
-            ctx.fillText(minWon ? 'GỠ SẠCH MÌN! +35 XU' : 'BÙM! TRÚNG MÌN RỒI!', ox + (minWon ? 60 : 62), oy + 116);
-            const ag = { id: 'min_again', x: ox + 96, y: oy + 132, w: 144, h: 34, action: () => { initMines(); sfx('click'); } };
-            touchHotspots.push(ag);
-            px(ag.x, ag.y, ag.w, ag.h, hoveredHotspotId === ag.id ? '#ef4444' : '#dc2626');
-            ctx.fillStyle = '#ffffff'; ctx.font = `900 16px ${SANS}`;
-            ctx.fillText('VÁN MỚI', ag.x + 36, ag.y + 23);
+            ctx.strokeRect(ovx + 1.5, ovy + 1.5, ow - 3, oh - 3);
+            ctx.fillStyle = minWon ? '#86efac' : '#fca5a5'; ctx.font = `900 18px ${SANS}`;
+            ctx.textAlign = 'center';
+            ctx.fillText(minWon ? '🏆 GỠ SẠCH MÌN! +35 XU' : '💥 BÙM! TRÚNG MÌN RỒI!', W / 2, ovy + 38);
+            ctx.textAlign = 'left';
+
+            const ag = { id: 'min_again', x: ovx + 24, y: ovy + 56, w: 124, h: 32, action: () => { initMines(MIN_W, MIN_H, MIN_TOTAL); clearSavedGame('mines'); sfx('click'); } };
+            const chg = { id: 'min_chg', x: ovx + 162, y: ovy + 56, w: 124, h: 32, action: () => { minSetupMode = true; lcdDirty = true; sfx('click'); } };
+            touchHotspots.push(ag, chg);
+            px(ag.x, ag.y, ag.w, ag.h, hoveredHotspotId === ag.id ? '#16a34a' : '#22c55e');
+            ctx.fillStyle = '#052e16'; ctx.font = `900 13px ${SANS}`;
+            ctx.fillText('↻  VÁN MỚI', ag.x + 24, ag.y + 21);
+            px(chg.x, chg.y, chg.w, chg.h, hoveredHotspotId === chg.id ? '#475569' : '#334155');
+            ctx.fillStyle = '#ffffff'; ctx.font = `900 13px ${SANS}`;
+            ctx.fillText('▦  ĐỔI LƯỚI', chg.x + 20, chg.y + 21);
           }
+
+          // === COMPACT BOTTOM HINT BAR ===
+          px(0, H - 24, W, 24, '#090f1a');
+          ctx.fillStyle = '#94a3b8'; ctx.font = `700 11px ${SANS}`;
+          ctx.fillText('Chuột trái: Mở ô / Chording (ô số)   ·   Chuột phải: Đặt / Bỏ cờ   ·   Double click trái: Chording', 42, H - 8);
           return;
         }
         if (screen === 'eating') {
@@ -9442,8 +9843,11 @@
         tetLock();
       }
 
-      // --- MINESWEEPER / DÒ MÌN (12x9, 15 mines) ---
-      function initMines() {
+      // --- MINESWEEPER / DÒ MÌN (Configurable Grid + Chording + Right-Click) ---
+      function initMines(w, h, total) {
+        if (typeof w === 'number' && w >= 6) MIN_W = w;
+        if (typeof h === 'number' && h >= 6) MIN_H = h;
+        if (typeof total === 'number' && total >= 5) MIN_TOTAL = Math.min(total, MIN_W * MIN_H - 9);
         const n = MIN_W * MIN_H;
         minMines = new Array(n).fill(false);
         minRev   = new Array(n).fill(false);
@@ -9455,7 +9859,8 @@
 
       function placeMinesSafe(safeR, safeC) {
         let placed = 0;
-        while (placed < MIN_TOTAL) {
+        let guard = 0;
+        while (placed < MIN_TOTAL && guard++ < 50000) {
           const r = Math.floor(Math.random() * MIN_H), c = Math.floor(Math.random() * MIN_W);
           const idx = r * MIN_W + c;
           if (minMines[idx]) continue;
@@ -9476,22 +9881,18 @@
         minInit = true;
       }
 
-      function clickMineCell(r, c) {
-        if (minWon || minOver) return;
-        const idx = r * MIN_W + c;
-        if (minRev[idx]) return;
-        if (minFlagMode) {
-          minFlags[idx] = !minFlags[idx]; sfx('click'); lcdDirty = true; return;
-        }
-        if (minFlags[idx]) return;
-        if (!minInit) placeMinesSafe(r, c);
+      function _revealMineFlood(startR, startC) {
+        const idx = startR * MIN_W + startC;
+        if (minRev[idx] || minFlags[idx]) return false;
+        if (!minInit) placeMinesSafe(startR, startC);
         if (minMines[idx]) {
           minOver = true; minBoomIdx = idx;
           for (let i = 0; i < minMines.length; i++) if (minMines[i]) minRev[i] = true;
-          sfx('fail'); lcdDirty = true; return;
+          clearSavedGame('mines');
+          sfx('fail'); lcdDirty = true;
+          return true;
         }
-        // Iterative BFS flood-fill (ultra-lightweight)
-        const q = [[r, c]];
+        const q = [[startR, startC]];
         while (q.length) {
           const [cr, cc] = q.pop();
           const ci = cr * MIN_W + cc;
@@ -9500,20 +9901,103 @@
           if (minNums[ci] === 0) {
             for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
               const nr = cr + dr, nc = cc + dc;
-              if (nr >= 0 && nr < MIN_H && nc >= 0 && nc < MIN_W && !minRev[nr * MIN_W + nc]) q.push([nr, nc]);
+              if (nr >= 0 && nr < MIN_H && nc >= 0 && nc < MIN_W && !minRev[nr * MIN_W + nc] && !minFlags[nr * MIN_W + nc]) {
+                q.push([nr, nc]);
+              }
             }
           }
         }
-        sfx('click');
-        // Check win
+        return true;
+      }
+
+      function _checkMinesWin() {
+        if (minOver || minWon) return;
         let unrevSafe = 0;
         for (let i = 0; i < minMines.length; i++) if (!minMines[i] && !minRev[i]) unrevSafe++;
         if (unrevSafe === 0) {
           minWon = true; sfx('win');
+          clearSavedGame('mines');
           S.pet.best_mines = (S.pet.best_mines || 0) + 1;
           runBackend(`play mines ${S.pet.best_mines}`);
         }
-        lcdDirty = true;
+      }
+
+      function chordMineCell(r, c) {
+        if (minWon || minOver || minSetupMode) return;
+        const idx = r * MIN_W + c;
+        if (!minRev[idx] || minNums[idx] <= 0) return;
+        let adjFlags = 0;
+        const unrevNeighbors = [];
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const nr = r + dr, nc = c + dc;
+            if (nr < 0 || nr >= MIN_H || nc < 0 || nc >= MIN_W) continue;
+            const ni = nr * MIN_W + nc;
+            if (minFlags[ni]) adjFlags++;
+            else if (!minRev[ni]) unrevNeighbors.push([nr, nc]);
+          }
+        }
+        if (adjFlags !== minNums[idx] || unrevNeighbors.length === 0) return;
+        let openedAny = false;
+        for (const [nr, nc] of unrevNeighbors) {
+          if (_revealMineFlood(nr, nc)) openedAny = true;
+          if (minOver) break;
+        }
+        if (openedAny && !minOver) {
+          sfx('click');
+          _checkMinesWin();
+          lcdDirty = true;
+        }
+      }
+
+      function clickMineCell(r, c) {
+        if (minWon || minOver || minSetupMode) return;
+        const idx = r * MIN_W + c;
+        // Left Click on opened numbered cell -> Chording!
+        if (minRev[idx]) {
+          if (minNums[idx] > 0) chordMineCell(r, c);
+          return;
+        }
+        if (minFlags[idx]) return;
+        if (_revealMineFlood(r, c) && !minOver) {
+          sfx('click');
+          _checkMinesWin();
+          lcdDirty = true;
+        }
+      }
+
+      function rightClickMineCell(r, c) {
+        if (minWon || minOver || minSetupMode) return;
+        const idx = r * MIN_W + c;
+        if (!minRev[idx]) {
+          // Unopened cell: toggle flag (Đặt cờ / Bỏ cờ)
+          minFlags[idx] = !minFlags[idx];
+          sfx('click');
+          lcdDirty = true;
+        } else {
+          // Opened cell: remove adjacent flags if any (Bỏ cờ)
+          let changed = false;
+          for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
+            const nr = r + dr, nc = c + dc;
+            if (nr >= 0 && nr < MIN_H && nc >= 0 && nc < MIN_W) {
+              const ni = nr * MIN_W + nc;
+              if (!minRev[ni] && minFlags[ni]) { minFlags[ni] = false; changed = true; }
+            }
+          }
+          if (changed) { sfx('click'); lcdDirty = true; }
+        }
+      }
+
+      function _hitMineCellFromUV(u, v) {
+        if (screen !== 'mines' || minSetupMode) return null;
+        const lx = u * W, ly = (1 - v) * H;
+        const { ox, oy, cell, bw, bh } = _minBoardRect;
+        if (lx < ox || lx >= ox + bw || ly < oy || ly >= oy + bh) return null;
+        const c = Math.floor((lx - ox) / cell);
+        const r = Math.floor((ly - oy) / cell);
+        if (r < 0 || r >= MIN_H || c < 0 || c >= MIN_W) return null;
+        return { r, c };
       }
 
       // ============================================================
@@ -9623,7 +10107,7 @@
         } else if (id === 'tetris' && !tetOver && tetBoard.length) {
           data = { tetBoard, tetCur, tetNext, tetScore, tetLines, tetOver, tetAcc };
         } else if (id === 'mines' && !minOver && !minWon && minInit) {
-          data = { minMines, minRev, minFlags, minNums, minInit, minFlagMode, minWon, minOver, minBoomIdx };
+          data = { MIN_W, MIN_H, MIN_TOTAL, minGridPreset, minDiffPreset, minMines, minRev, minFlags, minNums, minInit, minWon, minOver, minBoomIdx };
         } else if (id === 'snake' && snakeBody.length) {
           data = { snakeBody, snakeDir, snakeNextDir, snakeFood, snakeScore, snakeTickAcc };
         }
@@ -9654,8 +10138,12 @@
           return true;
         }
         if (id === 'mines' && Array.isArray(d.minMines)) {
+          if (d.MIN_W && d.MIN_H && d.minMines.length === d.MIN_W * d.MIN_H) {
+            MIN_W = d.MIN_W; MIN_H = d.MIN_H; MIN_TOTAL = d.MIN_TOTAL || 24;
+            minGridPreset = d.minGridPreset || 'md'; minDiffPreset = d.minDiffPreset || 'med';
+          }
           minMines = d.minMines; minRev = d.minRev; minFlags = d.minFlags; minNums = d.minNums;
-          minInit = Boolean(d.minInit); minFlagMode = Boolean(d.minFlagMode); minWon = false; minOver = false; minBoomIdx = -1;
+          minInit = Boolean(d.minInit); minWon = false; minOver = false; minBoomIdx = -1; minSetupMode = false;
           return true;
         }
         if (id === 'snake' && Array.isArray(d.snakeBody) && d.snakeBody.length) {
@@ -9704,6 +10192,271 @@
             gameGuard.ignoreCount = 0;
           }
         }
+      }
+
+      function drawMorningBriefOverlay() {
+        if (!morningBriefPopup.active || gameGuard.active) return;
+        const brief = morningBriefPopup.data || MOCHI_CORE_STATE.morning_brief || {};
+        const mode = (morningBriefPopup.mode === 'evening' || brief.mode === 'evening') ? 'evening' : 'morning';
+        const isEve = mode === 'evening';
+        ctx.save();
+        ctx.fillStyle = 'rgba(7, 10, 18, 0.74)';
+        ctx.fillRect(0, 0, W, H);
+
+        // Generous modal footprint on 600x380 LCD so typography & cards breathe cleanly
+        const cw = 548, ch = 324, cx = Math.round((W - cw) / 2), cy = Math.round((H - ch) / 2);
+        drawPixelCardBox(cx, cy, cw, ch, '#fdf8ec', '#2b221a', '#fffdf7', 'rgba(0,0,0,0.45)', 5);
+
+        // Header bar: sunrise amber (morning) vs sunset indigo (17:00)
+        const hdrH = 44;
+        px(cx + 2, cy + 2, cw - 4, hdrH, isEve ? '#4f46e5' : '#d97706');
+        px(cx + 2, cy + 2 + hdrH, cw - 4, 2, '#2b221a');
+
+        ctx.fillStyle = '#ffffff'; ctx.font = `900 17px ${SANS}`;
+        ctx.fillText(isEve ? '🌇 NHẮC VIỆC CUỐI NGÀY (17:00)' : '☀️ NHẮC VIỆC ĐẦU NGÀY', cx + 16, cy + 30);
+
+        const dateLbl = brief.date_label || (brief.date_key ? brief.date_key.slice(5).split('-').reverse().join('/') : 'Hôm nay');
+        ctx.font = `800 13px ${SANS}`;
+        const dw = Math.ceil(ctx.measureText(dateLbl).width) + 18;
+        drawPixelCardBox(
+          cx + cw - dw - 48, cy + 10, dw, 26,
+          isEve ? '#312e81' : '#92400e',
+          isEve ? '#1e1b4b' : '#451a03',
+          null, 'rgba(0,0,0,0.2)', 1
+        );
+        ctx.fillStyle = isEve ? '#e0e7ff' : '#fef3c7';
+        ctx.fillText(dateLbl, cx + cw - dw - 39, cy + 28);
+
+        // Close X button
+        const closeBtn = {
+          id: 'mb_close',
+          x: cx + cw - 38, y: cy + 10, w: 26, h: 26,
+          action: () => { sfx('click'); dismissMorningBrief(mode); }
+        };
+        const hClose = hoveredHotspotId === closeBtn.id;
+        drawPixelCardBox(
+          closeBtn.x, closeBtn.y, closeBtn.w, closeBtn.h,
+          isEve ? (hClose ? '#4338ca' : '#312e81') : (hClose ? '#b45309' : '#78350f'),
+          isEve ? '#1e1b4b' : '#451a03',
+          null, null, 1
+        );
+        ctx.fillStyle = isEve ? '#e0e7ff' : '#fffbeb'; ctx.font = `900 15px ${SANS}`;
+        ctx.fillText('×', closeBtn.x + 8, closeBtn.y + 18);
+
+        // 3 clear, scannable Key Number Cards (Big numeral + plain Vietnamese label, zero cryptic jargon!)
+        const overdueCnt = Number(brief.overdue_count || 0);
+        const dueTodayCnt = Number(brief.due_today_count || 0);
+        const loggedTodayCnt = Number(brief.logged_today_count || 0);
+        const openCnt = Number(brief.open_count || 0);
+        const missingEstCnt = Number(brief.missing_est_count || 0);
+
+        const statY = cy + hdrH + 12, statH = 56, statGap = 10;
+        const statW = Math.floor((cw - 28 - statGap * 2) / 3);
+        const stats = [
+          {
+            num: String(overdueCnt),
+            label: 'Trễ hạn',
+            sub: overdueCnt > 0 ? 'cần xử lý' : 'ổn định',
+            bg: overdueCnt > 0 ? '#fef2f2' : '#f8fafc',
+            bd: overdueCnt > 0 ? '#dc2626' : '#cbd5e1',
+            nc: overdueCnt > 0 ? '#b91c1c' : '#64748b',
+            tc: overdueCnt > 0 ? '#991b1b' : '#475569',
+            subBg: overdueCnt > 0 ? '#fee2e2' : '#e2e8f0',
+          },
+          {
+            num: String(dueTodayCnt),
+            label: 'Hạn hôm nay',
+            sub: dueTodayCnt > 0 ? 'ưu tiên' : 'trống',
+            bg: dueTodayCnt > 0 ? '#fffbeb' : '#f8fafc',
+            bd: dueTodayCnt > 0 ? '#d97706' : '#cbd5e1',
+            nc: dueTodayCnt > 0 ? '#b45309' : '#64748b',
+            tc: dueTodayCnt > 0 ? '#92400e' : '#475569',
+            subBg: dueTodayCnt > 0 ? '#fef3c7' : '#e2e8f0',
+          },
+          {
+            num: String(openCnt),
+            label: 'Việc đang mở',
+            sub: loggedTodayCnt > 0 ? `+${loggedTodayCnt} mới` : (isEve ? 'còn tồn' : 'chưa log mới'),
+            bg: loggedTodayCnt > 0 ? '#f0fdf4' : '#f0f9ff',
+            bd: loggedTodayCnt > 0 ? '#16a34a' : '#0284c7',
+            nc: loggedTodayCnt > 0 ? '#15803d' : '#0369a1',
+            tc: loggedTodayCnt > 0 ? '#166534' : '#075985',
+            subBg: loggedTodayCnt > 0 ? '#dcfce7' : '#e0f2fe',
+          },
+        ];
+        stats.forEach((st, idx) => {
+          const sx = cx + 14 + idx * (statW + statGap);
+          drawPixelCardBox(sx, statY, statW, statH, st.bg, st.bd, null, null, 2);
+          // Big bold KPI numeral
+          ctx.fillStyle = st.nc; ctx.font = `900 24px ${SANS}`;
+          ctx.fillText(st.num, sx + 12, statY + 30);
+          // Compact status pill next to numeral
+          ctx.font = `800 10px ${SANS}`;
+          const sw = Math.ceil(ctx.measureText(st.sub).width) + 10;
+          px(sx + statW - sw - 8, statY + 11, sw, 17, st.subBg);
+          ctx.fillStyle = st.tc;
+          ctx.fillText(st.sub, sx + statW - sw - 3, statY + 23);
+          // Plain clear label below
+          ctx.fillStyle = st.tc; ctx.font = `800 12px ${SANS}`;
+          ctx.fillText(st.label, sx + 12, statY + 48);
+        });
+
+        // Build readable, concise action items
+        const items = [];
+        if (overdueCnt > 0) {
+          const titles = (brief.overdue_titles || []).slice(0, 2).join(', ');
+          items.push({
+            icon: '⚠️',
+            bar: '#dc2626',
+            bg: '#fef2f2',
+            col: '#991b1b',
+            text: titles ? `Trễ hạn (${overdueCnt}): ${titles}` : `Có ${overdueCnt} việc đã quá hạn cần xử lý sớm.`,
+          });
+        }
+        if (dueTodayCnt > 0) {
+          const titles = (brief.due_today_titles || []).slice(0, 2).join(', ');
+          items.push({
+            icon: '⏰',
+            bar: '#d97706',
+            bg: '#fffbeb',
+            col: '#92400e',
+            text: titles ? `Hạn hôm nay (${dueTodayCnt}): ${titles}` : `Có ${dueTodayCnt} việc đến hạn trong hôm nay.`,
+          });
+        }
+        if (isEve) {
+          if (openCnt > 0) {
+            items.push({
+              icon: '🌇',
+              bar: '#4f46e5',
+              bg: '#eef2ff',
+              col: '#3730a3',
+              text: `Đã 17:00! Còn ${openCnt} việc đang mở — cập nhật tiến độ trước khi nghỉ nhé.`,
+            });
+          } else {
+            items.push({
+              icon: '🎉',
+              bar: '#16a34a',
+              bg: '#f0fdf4',
+              col: '#166534',
+              text: 'Hôm nay đã hoàn thành hết việc mở — yên tâm nghỉ ngơi thôi!',
+            });
+          }
+        } else if (loggedTodayCnt === 0) {
+          items.push({
+            icon: '📝',
+            bar: '#0284c7',
+            bg: '#f0f9ff',
+            col: '#075985',
+            text: 'Hôm nay chưa log việc mới — nhớ log sớm để Mochi theo dõi tiến độ nhé.',
+          });
+        } else {
+          items.push({
+            icon: '✅',
+            bar: '#16a34a',
+            bg: '#f0fdf4',
+            col: '#166534',
+            text: `Đã log ${loggedTodayCnt} việc hôm nay. Cập nhật thêm nếu phát sinh việc mới nhé.`,
+          });
+        }
+        if (missingEstCnt > 0) {
+          items.push({
+            icon: '📏',
+            bar: '#6366f1',
+            bg: '#eef2ff',
+            col: '#3730a3',
+            text: `Có ${missingEstCnt} việc đang mở chưa nhập Est — bổ sung để tính KPI chuẩn.`,
+          });
+        } else if (brief.top_nudge_msg) {
+          items.push({
+            icon: '🔔',
+            bar: '#64748b',
+            bg: '#f8fafc',
+            col: '#334155',
+            text: `Nhắc việc: ${brief.top_nudge_msg}`,
+          });
+        }
+
+        // Render larger, card-styled checklist items filling the body comfortably
+        const listBoxY = statY + statH + 10;
+        const listBoxH = ch - (listBoxY - cy) - 62;
+        drawPixelCardBox(cx + 14, listBoxY, cw - 28, listBoxH, '#fffdf7', '#d6cfc2', null, null, 1);
+
+        let curY = listBoxY + 8;
+        const maxY = listBoxY + listBoxH - 6;
+        const rowPadX = 12;
+        const textMaxW = cw - 66;
+        items.slice(0, 3).forEach((it) => {
+          ctx.font = `700 14.5px ${SANS}`;
+          const wrapped = wrapPixelLines(`${it.icon} ${it.text}`, textMaxW, 2);
+          const rowH = Math.max(38, wrapped.length * 20 + 14);
+          if (curY + rowH > maxY + 4) return;
+          px(cx + 22, curY, cw - 44, rowH, it.bg);
+          px(cx + 22, curY, 4, rowH, it.bar);
+          ctx.fillStyle = it.col;
+          const startTextY = curY + (wrapped.length === 1 ? Math.round(rowH / 2 + 5) : 21);
+          wrapped.forEach((ln, li) => {
+            ctx.fillText(ln, cx + 22 + rowPadX, startTextY + li * 20);
+          });
+          curY += rowH + 8;
+        });
+
+        // 3 Action Buttons: "💬 Log việc ngay" | "📋 Xem Task" (opens THEO DÕI -> Việc!) | "Để sau"
+        const btnY = cy + ch - 52, btnH = 40, gap = 10;
+        const innerW = cw - 28;
+        const w1 = Math.floor(innerW * 0.41);
+        const w2 = Math.floor(innerW * 0.35);
+        const w3 = innerW - w1 - w2 - gap * 2;
+
+        const bLog = {
+          id: 'mb_log',
+          x: cx + 14, y: btnY, w: w1, h: btnH,
+          action: () => {
+            sfx('win');
+            dismissMorningBrief(mode);
+            doAiTalk();
+          }
+        };
+        const bTask = {
+          id: 'mb_task',
+          x: cx + 14 + w1 + gap, y: btnY, w: w2, h: btnH,
+          action: () => {
+            sfx('click');
+            dismissMorningBrief(mode);
+            nudgeLogTab = 'tasks';
+            selectedTaskGroupKey = null;
+            taskBoardPage = 0;
+            nudgeLogPage = 0;
+            screen = 'nudge_log';
+            if (typeof MochiCoreBridge !== 'undefined' && typeof MochiCoreBridge.refresh === 'function') {
+              try { MochiCoreBridge.refresh(); } catch (e) {}
+            }
+            lcdDirty = true;
+            lastLcdDraw = 0;
+          }
+        };
+        const bLater = {
+          id: 'mb_later',
+          x: cx + 14 + w1 + gap + w2 + gap, y: btnY, w: w3, h: btnH,
+          action: () => {
+            sfx('click');
+            dismissMorningBrief(mode);
+          }
+        };
+
+        touchHotspots.length = 0; // block clicks behind overlay
+        touchHotspots.push(closeBtn, bLog, bTask, bLater);
+
+        const drawBtn = (b, bg, bgH, bd, label) => {
+          const hov = hoveredHotspotId === b.id;
+          drawPixelCardBox(b.x, b.y, b.w, b.h, hov ? bgH : bg, bd, null, 'rgba(0,0,0,0.2)', 2);
+          ctx.fillStyle = '#ffffff'; ctx.font = `800 14px ${SANS}`;
+          ctx.fillText(label, b.x + Math.round((b.w - ctx.measureText(label).width) / 2), b.y + 25);
+        };
+        drawBtn(bLog, '#0d9488', '#14b8a6', '#115e59', isEve ? '💬 Chốt việc ngay' : '💬 Log việc ngay');
+        drawBtn(bTask, '#4f46e5', '#6366f1', '#312e81', '📋 Xem Task');
+        drawBtn(bLater, '#475569', '#64748b', '#1e293b', 'Để sau');
+
+        ctx.restore();
       }
 
       function drawGameGuardOverlay() {
@@ -9806,7 +10559,7 @@
           screen = 'tetris'; if (!restoreSavedGameState('tetris')) initTetris();
         }
         else if (id === 'mines') {
-          screen = 'mines'; if (!restoreSavedGameState('mines')) initMines();
+          screen = 'mines'; minSetupMode = true; lcdDirty = true;
         }
         else if (id === 'flappy') {
           screen = 'flappy';
@@ -11039,6 +11792,8 @@
         }
         return tex;
       }
+      // Compatibility alias so future/legacy model builders calling makeButtonIconTexture never crash boot
+      function makeButtonIconTexture(kind) { return makeIconTexture(kind); }
 
       // Clean seamless cream faceplate — controls sit directly on faceplate with zero outer box!
 
@@ -11156,14 +11911,15 @@
       retroHardwareGroup.visible = false;
       deviceGroup.add(retroHardwareGroup);
 
-      let retroSmileyKnob = null;
+      let retroSmileyKnob = null, retroBodyMatRef = null, tvBodyMatRef = null, deskBodyMatRef = null, deskCreamMatRef = null, heartBodyMatRef = null, heartCrystalMatRef = null, heartSocketMatRef = null, bearBodyMatRef = null, bearCrystalMatRef = null, bearSocketMatRef = null, bearInnerEarMatRef = null;
       let retroKnobTargetRot = 0;
 
-      (function buildRetroStudioConsole() {
+      const _built_retro_pro = safeBuildShell('retro_pro', () => {
         const rW = 3.92, rH = 5.06, rRad = 0.26;
         const bodyMat = new THREE.MeshPhysicalMaterial({
           color: 0x6f85a6, roughness: 0.34, metalness: 0.28, clearcoat: 0.35, clearcoatRoughness: 0.28
         });
+        retroBodyMatRef = bodyMat;
         const faceCreamMat = new THREE.MeshPhysicalMaterial({
           color: 0xf1e7de, roughness: 0.30, metalness: 0.04, clearcoat: 0.42, clearcoatRoughness: 0.22
         });
@@ -11454,7 +12210,7 @@
           g.add(cap);
           return body;
         }, true);
-      })();
+      });
 
       // ============================================================
       // RETRO CHROME CRT TV (Auto-swaps when screen === 'mini_tv')
@@ -11466,7 +12222,7 @@
       const tvKnobMeshes = [];
 
       const TV_SCR_X = -0.58, TV_SCR_Y = 0.16, TV_SCR_Z = 0.892, TV_SCR_SCALE = 0.94;
-      (function buildRetroChromeTv() {
+      const _built_crt_tv = safeBuildShell('crt_tv', () => {
         const tvChromeMat = new THREE.MeshPhysicalMaterial({
           color: 0xe6ecf2, metalness: 0.94, roughness: 0.11,
           clearcoat: 0.92, clearcoatRoughness: 0.05, envMapIntensity: 1.72,
@@ -11475,6 +12231,7 @@
           color: 0xcbd3dc, metalness: 0.84, roughness: 0.24,
           clearcoat: 0.72, clearcoatRoughness: 0.12, envMapIntensity: 1.40,
         });
+        tvBodyMatRef = tvBrushedMat;
         const tvDarkPanelMat = new THREE.MeshStandardMaterial({
           color: 0x262b33, metalness: 0.50, roughness: 0.44, envMapIntensity: 0.95,
         });
@@ -11770,34 +12527,1856 @@
             return { hitMesh: m, mat };
           });
         });
-      })();
+      });
+
+      // ============================================================
+      // RETRO DESKTOP MINI-COMPUTER ("Máy Tính Bàn" — SHIQI-047)
+      // ============================================================
+      const deskPcGroup = new THREE.Group();
+      deskPcGroup.visible = false;
+      deviceGroup.add(deskPcGroup);
+
+      const DESK_SCR_X = 0.0, DESK_SCR_Y = 0.82, DESK_SCR_Z = 0.896, DESK_SCR_SCALE = 0.92;
+      const DESK_EAR_POS = { x: 2.18, y: 1.88, z: 0.28 };
+
+      const _built_desk_pc = safeBuildShell('desk_pc', () => {
+        // Signature matte-gloss pastel sky-blue body (tinted by Màu sắc!)
+        const deskBodyMat = new THREE.MeshPhysicalMaterial({
+          color: 0x9ec5e2, roughness: 0.26, metalness: 0.04,
+          clearcoat: 0.65, clearcoatRoughness: 0.16, envMapIntensity: 1.15,
+        });
+        deskBodyMatRef = deskBodyMat;
+
+        const deskCreamMat = new THREE.MeshPhysicalMaterial({
+          color: 0xf5eee0, roughness: 0.30, metalness: 0.02,
+          clearcoat: 0.45, clearcoatRoughness: 0.20, envMapIntensity: 1.05,
+        });
+        deskCreamMatRef = deskCreamMat;
+
+        const deskChromeMat = new THREE.MeshStandardMaterial({
+          color: 0xf0f4f8, metalness: 0.88, roughness: 0.12, envMapIntensity: 1.75,
+        });
+        const deskVentMat = new THREE.MeshStandardMaterial({
+          color: 0x3b4858, roughness: 0.84, metalness: 0.08,
+        });
+        const deskDarkFootMat = new THREE.MeshStandardMaterial({
+          color: 0x262930, roughness: 0.78, metalness: 0.08,
+        });
+
+        function applyBoxUVs(geo) {
+          geo.computeBoundingBox();
+          const bb = geo.boundingBox, pos = geo.attributes.position, uv = geo.attributes.uv;
+          const dx = Math.max(0.001, bb.max.x - bb.min.x), dy = Math.max(0.001, bb.max.y - bb.min.y);
+          for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) - bb.min.x) / dx, (pos.getY(i) - bb.min.y) / dy);
+          uv.needsUpdate = true;
+        }
+
+        // Exact concentric screen dimensions (uniform padding & concentric corner arcs on all 4 sides!)
+        const sW = scrW * DESK_SCR_SCALE;
+        const sH = scrH * DESK_SCR_SCALE;
+        const sR = scrR * DESK_SCR_SCALE;
+
+        // 1. Upper CRT Monitor Hood — exact +0.36 concentric padding around screen (bevelSize 0.12 -> R_eff = sR + 0.36)
+        const hoodW = sW + 0.48, hoodH = sH + 0.48, hoodR = sR + 0.24;
+        const hoodGeo = new THREE.ExtrudeGeometry(roundedRectShape(hoodW, hoodH, hoodR), {
+          depth: 1.54, bevelEnabled: true, bevelThickness: 0.18, bevelSize: 0.12, bevelSegments: 12, curveSegments: 32,
+        });
+        hoodGeo.translate(0, DESK_SCR_Y, -0.84);
+        applyBoxUVs(hoodGeo);
+        const hoodMesh = new THREE.Mesh(hoodGeo, deskBodyMat);
+        hoodMesh.castShadow = true; hoodMesh.receiveShadow = true;
+        deskPcGroup.add(hoodMesh);
+
+        // Stepped narrower CRT rear housing (authentic compact desktop depth!)
+        const rearGeo = new THREE.ExtrudeGeometry(roundedRectShape(3.56, 2.38, 0.42), {
+          depth: 0.86, bevelEnabled: true, bevelThickness: 0.16, bevelSize: 0.10, bevelSegments: 10, curveSegments: 24,
+        });
+        rearGeo.translate(0, DESK_SCR_Y + 0.04, -1.68);
+        applyBoxUVs(rearGeo);
+        const rearMesh = new THREE.Mesh(rearGeo, deskBodyMat);
+        rearMesh.castShadow = true;
+        deskPcGroup.add(rearMesh);
+
+        // Top cooling vent louvers flush on monitor roof (hood top = DESK_SCR_Y + (hoodH + 0.24)/2 = 2.394)
+        const hoodTopY = DESK_SCR_Y + (hoodH + 0.24) / 2;
+        for (let i = 0; i < 11; i++) {
+          const vx = -1.30 + i * 0.26;
+          const vSlot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.036, 0.72), deskVentMat);
+          vSlot.position.set(vx, hoodTopY - 0.004, -0.42);
+          deskPcGroup.add(vSlot);
+        }
+
+        // Top-left subtle tactile hardware buttons + cute yellow sticky note
+        const topBtnGeo1 = new THREE.ExtrudeGeometry(roundedRectShape(0.46, 0.055, 0.026), { depth: 0.12, bevelEnabled: true, bevelThickness: 0.014, bevelSize: 0.012, bevelSegments: 4 });
+        const topBtn1 = new THREE.Mesh(topBtnGeo1, deskBodyMat);
+        topBtn1.position.set(-0.96, hoodTopY + 0.002, 0.28);
+        deskPcGroup.add(topBtn1);
+        const topBtn2 = new THREE.Mesh(
+          new THREE.ExtrudeGeometry(roundedRectShape(0.22, 0.055, 0.026), { depth: 0.12, bevelEnabled: true, bevelThickness: 0.014, bevelSize: 0.012, bevelSegments: 4 }),
+          deskBodyMat
+        );
+        topBtn2.position.set(-0.50, hoodTopY + 0.002, 0.28);
+        deskPcGroup.add(topBtn2);
+
+        // Cute tiny curled yellow sticky note on top-left corner
+        const noteC = document.createElement('canvas');
+        noteC.width = 128; noteC.height = 128;
+        const ng = noteC.getContext('2d');
+        ng.fillStyle = '#fef08a'; ng.fillRect(0, 0, 128, 128);
+        ng.fillStyle = '#eab308'; ng.fillRect(0, 0, 128, 18);
+        ng.fillStyle = '#475569'; ng.font = 'bold 26px monospace'; ng.textAlign = 'center';
+        ng.fillText('16:20', 64, 62);
+        ng.fillStyle = '#64748b'; ng.fillRect(22, 82, 84, 7); ng.fillRect(28, 98, 66, 7);
+        const noteTex = new THREE.CanvasTexture(noteC); noteTex.colorSpace = THREE.SRGBColorSpace;
+        const noteMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.60, 0.54),
+          new THREE.MeshStandardMaterial({ map: noteTex, roughness: 0.65, side: THREE.DoubleSide })
+        );
+        noteMesh.position.set(-1.32, hoodTopY + 0.024, 0.22);
+        noteMesh.rotation.x = -Math.PI / 2 + 0.04;
+        noteMesh.rotation.z = 0.12;
+        deskPcGroup.add(noteMesh);
+
+        // Molded Top-Right Keychain Ear Loop (connects directly to real dangling charms!)
+        const dEarShape = new THREE.Shape();
+        dEarShape.absarc(0, 0, 0.34, 0, Math.PI * 2, false);
+        const dEarHole = new THREE.Path();
+        dEarHole.absarc(0, 0, 0.14, 0, Math.PI * 2, true);
+        dEarShape.holes.push(dEarHole);
+        const dEarGeo = new THREE.ExtrudeGeometry(dEarShape, {
+          depth: 0.26, bevelEnabled: true, bevelThickness: 0.10, bevelSize: 0.08, bevelSegments: 8, curveSegments: 24,
+        });
+        dEarGeo.translate(0, 0, -0.13);
+        const dEarMesh = new THREE.Mesh(dEarGeo, deskBodyMat);
+        dEarMesh.position.set(DESK_EAR_POS.x, DESK_EAR_POS.y, DESK_EAR_POS.z);
+        deskPcGroup.add(dEarMesh);
+
+        // 2. Perfectly Concentric Cream Inner Surround + Gleaming Chrome Bezel
+        // Cream Surround: bevelSize=0.020 -> outer eff = sW+0.38, sH+0.38, R_eff = sR+0.19
+        const creamSurr = roundedRectShape(sW + 0.34, sH + 0.34, sR + 0.17);
+        creamSurr.holes.push(roundedRectPath(sW + 0.156, sH + 0.156, sR + 0.078, true));
+        const creamSurrMesh = new THREE.Mesh(
+          new THREE.ExtrudeGeometry(creamSurr, { depth: 0.036, bevelEnabled: true, bevelThickness: 0.024, bevelSize: 0.020, bevelSegments: 8, curveSegments: 32 }),
+          deskCreamMat
+        );
+        creamSurrMesh.position.set(DESK_SCR_X, DESK_SCR_Y, 0.858);
+        deskPcGroup.add(creamSurrMesh);
+
+        // Chrome Bezel: bevelSize=0.014 -> outer eff = sW+0.136, R_eff = sR+0.068; inner hole eff = sW-0.036, R_eff = sR-0.018
+        const chromeRim = roundedRectShape(sW + 0.108, sH + 0.108, sR + 0.054);
+        chromeRim.holes.push(roundedRectPath(sW - 0.008, sH - 0.008, sR - 0.004, true));
+        const chromeRimMesh = new THREE.Mesh(
+          new THREE.ExtrudeGeometry(chromeRim, { depth: 0.040, bevelEnabled: true, bevelThickness: 0.018, bevelSize: 0.014, bevelSegments: 8, curveSegments: 32 }),
+          deskChromeMat
+        );
+        chromeRimMesh.position.set(DESK_SCR_X, DESK_SCR_Y, 0.876);
+        deskPcGroup.add(chromeRimMesh);
+
+        // 3. Lower Sloped Cream Control Deck — meets hood bottom (y = -0.7544) cleanly with ZERO overlap!
+        // Hood effective width = hoodW + 0.24 = 4.3264 -> deckW + 2*0.12 = 4.3264 => deckW = hoodW
+        const deckW = hoodW;
+        const slopeShape = new THREE.Shape();
+        slopeShape.moveTo(-0.40, -1.92);
+        slopeShape.lineTo(1.92, -1.92);
+        slopeShape.quadraticCurveTo(2.08, -1.92, 2.08, -1.76);
+        slopeShape.lineTo(2.08, -1.64);
+        slopeShape.quadraticCurveTo(2.08, -1.56, 1.96, -1.52);
+        slopeShape.lineTo(0.68, -0.835);
+        slopeShape.lineTo(-0.40, -0.835);
+        slopeShape.closePath();
+
+        const slopeGeo = new THREE.ExtrudeGeometry(slopeShape, {
+          depth: deckW, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.08, bevelSegments: 8, curveSegments: 24,
+        });
+        slopeGeo.translate(0, 0, -deckW / 2);
+        slopeGeo.rotateY(-Math.PI / 2);
+        const slopeMesh = new THREE.Mesh(slopeGeo, deskCreamMat);
+        slopeMesh.castShadow = true; slopeMesh.receiveShadow = true;
+        deskPcGroup.add(slopeMesh);
+
+        // Rear lower pastel-blue base housing behind the cream deck (top = -0.755, bottom = -1.995 -> flush!)
+        const baseRearGeo = new THREE.ExtrudeGeometry(roundedRectShape(4.06, 1.04, 0.22), {
+          depth: 1.38, bevelEnabled: true, bevelThickness: 0.14, bevelSize: 0.10, bevelSegments: 8, curveSegments: 20,
+        });
+        baseRearGeo.translate(0, -1.375, -1.68);
+        applyBoxUVs(baseRearGeo);
+        const baseRearMesh = new THREE.Mesh(baseRearGeo, deskBodyMat);
+        baseRearMesh.castShadow = true;
+        deskPcGroup.add(baseRearMesh);
+
+        // Subtle dark rubber underside foot pad
+        const footMesh = new THREE.Mesh(new THREE.BoxGeometry(3.64, 0.09, 2.74), deskDarkFootMat);
+        footMesh.position.set(0, -2.04, 0.18);
+        deskPcGroup.add(footMesh);
+
+        // 4 Vertical Recessed Vents on lower-right cream front lip (front face at z = 2.08 + 0.08 = 2.16)
+        for (let vi = 0; vi < 4; vi++) {
+          const lipVent = new THREE.Mesh(
+            new THREE.ExtrudeGeometry(roundedRectShape(0.068, 0.22, 0.032), { depth: 0.02, bevelEnabled: false }),
+            new THREE.MeshStandardMaterial({ color: 0xb5aa92, roughness: 0.78 })
+          );
+          lipVent.position.set(1.16 + vi * 0.145, -1.75, 2.154);
+          deskPcGroup.add(lipVent);
+        }
+
+        // 4. Sloped Control Surface Group (exact flush plane on beveled ramp (0.68,-0.835)->(1.96,-1.52) + normal*0.08)
+        const dz = 1.28, dy = -0.685;
+        const slopeLen = Math.hypot(dz, dy);
+        const nZ = -dy / slopeLen, nY = dz / slopeLen;
+        const slopeAngle = Math.atan2(dz, -dy); // ~1.0794 rad (~61.8 deg)
+        const deckGroup = new THREE.Group();
+        deckGroup.position.set(
+          0,
+          (-0.835 + -1.52) / 2 + 0.08 * nY,
+          (0.68 + 1.96) / 2 + 0.08 * nZ
+        );
+        deckGroup.rotation.x = -slopeAngle;
+        deskPcGroup.add(deckGroup);
+
+        // Tactile buttons — balanced 3-zone layout (Left 2x2 keys | Center MOCHI + Home pill | Right SHIQI-047 + 6 speaker slots)
+        const deskBtnGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.42, 0.37, 0.14), {
+          depth: 0.048, bevelEnabled: true, bevelThickness: 0.044, bevelSize: 0.034, bevelSegments: 7, curveSegments: 16,
+        });
+        const deskPillGeo = new THREE.ExtrudeGeometry(roundedRectShape(1.06, 0.28, 0.13), {
+          depth: 0.046, bevelEnabled: true, bevelThickness: 0.040, bevelSize: 0.032, bevelSegments: 7, curveSegments: 16,
+        });
+        const deskSockGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.51, 0.46, 0.175), { depth: 0.012, bevelEnabled: false });
+        const deskPillSockGeo = new THREE.ExtrudeGeometry(roundedRectShape(1.16, 0.37, 0.17), { depth: 0.012, bevelEnabled: false });
+        const deskIconGeo = new THREE.PlaneGeometry(0.26, 0.26);
+        const deskPillIconGeo = new THREE.PlaneGeometry(0.22, 0.22);
+
+        const deskBtnDefs = [
+          { id: 1,  x: -1.46, y:  0.22, hex: 0xeb6f54, icon: 'onigiri', isPill: false },
+          { id: 6,  x: -0.88, y:  0.22, hex: 0xf2be42, icon: 'timer',   isPill: false },
+          { id: 7,  x: -1.46, y: -0.25, hex: 0x38c9b0, icon: 'chat',    isPill: false },
+          { id: 11, x: -0.88, y: -0.25, hex: 0x9e82f3, icon: 'apps',    isPill: false },
+          { id: 4,  x:  0.10, y: -0.25, hex: 0x39414c, icon: 'home',    isPill: true  },
+        ];
+
+        deskBtnDefs.forEach((def) => {
+          const sock = new THREE.Mesh(def.isPill ? deskPillSockGeo : deskSockGeo, socketMat);
+          sock.position.set(def.x, def.y, 0.0);
+          deckGroup.add(sock);
+
+          const bGroup = new THREE.Group();
+          const baseZ = 0.012;
+          bGroup.position.set(def.x, def.y, baseZ);
+          const bMat = new THREE.MeshPhysicalMaterial({
+            color: def.hex, emissive: 0x000000, emissiveIntensity: 0.0,
+            roughness: 0.48, metalness: 0.0, clearcoat: 0.30, clearcoatRoughness: 0.28,
+          });
+          const bMesh = new THREE.Mesh(def.isPill ? deskPillGeo : deskBtnGeo, bMat);
+          bMesh.castShadow = true;
+          bMesh.userData = { btnDef: def, btnGroup: bGroup, baseZ, shellMode: 'desk_pc' };
+          bGroup.add(bMesh);
+
+          const iMesh = new THREE.Mesh(
+            def.isPill ? deskPillIconGeo : deskIconGeo,
+            new THREE.MeshBasicMaterial({ map: makeIconTexture(def.icon), transparent: true, depthWrite: false })
+          );
+          iMesh.position.z = def.isPill ? 0.088 : 0.096;
+          iMesh.userData = bMesh.userData;
+          bGroup.add(iMesh);
+          bGroup.userData = { baseZ, targetZ: baseZ, targetScale: 1, def, mat: bMat };
+          deckGroup.add(bGroup);
+          buttonMeshes.push(bMesh, iMesh);
+          btnGroups.push(bGroup);
+        });
+
+        // Center-top: Pad-printed "MOCHI" wordmark + glowing status LED dot (aligned over Home pill)
+        const dBrandC = document.createElement('canvas');
+        dBrandC.width = 256; dBrandC.height = 64;
+        const dbg = dBrandC.getContext('2d');
+        dbg.fillStyle = '#7f7460'; dbg.font = '800 34px "Inter", system-ui, sans-serif';
+        dbg.textAlign = 'left'; dbg.textBaseline = 'middle';
+        dbg.fillText('MOCHI', 8, 34);
+        const dBrandTex = new THREE.CanvasTexture(dBrandC); dBrandTex.colorSpace = THREE.SRGBColorSpace;
+        const dBrandMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.68, 0.17),
+          new THREE.MeshBasicMaterial({ map: dBrandTex, transparent: true, depthWrite: false })
+        );
+        dBrandMesh.position.set(-0.08, 0.22, 0.015);
+        deckGroup.add(dBrandMesh);
+
+        const dLed = new THREE.Mesh(
+          new THREE.SphereGeometry(0.042, 14, 10),
+          new THREE.MeshStandardMaterial({ color: 0x94a3b8, emissive: 0x38bdf8, emissiveIntensity: 0.55, roughness: 0.22 })
+        );
+        dLed.scale.set(1, 1, 0.45);
+        dLed.position.set(0.50, 0.22, 0.015);
+        deckGroup.add(dLed);
+
+        // Right zone: Pad-printed "SHIQI-047" badge + 6 bold diagonal speaker grille slots
+        const dCodeC = document.createElement('canvas');
+        dCodeC.width = 256; dCodeC.height = 56;
+        const dcg = dCodeC.getContext('2d');
+        dcg.fillStyle = '#857a67'; dcg.font = '800 28px monospace';
+        dcg.textAlign = 'right'; dcg.textBaseline = 'middle';
+        dcg.fillText('SHIQI-047', 248, 28);
+        const dCodeTex = new THREE.CanvasTexture(dCodeC); dCodeTex.colorSpace = THREE.SRGBColorSpace;
+        const dCodeMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.84, 0.18),
+          new THREE.MeshBasicMaterial({ map: dCodeTex, transparent: true, depthWrite: false })
+        );
+        dCodeMesh.position.set(1.34, 0.24, 0.015);
+        deckGroup.add(dCodeMesh);
+
+        const dSlotGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.064, 0.44, 0.032), { depth: 0.012, bevelEnabled: false });
+        for (let si = 0; si < 6; si++) {
+          const sl = new THREE.Mesh(dSlotGeo, deskVentMat);
+          sl.position.set(0.96 + si * 0.155, -0.20, 0.010);
+          sl.rotation.z = -0.46;
+          deckGroup.add(sl);
+        }
+      });
+
+      // ============================================================
+      // Y2K TRANSLUCENT CRYSTAL HEART ("Trái Tim Pha Lê") — Polished Studio Edition
+      // ============================================================
+      const crystalHeartGroup = new THREE.Group();
+      crystalHeartGroup.visible = false;
+      deviceGroup.add(crystalHeartGroup);
+
+      const HEART_SCR_X = 0.0, HEART_SCR_Y = 0.34, HEART_SCR_Z = 0.438, HEART_SCR_SCALE = 0.79;
+      const HEART_EAR_POS = { x: 2.02, y: 1.78, z: 0.0 };
+
+      const _built_crystal_heart = safeBuildShell('crystal_heart', () => {
+        // Plump, balanced Y2K heart silhouette matching reference proportions (width ~4.68, height ~4.38 at scale 1.0)
+        function makeHeartCurve(s, isPath) {
+          const obj = isPath ? new THREE.Path() : new THREE.Shape();
+          if (isPath) {
+            obj.moveTo(-0.24 * s, -2.20 * s);
+            obj.bezierCurveTo(-1.32 * s, -1.90 * s, -2.32 * s, -0.72 * s, -2.34 * s,  0.58 * s);
+            obj.bezierCurveTo(-2.36 * s,  1.72 * s, -1.44 * s,  2.22 * s, -0.66 * s,  2.10 * s);
+            obj.bezierCurveTo(-0.26 * s,  2.03 * s, -0.13 * s,  1.88 * s,  0.00 * s,  1.83 * s);
+            obj.bezierCurveTo( 0.13 * s,  1.88 * s,  0.26 * s,  2.03 * s,  0.66 * s,  2.10 * s);
+            obj.bezierCurveTo( 1.44 * s,  2.22 * s,  2.36 * s,  1.72 * s,  2.34 * s,  0.58 * s);
+            obj.bezierCurveTo( 2.32 * s, -0.72 * s,  1.32 * s, -1.90 * s,  0.24 * s, -2.20 * s);
+            obj.quadraticCurveTo(0.0, -2.29 * s, -0.24 * s, -2.20 * s);
+          } else {
+            obj.moveTo(-0.24 * s, -2.20 * s);
+            obj.quadraticCurveTo(0.0, -2.29 * s, 0.24 * s, -2.20 * s);
+            obj.bezierCurveTo( 1.32 * s, -1.90 * s,  2.32 * s, -0.72 * s,  2.34 * s,  0.58 * s);
+            obj.bezierCurveTo( 2.36 * s,  1.72 * s,  1.44 * s,  2.22 * s,  0.66 * s,  2.10 * s);
+            obj.bezierCurveTo( 0.26 * s,  2.03 * s,  0.13 * s,  1.88 * s,  0.00 * s,  1.83 * s);
+            obj.bezierCurveTo(-0.13 * s,  1.88 * s, -0.26 * s,  2.03 * s, -0.66 * s,  2.10 * s);
+            obj.bezierCurveTo(-1.44 * s,  2.22 * s, -2.36 * s,  1.72 * s, -2.34 * s,  0.58 * s);
+            obj.bezierCurveTo(-2.32 * s, -0.72 * s, -1.32 * s, -1.90 * s, -0.24 * s, -2.20 * s);
+          }
+          return obj;
+        }
+
+        // Pre-sample inner pastel faceplate contour (scale 0.925 — slimmer crystal rim like reference!)
+        const _outerHeartBasePts = makeHeartCurve(0.925, false).getSpacedPoints(180);
+
+        // True geometric inward-normal inset path with G1-tangent-continuous bottom corners
+        function makeHeartScreenContour(pad, isHole) {
+          const insetDist = 0.205 - pad;
+          const n = _outerHeartBasePts.length;
+          const shifted = [];
+          for (let i = 0; i < n; i++) {
+            const pPrev = _outerHeartBasePts[(i - 2 + n) % n];
+            const pNext = _outerHeartBasePts[(i + 2) % n];
+            const tx = pNext.x - pPrev.x, ty = pNext.y - pPrev.y;
+            const L = Math.hypot(tx, ty) || 1.0;
+            shifted.push({ x: _outerHeartBasePts[i].x - insetDist * (ty / L), y: _outerHeartBasePts[i].y + insetDist * (tx / L) });
+          }
+          const bottomY = -0.76 - pad;
+          const filletH = 0.20;
+          const cutY = bottomY + filletH;
+          let startIdx = 0;
+          for (let i = 0; i < n; i++) {
+            if (shifted[(i - 1 + n) % n].y < cutY && shifted[i].y >= cutY && shifted[i].x > 0) {
+              startIdx = i; break;
+            }
+          }
+          const arcPts = [];
+          for (let k = 0; k < n; k++) {
+            const p = shifted[(startIdx + k) % n];
+            if (p.y < cutY && arcPts.length > 10) break;
+            arcPts.push(p);
+          }
+          let sm = arcPts.map(p => ({ x: p.x, y: p.y }));
+          for (let pass = 0; pass < 2; pass++) {
+            const nxt = sm.map(p => ({ x: p.x, y: p.y }));
+            for (let i = 1; i < sm.length - 1; i++) {
+              nxt[i].x = sm[i - 1].x * 0.2 + sm[i].x * 0.6 + sm[i + 1].x * 0.2;
+              nxt[i].y = sm[i - 1].y * 0.2 + sm[i].y * 0.6 + sm[i + 1].y * 0.2;
+            }
+            sm = nxt;
+          }
+          const pRight = sm[0], pRightNext = sm[Math.min(3, sm.length - 1)];
+          const pLeft  = sm[sm.length - 1], pLeftPrev = sm[Math.max(0, sm.length - 4)];
+          const rdx = pRight.x - pRightNext.x, rdy = pRight.y - pRightNext.y;
+          const rT  = (Math.abs(rdy) > 1e-4) ? (bottomY - pRight.y) / rdy : 0;
+          const rCornerX = pRight.x + rdx * rT;
+          const ldx = pLeft.x - pLeftPrev.x, ldy = pLeft.y - pLeftPrev.y;
+          const lT  = (Math.abs(ldy) > 1e-4) ? (bottomY - pLeft.y) / ldy : 0;
+          const lCornerX = pLeft.x + ldx * lT;
+          const filletW = 0.24;
+
+          const obj = isHole ? new THREE.Path() : new THREE.Shape();
+          if (isHole) {
+            obj.moveTo(lCornerX + filletW, bottomY);
+            obj.quadraticCurveTo(lCornerX, bottomY, pLeft.x, pLeft.y);
+            for (let i = sm.length - 2; i >= 0; i--) obj.lineTo(sm[i].x, sm[i].y);
+            obj.quadraticCurveTo(rCornerX, bottomY, rCornerX - filletW, bottomY);
+            obj.lineTo(lCornerX + filletW, bottomY);
+          } else {
+            obj.moveTo(rCornerX - filletW, bottomY);
+            obj.quadraticCurveTo(rCornerX, bottomY, pRight.x, pRight.y);
+            for (let i = 1; i < sm.length; i++) obj.lineTo(sm[i].x, sm[i].y);
+            obj.quadraticCurveTo(lCornerX, bottomY, lCornerX + filletW, bottomY);
+            obj.lineTo(rCornerX - filletW, bottomY);
+          }
+          return obj;
+        }
+
+        function applyHeartUVs(geo) {
+          geo.computeBoundingBox();
+          const bb = geo.boundingBox, pos = geo.attributes.position, uv = geo.attributes.uv;
+          const dx = Math.max(0.001, bb.max.x - bb.min.x), dy = Math.max(0.001, bb.max.y - bb.min.y);
+          for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) - bb.min.x) / dx, (pos.getY(i) - bb.min.y) / dy);
+          uv.needsUpdate = true;
+        }
+
+        // Silky soft-touch powdery pastel baby-blue ABS (matches reference matte-satin finish!)
+        const heartBodyMat = new THREE.MeshPhysicalMaterial({
+          color: 0xb2d1ee, roughness: 0.36, metalness: 0.02,
+          clearcoat: 0.28, clearcoatRoughness: 0.30, envMapIntensity: 1.05,
+        });
+        heartBodyMatRef = heartBodyMat;
+
+        // Luminous clear periwinkle-ice polycarbonate crystal bumper (bright glossy acrylic, never muddy grey!)
+        const heartCrystalMat = new THREE.MeshPhysicalMaterial({
+          color: 0xc2d8ff, emissive: 0x3b5ba0, emissiveIntensity: 0.22,
+          roughness: 0.06, metalness: 0.04,
+          transparent: true, opacity: 0.54, clearcoat: 1.0, clearcoatRoughness: 0.03,
+          ior: 1.52, reflectivity: 0.92, envMapIntensity: 2.15, depthWrite: false,
+        });
+        heartCrystalMatRef = heartCrystalMat;
+
+        // Delicate bright translucent internal polycarbonate ribs
+        const heartRibMat = new THREE.MeshPhysicalMaterial({
+          color: 0xe6f0ff, emissive: 0x5b7ec8, emissiveIntensity: 0.16,
+          roughness: 0.14, metalness: 0.04,
+          transparent: true, opacity: 0.58, clearcoat: 0.9, depthWrite: false,
+        });
+
+        const heartRimMat = new THREE.MeshPhysicalMaterial({
+          color: 0x18212e, roughness: 0.18, metalness: 0.12,
+          clearcoat: 0.85, clearcoatRoughness: 0.08,
+        });
+
+        const heartVentMat = new THREE.MeshStandardMaterial({
+          color: 0x263140, roughness: 0.82, metalness: 0.06,
+        });
+
+        // Subtle recessed contact-shadow socket matching the powdery pastel faceplate
+        const heartSocketMat = new THREE.MeshStandardMaterial({
+          color: 0x86a8c9, roughness: 0.65, metalness: 0.02,
+        });
+        heartSocketMatRef = heartSocketMat;
+
+        // 1. Inner Solid Pastel Core (sits cleanly behind screenAssembly @ z=0.438)
+        const coreGeo = new THREE.ExtrudeGeometry(makeHeartCurve(0.915, false), {
+          depth: 0.68, bevelEnabled: true, bevelThickness: 0.10, bevelSize: 0.05, bevelSegments: 10, curveSegments: 52,
+        });
+        coreGeo.translate(0, 0, -0.38);
+        applyHeartUVs(coreGeo);
+        const coreMesh = new THREE.Mesh(coreGeo, heartBodyMat);
+        coreMesh.castShadow = true; coreMesh.receiveShadow = true;
+        crystalHeartGroup.add(coreMesh);
+
+        // 2. Front Sculpted Pastel Faceplate WITH Inset Heart Screen Window (front surface at z = +0.523)
+        const faceShape = makeHeartCurve(0.925, false);
+        faceShape.holes.push(makeHeartScreenContour(0.022, true));
+        const faceGeo = new THREE.ExtrudeGeometry(faceShape, {
+          depth: 0.065, bevelEnabled: true, bevelThickness: 0.030, bevelSize: 0.032, bevelSegments: 10, curveSegments: 52,
+        });
+        faceGeo.translate(0, 0, 0.428);
+        applyHeartUVs(faceGeo);
+        const faceMesh = new THREE.Mesh(faceGeo, heartBodyMat);
+        faceMesh.castShadow = true; faceMesh.receiveShadow = true;
+        crystalHeartGroup.add(faceMesh);
+
+        // 2b. Full Seamless Pitch-Black Heart Glass Backplane (#090f16, matches LCD border so ZERO shell color leaks!)
+        const blackBackGeo = new THREE.ShapeGeometry(makeHeartScreenContour(0.055, false), 64);
+        const blackBackMesh = new THREE.Mesh(
+          blackBackGeo,
+          new THREE.MeshBasicMaterial({ color: 0x090f16 })
+        );
+        blackBackMesh.position.set(0, 0, 0.428);
+        crystalHeartGroup.add(blackBackMesh);
+
+        // 2c. Full Heart-Shaped Protective Glass Cover (spans BOTH the active LCD and the entire black heart surround!)
+        const heartGlassGeo = new THREE.ShapeGeometry(makeHeartScreenContour(0.016, false), 64);
+        applyHeartUVs(heartGlassGeo);
+        {
+          const gPos = heartGlassGeo.attributes.position;
+          for (let i = 0; i < gPos.count; i++) {
+            const nx = gPos.getX(i) / 1.92;
+            const ny = (gPos.getY(i) - 0.36) / 1.38;
+            const r2 = Math.min(1.0, nx * nx * 0.72 + ny * ny * 0.72);
+            gPos.setZ(i, Math.pow(1.0 - r2, 0.55) * 0.028);
+          }
+          heartGlassGeo.computeVertexNormals();
+        }
+        const heartGlassLensMesh = new THREE.Mesh(
+          heartGlassGeo,
+          new THREE.MeshPhysicalMaterial({
+            color: 0x060b14, transparent: true, opacity: 0.22,
+            roughness: 0.05, metalness: 0.08, ior: 1.52, reflectivity: 0.90,
+            clearcoat: 1.0, clearcoatRoughness: 0.03, envMapIntensity: 1.55, depthWrite: false,
+          })
+        );
+        heartGlassLensMesh.position.set(0, 0, 0.464);
+        heartGlassLensMesh.renderOrder = 3;
+        crystalHeartGroup.add(heartGlassLensMesh);
+
+        const glassC = document.createElement('canvas');
+        glassC.width = 512; glassC.height = 512;
+        const gg = glassC.getContext('2d');
+        const gGrad = gg.createLinearGradient(40, 0, 380, 440);
+        gGrad.addColorStop(0.00, 'rgba(255,255,255,0.28)');
+        gGrad.addColorStop(0.16, 'rgba(255,255,255,0.13)');
+        gGrad.addColorStop(0.32, 'rgba(255,255,255,0.03)');
+        gGrad.addColorStop(0.55, 'rgba(255,255,255,0.00)');
+        gGrad.addColorStop(0.76, 'rgba(210,235,255,0.04)');
+        gGrad.addColorStop(1.00, 'rgba(220,242,255,0.11)');
+        gg.fillStyle = gGrad;
+        gg.fillRect(0, 0, 512, 512);
+        gg.save();
+        gg.translate(220, 180);
+        gg.rotate(-0.55);
+        const band = gg.createLinearGradient(0, -56, 0, 56);
+        band.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+        band.addColorStop(0.5, 'rgba(255,255,255,0.12)');
+        band.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+        gg.fillStyle = band;
+        gg.fillRect(-360, -56, 720, 112);
+        gg.restore();
+        const glassTex = new THREE.CanvasTexture(glassC);
+        const heartGlassMesh = new THREE.Mesh(
+          heartGlassGeo,
+          new THREE.MeshBasicMaterial({
+            map: glassTex, transparent: true, opacity: 0.80,
+            blending: THREE.AdditiveBlending, depthWrite: false,
+          })
+        );
+        heartGlassMesh.position.set(0, 0, 0.468);
+        heartGlassMesh.renderOrder = 4;
+        crystalHeartGroup.add(heartGlassMesh);
+
+        // 3. Slim Recessed Dark Glossy Inner Screen Collar
+        const rimShape = makeHeartScreenContour(0.046, false);
+        rimShape.holes.push(makeHeartScreenContour(-0.005, true));
+        const rimGeo = new THREE.ExtrudeGeometry(rimShape, {
+          depth: 0.052, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.010, bevelSegments: 6, curveSegments: 48,
+        });
+        rimGeo.translate(0, 0, 0.424);
+        const rimMesh = new THREE.Mesh(rimGeo, heartRimMat);
+        crystalHeartGroup.add(rimMesh);
+
+        // 4. Sleek Outer Translucent Crystal Bumper WITH Compact Molded Keychain Ear Tab (single unified mesh!)
+        const _cPts = makeHeartCurve(1.005, false).getSpacedPoints(220);
+        const _ex = HEART_EAR_POS.x, _ey = HEART_EAR_POS.y, _er = 0.31;
+        const _inEar = _cPts.map(p => Math.hypot(p.x - _ex, p.y - _ey) < _er);
+        let _iEnter = -1, _iExit = -1;
+        for (let i = 0; i < _cPts.length; i++) {
+          const prev = _inEar[(i - 1 + _cPts.length) % _cPts.length];
+          const curr = _inEar[i];
+          if (!prev && curr && _cPts[i].x > 1.2 && _cPts[i].y > 1.0) _iEnter = i;
+          if (prev && !curr && _cPts[i].x > 1.2 && _cPts[i].y > 1.0) _iExit = i;
+        }
+        const crystalOuter = new THREE.Shape();
+        if (_iEnter !== -1 && _iExit !== -1) {
+          const _pEnter = _cPts[_iEnter];
+          const _pExit  = _cPts[_iExit];
+          const _aStart = Math.atan2(_pEnter.y - _ey, _pEnter.x - _ex);
+          let _aEnd = Math.atan2(_pExit.y - _ey, _pExit.x - _ex);
+          if (_aEnd <= _aStart) _aEnd += Math.PI * 2;
+          crystalOuter.moveTo(_pExit.x, _pExit.y);
+          let idx = (_iExit + 1) % _cPts.length;
+          let guard = 0;
+          while (idx !== _iEnter && guard++ < _cPts.length) {
+            crystalOuter.lineTo(_cPts[idx].x, _cPts[idx].y);
+            idx = (idx + 1) % _cPts.length;
+          }
+          crystalOuter.lineTo(_pEnter.x, _pEnter.y);
+          const _arcSteps = 22;
+          for (let k = 1; k <= _arcSteps; k++) {
+            const ang = _aStart + (_aEnd - _aStart) * (k / _arcSteps);
+            crystalOuter.lineTo(_ex + _er * Math.cos(ang), _ey + _er * Math.sin(ang));
+          }
+          crystalOuter.closePath();
+        } else {
+          _cPts.forEach((p, idx) => idx === 0 ? crystalOuter.moveTo(p.x, p.y) : crystalOuter.lineTo(p.x, p.y));
+          crystalOuter.closePath();
+        }
+        crystalOuter.holes.push(makeHeartCurve(0.905, true));
+        const _earHolePath = new THREE.Path();
+        _earHolePath.absarc(_ex + 0.03, _ey + 0.03, 0.125, 0, Math.PI * 2, true);
+        crystalOuter.holes.push(_earHolePath);
+
+        const crystalGeo = new THREE.ExtrudeGeometry(crystalOuter, {
+          depth: 0.80, bevelEnabled: true, bevelThickness: 0.15, bevelSize: 0.085, bevelSegments: 12, curveSegments: 52,
+        });
+        crystalGeo.translate(0, 0, -0.42);
+        const crystalMesh = new THREE.Mesh(crystalGeo, heartCrystalMat);
+        crystalMesh.renderOrder = 2;
+        crystalHeartGroup.add(crystalMesh);
+
+        // Translucent Crystal Back Cover Dome
+        const crystalBackGeo = new THREE.ExtrudeGeometry(makeHeartCurve(0.970, false), {
+          depth: 0.06, bevelEnabled: true, bevelThickness: 0.08, bevelSize: 0.055, bevelSegments: 8, curveSegments: 44,
+        });
+        crystalBackGeo.translate(0, 0, -0.54);
+        const crystalBackMesh = new THREE.Mesh(crystalBackGeo, heartCrystalMat);
+        crystalBackMesh.renderOrder = 2;
+        crystalHeartGroup.add(crystalBackMesh);
+
+        // 16 Slim, Crisp Internal Stiffening Ribs inside the translucent polycarbonate bumper
+        const innerPts = makeHeartCurve(0.922, false).getSpacedPoints(16);
+        const outerPts = makeHeartCurve(1.008, false).getSpacedPoints(16);
+        for (let ri = 0; ri < 16; ri++) {
+          const p0 = innerPts[ri], p1 = outerPts[ri];
+          const mx = (p0.x + p1.x) * 0.5, my = (p0.y + p1.y) * 0.5;
+          const len = Math.hypot(p1.x - p0.x, p1.y - p0.y);
+          const ang = Math.atan2(p1.y - p0.y, p1.x - p0.x);
+          const rib = new THREE.Mesh(new THREE.BoxGeometry(len * 0.90, 0.030, 0.58), heartRibMat);
+          rib.position.set(mx, my, -0.02);
+          rib.rotation.z = ang;
+          rib.renderOrder = 1;
+          crystalHeartGroup.add(rib);
+        }
+
+        // 5. Front Controls on Silky Pastel Faceplate (exact reference spacing & soft-touch materials!)
+        // Delicate "• MOCHI •" brand mark cleanly centered between screen bottom (-0.76) and key row (-0.99)
+        const hBrandC = document.createElement('canvas');
+        hBrandC.width = 256; hBrandC.height = 48;
+        const hbg = hBrandC.getContext('2d');
+        hbg.fillStyle = '#5e7a96'; hbg.font = '800 26px "Inter", system-ui, sans-serif';
+        hbg.textAlign = 'center'; hbg.textBaseline = 'middle';
+        hbg.fillText('MOCHI', 128, 25);
+        const hBrandTex = new THREE.CanvasTexture(hBrandC); hBrandTex.colorSpace = THREE.SRGBColorSpace;
+        const hBrandMesh = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.54, 0.105),
+          new THREE.MeshBasicMaterial({ map: hBrandTex, transparent: true, depthWrite: false })
+        );
+        hBrandMesh.position.set(0.0, -0.885, 0.527);
+        crystalHeartGroup.add(hBrandMesh);
+
+        const dotGeo = new THREE.SphereGeometry(0.026, 12, 10);
+        const dotMat = new THREE.MeshStandardMaterial({ color: 0x7693b0, roughness: 0.45, metalness: 0.08 });
+        [-0.36, 0.36].forEach(dx => {
+          const d = new THREE.Mesh(dotGeo, dotMat);
+          d.scale.set(1, 1, 0.45);
+          d.position.set(dx, -0.885, 0.524);
+          crystalHeartGroup.add(d);
+        });
+
+        // Tight, clean 4-key pastel soft-touch row + sleek charcoal Home pill (matches reference!)
+        const hBtnGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.35, 0.33, 0.115), {
+          depth: 0.040, bevelEnabled: true, bevelThickness: 0.036, bevelSize: 0.026, bevelSegments: 7, curveSegments: 16,
+        });
+        const hPillGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.84, 0.21, 0.105), {
+          depth: 0.038, bevelEnabled: true, bevelThickness: 0.034, bevelSize: 0.024, bevelSegments: 7, curveSegments: 16,
+        });
+        // Tight recessed contact seam (just +0.022 around each keycap!)
+        const hSockGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.42, 0.40, 0.145), { depth: 0.010, bevelEnabled: false });
+        const hPillSockGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.91, 0.28, 0.135), { depth: 0.010, bevelEnabled: false });
+        const hIconGeo = new THREE.PlaneGeometry(0.215, 0.215);
+        const hPillIconGeo = new THREE.PlaneGeometry(0.185, 0.185);
+
+        const heartBtnDefs = [
+          { id: 1,  x: -0.765, y: -1.21, hex: 0xf4867e, icon: 'onigiri', isPill: false },
+          { id: 6,  x: -0.255, y: -1.21, hex: 0xf7d868, icon: 'timer',   isPill: false },
+          { id: 7,  x:  0.255, y: -1.21, hex: 0x7cdab8, icon: 'chat',    isPill: false },
+          { id: 11, x:  0.765, y: -1.21, hex: 0xb497f2, icon: 'apps',    isPill: false },
+          { id: 4,  x:  0.000, y: -1.58, hex: 0x3b424c, icon: 'home',    isPill: true  },
+        ];
+
+        heartBtnDefs.forEach((def) => {
+          const sock = new THREE.Mesh(def.isPill ? hPillSockGeo : hSockGeo, heartSocketMat);
+          sock.position.set(def.x, def.y, 0.516);
+          crystalHeartGroup.add(sock);
+
+          const bGroup = new THREE.Group();
+          const baseZ = 0.542;
+          bGroup.position.set(def.x, def.y, baseZ);
+          // Silky matte soft-touch silicone/ABS keycap material matching reference
+          const bMat = new THREE.MeshPhysicalMaterial({
+            color: def.hex, emissive: 0x000000, emissiveIntensity: 0.0,
+            roughness: def.isPill ? 0.48 : 0.42, metalness: 0.0,
+            clearcoat: def.isPill ? 0.18 : 0.24, clearcoatRoughness: 0.34,
+          });
+          const bMesh = new THREE.Mesh(def.isPill ? hPillGeo : hBtnGeo, bMat);
+          bMesh.castShadow = true;
+          bMesh.userData = { btnDef: def, btnGroup: bGroup, baseZ, shellMode: 'crystal_heart' };
+          bGroup.add(bMesh);
+
+          const iMesh = new THREE.Mesh(
+            def.isPill ? hPillIconGeo : hIconGeo,
+            new THREE.MeshBasicMaterial({ map: makeIconTexture(def.icon), transparent: true, depthWrite: false })
+          );
+          iMesh.position.z = def.isPill ? 0.078 : 0.084;
+          iMesh.userData = bMesh.userData;
+          bGroup.add(iMesh);
+          bGroup.userData = { baseZ, targetZ: baseZ, targetScale: 1, def, mat: bMat };
+          crystalHeartGroup.add(bGroup);
+          buttonMeshes.push(bMesh, iMesh);
+          btnGroups.push(bGroup);
+        });
+
+        // 5 Crisp Diagonal Speaker Grille Slots nestled cleanly below Home pill
+        const hSlotGeo = new THREE.ExtrudeGeometry(roundedRectShape(0.042, 0.195, 0.021), { depth: 0.012, bevelEnabled: false });
+        for (let si = 0; si < 5; si++) {
+          const sl = new THREE.Mesh(hSlotGeo, heartVentMat);
+          sl.position.set(-0.24 + si * 0.12, -1.875, 0.522);
+          sl.rotation.z = -0.40;
+          crystalHeartGroup.add(sl);
+        }
+      });
+
+      // ============================================================
+      // Y2K BRUSHED CHAMPAGNE-SILVER BEAR ("Gấu Y2K") — 6th Shell Model
+      // Precision industrial-design rebuild: plump capsule pebble, true recessed
+      // dome-arched bezel dish, seamless molded bear ears, double smile groove,
+      // chamfered-dish jewel buttons, brushed gunmetal Home pill & full click support
+      // ============================================================
+      const y2kBearGroup = new THREE.Group();
+      y2kBearGroup.visible = false;
+      deviceGroup.add(y2kBearGroup);
+
+      const BEAR_SCR_X = 0.0, BEAR_SCR_Y = 0.74, BEAR_SCR_Z = 0.598, BEAR_SCR_SCALE = 0.705;
+      const BEAR_EAR_POS = { x: 1.88, y: 2.02, z: 0.0 };
+
+      const _built_y2k_bear = safeBuildShell('y2k_bear', () => {
+        // Fine directional satin-brushed champagne-titanium grain (bumpMap for body shell)
+        function makeBrushedChampagneTex() {
+          const c = document.createElement('canvas');
+          c.width = 256; c.height = 256;
+          const x = c.getContext('2d');
+          x.fillStyle = '#d8d8d8';
+          x.fillRect(0, 0, 256, 256);
+          for (let i = 0; i < 256; i++) {
+            const v = 204 + Math.floor(Math.sin(i * 0.55) * 10 + (Math.random() - 0.5) * 24);
+            x.fillStyle = `rgb(${v},${v},${v})`;
+            x.fillRect(0, i, 256, 1);
+          }
+          for (let k = 0; k < 340; k++) {
+            const px = Math.random() * 256, py = Math.random() * 256;
+            const len = 24 + Math.random() * 72;
+            const a = 0.05 + Math.random() * 0.09;
+            x.fillStyle = Math.random() > 0.5 ? `rgba(255,255,255,${a})` : `rgba(110,104,98,${a})`;
+            x.fillRect(px, py, len, 1);
+          }
+          const tex = new THREE.CanvasTexture(c);
+          tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+          tex.repeat.set(2.4, 2.4);
+          return tex;
+        }
+        const brushedTex = makeBrushedChampagneTex();
+
+        // Luminous warm brushed champagne-titanium metallic body (matches reference)
+        const bearBodyMat = new THREE.MeshPhysicalMaterial({
+          color: 0xe6ddd0,
+          metalness: 0.68,
+          roughness: 0.22,
+          clearcoat: 0.62,
+          clearcoatRoughness: 0.14,
+          envMapIntensity: 1.62,
+          bumpMap: brushedTex,
+          bumpScale: 0.0032
+        });
+        bearBodyMatRef = bearBodyMat;
+
+        const bearChromeMat = new THREE.MeshPhysicalMaterial({
+          color: 0xf4efe8,
+          metalness: 0.90,
+          roughness: 0.10,
+          clearcoat: 0.78,
+          clearcoatRoughness: 0.06,
+          envMapIntensity: 1.90
+        });
+        bearCrystalMatRef = bearChromeMat;
+
+        const bearSocketMat = new THREE.MeshPhysicalMaterial({
+          color: 0xc2b7aa,
+          metalness: 0.72,
+          roughness: 0.22,
+          clearcoat: 0.45,
+          clearcoatRoughness: 0.14,
+          envMapIntensity: 1.50
+        });
+        bearSocketMatRef = bearSocketMat;
+
+        // Darker recessed satin titanium inner ear pads (matches reference contrast)
+        const bearInnerEarMat = new THREE.MeshPhysicalMaterial({
+          color: 0x7b756e,
+          metalness: 0.52,
+          roughness: 0.36,
+          clearcoat: 0.28,
+          envMapIntensity: 1.30
+        });
+        bearInnerEarMatRef = bearInnerEarMat;
+
+        const bearSeamMat = new THREE.MeshStandardMaterial({
+          color: 0x453e38,
+          metalness: 0.45,
+          roughness: 0.44
+        });
+
+        const bearDarkRecessMat = new THREE.MeshStandardMaterial({
+          color: 0x1d1a18,
+          metalness: 0.34,
+          roughness: 0.38
+        });
+
+        const bearInnerRimMat = new THREE.MeshPhysicalMaterial({
+          color: 0x101318,
+          metalness: 0.20,
+          roughness: 0.08,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.04
+        });
+
+        const bearBlackBackMat = new THREE.MeshBasicMaterial({
+          color: 0x090f16
+        });
+
+        // Helper: Sleek ergonomic vertical capsule-pebble contour (ratio ~1.50:1, straighter flanks + fuller top arch + smooth U-chin)
+        function sampleY2KPebble(rx, cyTop, ryTop, cyBot, ryBot, nCap = 48, nSide = 22) {
+          const pts = [];
+          const bow = rx * 0.014;
+          // Right side going up from cyBot to cyTop (subtle organic taper toward chin)
+          for (let i = 0; i < nSide; i++) {
+            const t = i / nSide;
+            const y = cyBot + t * (cyTop - cyBot);
+            const taper = 0.985 + 0.015 * t;
+            const x = rx * taper + bow * Math.sin(t * Math.PI);
+            pts.push(new THREE.Vector2(x, y));
+          }
+          // Top dome arc: angle 0 -> PI
+          for (let i = 0; i < nCap; i++) {
+            const a = (i / nCap) * Math.PI;
+            pts.push(new THREE.Vector2(Math.cos(a) * rx, cyTop + Math.sin(a) * ryTop));
+          }
+          // Left side going down from cyTop to cyBot
+          for (let i = 0; i < nSide; i++) {
+            const t = i / nSide;
+            const y = cyTop - t * (cyTop - cyBot);
+            const taper = 1.0 - 0.015 * t;
+            const x = -(rx * taper + bow * Math.sin(t * Math.PI));
+            pts.push(new THREE.Vector2(x, y));
+          }
+          // Bottom U-chin arc: angle PI -> 2*PI
+          const rxBot = rx * 0.985;
+          for (let i = 0; i < nCap; i++) {
+            const a = Math.PI + (i / nCap) * Math.PI;
+            pts.push(new THREE.Vector2(Math.cos(a) * rxBot, cyBot + Math.sin(a) * ryBot));
+          }
+          return pts;
+        }
+
+        // Helper: Dome-arched screen window (concentric inset of upper pebble dome + G1-filleted bottom edge)
+        function sampleDomeWindowPoints(hw, cyTop, ryTop, botY, botR, nCap = 48, nCorner = 14) {
+          const pts = [];
+          pts.push(new THREE.Vector2(-hw + botR, botY));
+          pts.push(new THREE.Vector2(hw - botR, botY));
+          for (let i = 1; i <= nCorner; i++) {
+            const a = -Math.PI / 2 + (i / nCorner) * (Math.PI / 2);
+            pts.push(new THREE.Vector2(hw - botR + Math.cos(a) * botR, botY + botR + Math.sin(a) * botR));
+          }
+          for (let i = 0; i <= nCap; i++) {
+            const a = (i / nCap) * Math.PI;
+            pts.push(new THREE.Vector2(Math.cos(a) * hw, cyTop + Math.sin(a) * ryTop));
+          }
+          for (let i = 0; i < nCorner; i++) {
+            const a = Math.PI + (i / nCorner) * (Math.PI / 2);
+            pts.push(new THREE.Vector2(-hw + botR + Math.cos(a) * botR, botY + botR + Math.sin(a) * botR));
+          }
+          return pts;
+        }
+
+        // 1A. Main Rear+Mid Sleek Capsule Chassis (outer silhouette: 3.76 W x 5.64 H, ratio 1.50:1, z in [-0.62, +0.52])
+        const rearShape = new THREE.Shape(sampleY2KPebble(1.64, 1.18, 1.42, -1.18, 1.38));
+        const rearGeo = new THREE.ExtrudeGeometry(rearShape, {
+          depth: 0.46,
+          bevelEnabled: true,
+          bevelThickness: 0.34,
+          bevelSize: 0.24,
+          bevelSegments: 20,
+          curveSegments: 32
+        });
+        rearGeo.translate(0, 0, -0.28);
+        const rearMesh = new THREE.Mesh(rearGeo, bearBodyMat);
+        rearMesh.castShadow = true;
+        rearMesh.receiveShadow = true;
+        y2kBearGroup.add(rearMesh);
+
+        // 1B. Sculpted Front Metallic Faceplate WITH TRUE RECESSED SCREEN CAVITY (z in [+0.43, +0.68])
+        const frontFaceShape = new THREE.Shape(sampleY2KPebble(1.735, 1.18, 1.515, -1.18, 1.475));
+        const screenHolePts = sampleDomeWindowPoints(1.655, 1.18, 1.375, -0.435, 0.415).reverse();
+        frontFaceShape.holes.push(new THREE.Path(screenHolePts));
+        const frontFaceGeo = new THREE.ExtrudeGeometry(frontFaceShape, {
+          depth: 0.04,
+          bevelEnabled: true,
+          bevelThickness: 0.105,
+          bevelSize: 0.095,
+          bevelSegments: 16,
+          curveSegments: 32
+        });
+        frontFaceGeo.translate(0, 0, 0.535);
+        const frontFaceMesh = new THREE.Mesh(frontFaceGeo, bearBodyMat);
+        frontFaceMesh.castShadow = true;
+        frontFaceMesh.receiveShadow = true;
+        y2kBearGroup.add(frontFaceMesh);
+
+        // 2. Clean Hairline Clamshell Perimeter Parting Seam (z = -0.04)
+        const seamPts = sampleY2KPebble(1.882, 1.18, 1.662, -1.18, 1.622, 48, 16).map(v => new THREE.Vector3(v.x, v.y, -0.04));
+        const seamCurve = new THREE.CatmullRomCurve3(seamPts, true);
+        const seamMesh = new THREE.Mesh(new THREE.TubeGeometry(seamCurve, 150, 0.011, 8, true), bearSeamMat);
+        y2kBearGroup.add(seamMesh);
+
+        // 3. Two Compact Molded Metallic Bear Ears perched neatly on the upper crown (matching reference)
+        function makeBearEarShape(w, h) {
+          const sh = new THREE.Shape();
+          sh.moveTo(-w, -h * 0.42);
+          sh.lineTo(w, -h * 0.42);
+          sh.bezierCurveTo(w * 1.02, h * 0.36, w * 0.62, h, 0, h);
+          sh.bezierCurveTo(-w * 0.62, h, -w * 1.02, h * 0.36, -w, -h * 0.42);
+          return sh;
+        }
+        const earOuterGeo = new THREE.ExtrudeGeometry(makeBearEarShape(0.26, 0.34), {
+          depth: 0.28,
+          bevelEnabled: true,
+          bevelThickness: 0.18,
+          bevelSize: 0.14,
+          bevelSegments: 14,
+          curveSegments: 28
+        });
+        earOuterGeo.translate(0, 0, -0.14);
+
+        const earInnerGeo = new THREE.ExtrudeGeometry(makeBearEarShape(0.155, 0.215), {
+          depth: 0.036,
+          bevelEnabled: true,
+          bevelThickness: 0.032,
+          bevelSize: 0.034,
+          bevelSegments: 8,
+          curveSegments: 20
+        });
+
+        [-1, 1].forEach(side => {
+          const earGroup = new THREE.Group();
+          earGroup.position.set(side * 1.15, 2.52, 0.0);
+          earGroup.rotation.z = -side * 0.42;
+
+          const outerEar = new THREE.Mesh(earOuterGeo, bearChromeMat);
+          outerEar.castShadow = true;
+          outerEar.receiveShadow = true;
+          earGroup.add(outerEar);
+
+          const innerEar = new THREE.Mesh(earInnerGeo, bearInnerEarMat);
+          innerEar.position.set(0, 0.02, 0.268);
+          earGroup.add(innerEar);
+
+          y2kBearGroup.add(earGroup);
+        });
+
+        // 4. Top-Left Metallic Knurled Rotary Dial Wheel (peeking cleanly out of top crown)
+        const dialGroup = new THREE.Group();
+        dialGroup.position.set(-0.48, 2.74, 0.0);
+        dialGroup.rotation.z = 0.18;
+        const dialCore = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.26, 32), bearChromeMat);
+        dialCore.rotation.x = Math.PI / 2;
+        dialGroup.add(dialCore);
+        const dialCollar = new THREE.Mesh(new THREE.CylinderGeometry(0.275, 0.275, 0.29, 24), bearSeamMat);
+        dialCollar.rotation.x = Math.PI / 2;
+        dialCollar.position.y = -0.05;
+        dialGroup.add(dialCollar);
+        for (let k = 0; k < 20; k++) {
+          const a = (k / 20) * Math.PI * 2;
+          const ridge = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.034, 0.24), bearChromeMat);
+          ridge.position.set(Math.cos(a) * 0.255, Math.sin(a) * 0.255, 0);
+          ridge.rotation.z = a;
+          dialGroup.add(ridge);
+        }
+        y2kBearGroup.add(dialGroup);
+
+        // 5. Upper-Right Metallic Keychain Eyelet Lug (aligned with BEAR_EAR_POS)
+        const lugGroup = new THREE.Group();
+        lugGroup.position.set(1.76, 2.02, 0.0);
+        lugGroup.rotation.z = -0.38;
+        const lugBoss = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.135, 0.18, 16), bearChromeMat);
+        lugBoss.rotation.z = Math.PI / 2;
+        lugGroup.add(lugBoss);
+        const lugRing = new THREE.Mesh(new THREE.TorusGeometry(0.135, 0.040, 12, 24), bearChromeMat);
+        lugRing.position.set(0.10, 0, 0);
+        lugGroup.add(lugRing);
+        y2kBearGroup.add(lugGroup);
+
+        // 6. Recessed Pitch-Black Dome Screen Backplane, Chrome Rim Accent, Piano-Black Gasket & Curved Glass Lens
+        // Clear opening of frontFaceMesh at z=+0.585 is hw=1.56, cyTop=1.18, ryTop=1.28, botY=-0.34, botR=0.32
+        const backplaneShape = new THREE.Shape(sampleDomeWindowPoints(1.59, 1.18, 1.31, -0.365, 0.34));
+        const backplaneMesh = new THREE.Mesh(new THREE.ShapeGeometry(backplaneShape, 48), bearBlackBackMat);
+        backplaneMesh.position.z = 0.585;
+        y2kBearGroup.add(backplaneMesh);
+
+        // Gleaming silver-chrome screen rim highlight lip around the recessed window
+        const chromeRimPts = sampleDomeWindowPoints(1.582, 1.18, 1.302, -0.358, 0.335, 56, 14)
+          .map(v => new THREE.Vector3(v.x, v.y, 0.632));
+        const chromeRimMesh = new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(chromeRimPts, true), 160, 0.022, 10, true),
+          bearChromeMat
+        );
+        y2kBearGroup.add(chromeRimMesh);
+
+        // Sleek glossy piano-black inner gasket lip hugging the metallic recess
+        const gasketOuter = new THREE.Shape(sampleDomeWindowPoints(1.585, 1.18, 1.305, -0.360, 0.335));
+        gasketOuter.holes.push(new THREE.Path(sampleDomeWindowPoints(1.535, 1.18, 1.255, -0.315, 0.295).reverse()));
+        const gasketGeo = new THREE.ExtrudeGeometry(gasketOuter, {
+          depth: 0.032,
+          bevelEnabled: true,
+          bevelThickness: 0.012,
+          bevelSize: 0.010,
+          bevelSegments: 5,
+          curveSegments: 36
+        });
+        const gasketMesh = new THREE.Mesh(gasketGeo, bearInnerRimMat);
+        gasketMesh.position.z = 0.588;
+        y2kBearGroup.add(gasketMesh);
+
+        // Unified gently-domed physical glass lens covering BOTH LCD and full upper black dome
+        const bearGlassShape = new THREE.Shape(sampleDomeWindowPoints(1.56, 1.18, 1.28, -0.34, 0.32));
+        const bearGlassGeo = new THREE.ShapeGeometry(bearGlassShape, 48);
+        const bgPos = bearGlassGeo.attributes.position;
+        for (let i = 0; i < bgPos.count; i++) {
+          const gx = bgPos.getX(i) / 1.56;
+          const gy = (bgPos.getY(i) - 1.00) / 1.44;
+          const r2 = Math.min(1.0, gx * gx * 0.85 + gy * gy * 0.85);
+          bgPos.setZ(i, Math.pow(1.0 - r2, 0.6) * 0.042);
+        }
+        bearGlassGeo.computeVertexNormals();
+        const bearGlassMat = new THREE.MeshPhysicalMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.13,
+          roughness: 0.03,
+          metalness: 0.04,
+          clearcoat: 1.0,
+          clearcoatRoughness: 0.02,
+          reflectivity: 0.96,
+          envMapIntensity: 1.75,
+          depthWrite: false
+        });
+        const bearGlassLens = new THREE.Mesh(bearGlassGeo, bearGlassMat);
+        bearGlassLens.position.z = 0.624;
+        bearGlassLens.renderOrder = 3;
+        y2kBearGroup.add(bearGlassLens);
+
+        // Soft curved glass specular glint along top-left arch
+        const glintC = document.createElement('canvas');
+        glintC.width = 256; glintC.height = 256;
+        const gx2 = glintC.getContext('2d');
+        const gg = gx2.createLinearGradient(10, 0, 210, 200);
+        gg.addColorStop(0.0, 'rgba(255,255,255,0.26)');
+        gg.addColorStop(0.22, 'rgba(255,255,255,0.09)');
+        gg.addColorStop(0.42, 'rgba(255,255,255,0.0)');
+        gg.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+        gx2.fillStyle = gg;
+        gx2.fillRect(0, 0, 256, 256);
+        const bearGlintTex = new THREE.CanvasTexture(glintC);
+        const bearGlintMesh = new THREE.Mesh(
+          bearGlassGeo.clone(),
+          new THREE.MeshBasicMaterial({ map: bearGlintTex, transparent: true, opacity: 0.62, depthWrite: false })
+        );
+        bearGlintMesh.position.z = 0.626;
+        bearGlintMesh.renderOrder = 4;
+        y2kBearGroup.add(bearGlintMesh);
+
+        // 7. Crisp MOCHI Wordmark + Silver-Ringed LED Pinhole + Signature Double Curved "Smile" Groove + Hourglass Deck Seams
+        const mochiC = document.createElement('canvas');
+        mochiC.width = 256; mochiC.height = 64;
+        const mx = mochiC.getContext('2d');
+        mx.clearRect(0, 0, 256, 64);
+        mx.fillStyle = 'rgba(84, 77, 70, 0.86)';
+        mx.font = '600 26px "Inter", "Segoe UI", sans-serif';
+        mx.textAlign = 'center';
+        mx.textBaseline = 'middle';
+        mx.fillText('MOCHI', 128, 32);
+        const mochiTex = new THREE.CanvasTexture(mochiC);
+        const mochiBrand = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.72, 0.18),
+          new THREE.MeshBasicMaterial({ map: mochiTex, transparent: true, depthWrite: false })
+        );
+        mochiBrand.position.set(0, -0.56, 0.684);
+        y2kBearGroup.add(mochiBrand);
+
+        // Tiny recessed circular LED pinhole right beneath MOCHI
+        const ledRing = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.007, 8, 20), bearChromeMat);
+        ledRing.position.set(0, -0.70, 0.682);
+        y2kBearGroup.add(ledRing);
+        const ledDot = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.010, 14), bearDarkRecessMat);
+        ledDot.rotation.x = Math.PI / 2;
+        ledDot.position.set(0, -0.70, 0.680);
+        y2kBearGroup.add(ledDot);
+
+        // Refined Double Parallel Curved "Smile" Contour Groove (sweeping across sleeker 1.80 half-width)
+        function makeSmileArc(yOffset, radius, mat, zBias = 0) {
+          const pts = [];
+          for (let i = 0; i <= 48; i++) {
+            const t = (i / 48) * 2 - 1;
+            const x = t * 1.80;
+            const y = yOffset + 0.34 * (t * t);
+            const edgeFrac = Math.max(0, (Math.abs(x) - 1.64) / 0.22);
+            const z = 0.680 + zBias - 0.19 * (edgeFrac * edgeFrac);
+            pts.push(new THREE.Vector3(x, y, z));
+          }
+          return new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 56, radius, 8, false), mat);
+        }
+        y2kBearGroup.add(makeSmileArc(-0.835, 0.0085, bearSeamMat, 0.0));
+        y2kBearGroup.add(makeSmileArc(-0.865, 0.007, bearChromeMat, 0.003));
+        y2kBearGroup.add(makeSmileArc(-0.895, 0.0085, bearSeamMat, 0.0));
+
+        // Signature Continuous Sculpted Hourglass/Horseshoe Machined Contour Seams wrapping all 4 round buttons down to chin
+        function addSculptedDeckSeam(side) {
+          // Helper to compute front-face Z drop near the bottom/side bevel edge
+          function faceZ(x, y) {
+            const yNorm = Math.max(0, (-y - 2.34) / 0.42);
+            const xNorm = Math.max(0, (Math.abs(x) - 1.62) / 0.24);
+            return 0.680 - 0.16 * (yNorm * yNorm) - 0.14 * (xNorm * xNorm);
+          }
+          const rawPts = [
+            // Starts below upper-outer smile arc, sweeps around top-inner arc of upper button (center ±1.06, -1.19)
+            [side * 1.12, -0.77],
+            [side * 0.84, -0.84],
+            [side * 0.66, -1.03],
+            [side * 0.63, -1.24],
+            [side * 0.72, -1.43],
+            // Clean machined jog inward between upper & lower buttons (flanking the Home pill)
+            [side * 0.80, -1.53],
+            [side * 0.78, -1.62],
+            // Sweeps around top-inner-bottom arc of lower button (center ±0.78, -2.01)
+            [side * 0.62, -1.67],
+            [side * 0.44, -1.80],
+            [side * 0.36, -2.00],
+            [side * 0.42, -2.22],
+            // Sweeps smoothly down beside the 5 diagonal speaker slots to the bottom chin edge
+            [side * 0.49, -2.44],
+            [side * 0.56, -2.62]
+          ];
+          const groovePts = rawPts.map(([px, py]) => new THREE.Vector3(px, py, faceZ(px, py)));
+          const hiPts = rawPts.map(([px, py]) => new THREE.Vector3(px - side * 0.014, py - 0.008, faceZ(px, py) + 0.003));
+          y2kBearGroup.add(new THREE.Mesh(
+            new THREE.TubeGeometry(new THREE.CatmullRomCurve3(groovePts), 64, 0.0085, 6, false),
+            bearSeamMat
+          ));
+          y2kBearGroup.add(new THREE.Mesh(
+            new THREE.TubeGeometry(new THREE.CatmullRomCurve3(hiPts), 64, 0.0055, 6, false),
+            bearChromeMat
+          ));
+        }
+        addSculptedDeckSeam(-1);
+        addSculptedDeckSeam(1);
+
+        // 8. 4 Anodized Radial-Brushed Metal Buttons with CNC-Engraved Metallic Icons + Linear-Brushed Gunmetal Home Pill
+        function drawBearEngravedPath(ctx, kind, strokeCol, fillCol, lw, ox, oy, scale = 1.0) {
+          ctx.save();
+          ctx.translate(128 + ox, 128 + oy);
+          ctx.scale(scale, scale);
+          ctx.translate(-128, -128);
+          ctx.strokeStyle = strokeCol;
+          ctx.fillStyle = fillCol || strokeCol;
+          ctx.lineWidth = lw;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+
+          if (kind === 'onigiri') {
+            // Rounded triangular riceball outline
+            ctx.beginPath();
+            ctx.moveTo(128, 66);
+            ctx.quadraticCurveTo(186, 76, 182, 162);
+            ctx.quadraticCurveTo(180, 186, 154, 186);
+            ctx.lineTo(102, 186);
+            ctx.quadraticCurveTo(76, 186, 74, 162);
+            ctx.quadraticCurveTo(70, 76, 128, 66);
+            ctx.closePath();
+            ctx.stroke();
+            // Recessed metallic nori band at bottom + tiny sesame dot
+            ctx.beginPath();
+            ctx.roundRect(104, 146, 48, 38, 8);
+            if (fillCol) ctx.fill();
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(128, 114, 5.5, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (kind === 'timer') {
+            ctx.beginPath();
+            ctx.arc(128, 138, 48, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(112, 74); ctx.lineTo(144, 74);
+            ctx.moveTo(128, 74); ctx.lineTo(128, 90);
+            ctx.moveTo(162, 96); ctx.lineTo(170, 88);
+            ctx.moveTo(128, 138); ctx.lineTo(128, 108);
+            ctx.moveTo(128, 138); ctx.lineTo(150, 150);
+            ctx.stroke();
+          } else if (kind === 'chat') {
+            ctx.beginPath();
+            ctx.roundRect(72, 82, 112, 80, 22);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(96, 162); ctx.lineTo(84, 186); ctx.lineTo(118, 162);
+            ctx.stroke();
+            [102, 128, 154].forEach(dx => {
+              ctx.beginPath(); ctx.arc(dx, 122, 6.5, 0, Math.PI * 2); ctx.fill();
+            });
+          } else if (kind === 'apps') {
+            const s = 42, r = 11;
+            [[78, 78], [136, 78], [78, 136], [136, 136]].forEach(([bx, by]) => {
+              ctx.beginPath(); ctx.roundRect(bx, by, s, s, r); ctx.stroke();
+            });
+          } else if (kind === 'home') {
+            ctx.beginPath();
+            ctx.moveTo(68, 124); ctx.lineTo(128, 70); ctx.lineTo(188, 124);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(86, 112); ctx.lineTo(86, 182); ctx.lineTo(170, 182); ctx.lineTo(170, 112);
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.roundRect(112, 140, 32, 42, 4);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Radial/conical brushed anodized metal color + bump texture pair with baked CNC-engraved metallic icon
+        function makeBrushedMetalButtonTextures(kind, baseHex, hiHex, loHex) {
+          const size = 256;
+          const cx = size * 0.5, cy = size * 0.5;
+          const cCol = document.createElement('canvas');
+          cCol.width = size; cCol.height = size;
+          const ctx = cCol.getContext('2d');
+
+          const cBmp = document.createElement('canvas');
+          cBmp.width = size; cBmp.height = size;
+          const btx = cBmp.getContext('2d');
+
+          const colBase = new THREE.Color(baseHex);
+          const colHi = new THREE.Color(hiHex);
+          const colLo = new THREE.Color(loHex);
+          const tmp = new THREE.Color();
+
+          // 1) Conical anisotropic brushed-metal sheen (signature bowtie metallic reflection)
+          const imgData = ctx.createImageData(size, size);
+          const d = imgData.data;
+          const lightAngle = -Math.PI * 0.28; // Top-left to bottom-right key specular axis
+          for (let py = 0; py < size; py++) {
+            for (let px = 0; px < size; px++) {
+              const dx = px - cx, dy = py - cy;
+              const r = Math.hypot(dx, dy) / cx;
+              const ang = Math.atan2(dy, dx);
+              // Anisotropic 2-lobe conical highlight + subtle secondary lobe
+              const aniso = Math.cos(2.0 * (ang - lightAngle));
+              const aniso2 = Math.cos(4.0 * (ang - lightAngle + 0.35)) * 0.14;
+              // Fine concentric lathe grain + subtle radial micro-streaks
+              const latheRing = Math.sin(r * 210.0) * 0.045 + Math.sin(r * 470.0 + ang * 3.0) * 0.025;
+              const radialMicro = Math.sin(ang * 96.0 + r * 12.0) * 0.022;
+              let k = aniso * 0.52 + aniso2 + latheRing + radialMicro;
+              // Bright metallic bevel catchlight near perimeter, subtle gentle center dome
+              if (r > 0.86) k += (r - 0.86) * 2.1;
+              if (r < 0.16) k += (0.16 - r) * 0.45;
+              k = Math.max(-1, Math.min(1, k));
+              if (k >= 0) {
+                tmp.copy(colBase).lerp(colHi, k * 0.86);
+              } else {
+                tmp.copy(colBase).lerp(colLo, -k * 0.78);
+              }
+              const idx = (py * size + px) * 4;
+              d[idx]     = Math.round(tmp.r * 255);
+              d[idx + 1] = Math.round(tmp.g * 255);
+              d[idx + 2] = Math.round(tmp.b * 255);
+              d[idx + 3] = 255;
+            }
+          }
+          ctx.putImageData(imgData, 0, 0);
+
+          // 2) Crisp fine concentric turned-metal scratches (phây xước đồng tâm) on both color & bump
+          btx.fillStyle = '#808080';
+          btx.fillRect(0, 0, size, size);
+          for (let r = 6; r < 126; r += 1.4) {
+            const jitter = (Math.random() - 0.5) * 0.6;
+            const bright = Math.random() > 0.48;
+            ctx.strokeStyle = bright ? 'rgba(255,255,255,0.085)' : 'rgba(28,22,18,0.085)';
+            ctx.lineWidth = 0.85;
+            ctx.beginPath();
+            ctx.arc(cx, cy, r + jitter, 0, Math.PI * 2);
+            ctx.stroke();
+
+            const bv = bright ? 168 : 92;
+            btx.strokeStyle = `rgba(${bv},${bv},${bv},0.48)`;
+            btx.lineWidth = 0.9;
+            btx.beginPath();
+            btx.arc(cx, cy, r + jitter, 0, Math.PI * 2);
+            btx.stroke();
+          }
+          // Subtle radial micro-brush lines (xước tia mảnh)
+          for (let i = 0; i < 160; i++) {
+            const a = (i / 160) * Math.PI * 2 + (Math.random() - 0.5) * 0.03;
+            const r0 = 8 + Math.random() * 24;
+            const r1 = 104 + Math.random() * 22;
+            ctx.strokeStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(20,16,12,0.05)';
+            ctx.lineWidth = 0.7;
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+            ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+            ctx.stroke();
+          }
+
+          // 3) CNC-Engraved / Debossed Metallic Icon baked into BOTH color map & bump map
+          // Dark upper-left recessed groove shadow
+          drawBearEngravedPath(ctx, kind, 'rgba(34, 24, 18, 0.56)', 'rgba(42, 30, 22, 0.28)', 11.5, -2.0, -2.0, 0.96);
+          // Crisp bright metallic catchlight rim on lower-right bevel of engraved groove
+          drawBearEngravedPath(ctx, kind, 'rgba(255, 250, 242, 0.78)', 'rgba(255, 248, 238, 0.22)', 8.5, 2.2, 2.2, 0.96);
+          // Inner satin metallic groove core
+          drawBearEngravedPath(ctx, kind, 'rgba(255, 255, 255, 0.28)', 'rgba(22, 18, 16, 0.14)', 4.5, 0.0, 0.0, 0.96);
+
+          // Recessed physical channel in bumpMap so real lights catch the carved icon!
+          drawBearEngravedPath(btx, kind, '#262626', '#4a4a4a', 12.0, 0.0, 0.0, 0.96);
+          drawBearEngravedPath(btx, kind, '#d6d6d6', null, 3.0, 2.4, 2.4, 0.96);
+
+          const mapTex = new THREE.CanvasTexture(cCol);
+          mapTex.colorSpace = THREE.SRGBColorSpace;
+          mapTex.anisotropy = 4;
+          const bumpTex = new THREE.CanvasTexture(cBmp);
+          bumpTex.anisotropy = 4;
+          return { map: mapTex, bump: bumpTex };
+        }
+
+        // Horizontal Linear Brushed Gunmetal Titanium texture pair for the Center Home Pill
+        function makeBrushedPillTextures() {
+          const w = 256, h = 128;
+          const cCol = document.createElement('canvas');
+          cCol.width = w; cCol.height = h;
+          const ctx = cCol.getContext('2d');
+
+          const cBmp = document.createElement('canvas');
+          cBmp.width = w; cBmp.height = h;
+          const btx = cBmp.getContext('2d');
+
+          // Metallic horizontal sheen gradient
+          const grad = ctx.createLinearGradient(0, 0, w, h);
+          grad.addColorStop(0.00, '#726b64');
+          grad.addColorStop(0.32, '#544e49');
+          grad.addColorStop(0.54, '#6e6761');
+          grad.addColorStop(0.78, '#4a4540');
+          grad.addColorStop(1.00, '#625c56');
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, w, h);
+
+          btx.fillStyle = '#808080';
+          btx.fillRect(0, 0, w, h);
+
+          // Fine horizontal brushed gunmetal scratches
+          for (let y = 0; y < h; y++) {
+            const v = (Math.random() - 0.5) * 18;
+            ctx.fillStyle = v > 0 ? `rgba(255,252,248,${v / 170})` : `rgba(18,16,14,${-v / 170})`;
+            ctx.fillRect(0, y, w, 1);
+            const bv = Math.max(55, Math.min(205, Math.round(128 + v * 2.2)));
+            btx.fillStyle = `rgb(${bv},${bv},${bv})`;
+            btx.fillRect(0, y, w, 1);
+          }
+          for (let k = 0; k < 220; k++) {
+            const px = Math.random() * w, py = Math.random() * h;
+            const len = 30 + Math.random() * 90;
+            ctx.fillStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.08)' : 'rgba(15,12,10,0.09)';
+            ctx.fillRect(px, py, len, 1);
+          }
+
+          // Crisp CNC-engraved silver-white Home house icon centered on pill face
+          ctx.save();
+          ctx.translate(w * 0.5 - 64, h * 0.5 - 64);
+          ctx.scale(0.5, 0.5);
+          drawBearEngravedPath(ctx, 'home', 'rgba(18, 16, 14, 0.65)', null, 13.0, -2.0, -2.0, 1.0);
+          drawBearEngravedPath(ctx, 'home', 'rgba(244, 240, 236, 0.94)', null, 9.0, 0.8, 0.8, 1.0);
+          ctx.restore();
+
+          btx.save();
+          btx.translate(w * 0.5 - 64, h * 0.5 - 64);
+          btx.scale(0.5, 0.5);
+          drawBearEngravedPath(btx, 'home', '#2a2a2a', null, 12.0, 0, 0, 1.0);
+          btx.restore();
+
+          const mapTex = new THREE.CanvasTexture(cCol);
+          mapTex.colorSpace = THREE.SRGBColorSpace;
+          mapTex.anisotropy = 4;
+          const bumpTex = new THREE.CanvasTexture(cBmp);
+          bumpTex.anisotropy = 4;
+          return { map: mapTex, bump: bumpTex };
+        }
+
+        // Sculpted chamfered metallic dish bezel using LatheGeometry (deep machined socket ring)
+        const dishProfile = [
+          new THREE.Vector2(0.296, 0.000),
+          new THREE.Vector2(0.302, 0.014),
+          new THREE.Vector2(0.334, 0.044),
+          new THREE.Vector2(0.362, 0.044),
+          new THREE.Vector2(0.388, 0.012),
+          new THREE.Vector2(0.394, 0.000)
+        ];
+        const dishGeo = new THREE.LatheGeometry(dishProfile, 44);
+        dishGeo.rotateX(Math.PI / 2);
+
+        // Machined metallic coin body skirt + crisp 45-degree chamfer shoulder (NOT puffy plastic!)
+        const coinSkirtProfile = [
+          new THREE.Vector2(0.296, 0.000),
+          new THREE.Vector2(0.294, 0.062),
+          new THREE.Vector2(0.276, 0.084),
+          new THREE.Vector2(0.268, 0.086)
+        ];
+        const coinSkirtGeo = new THREE.LatheGeometry(coinSkirtProfile, 44);
+        coinSkirtGeo.rotateX(Math.PI / 2);
+
+        // Gently-convex turned metallic top face with clean planar polar UVs (0..1) for radial brushed grain + engraved icon
+        const coinTopGeo = new THREE.CircleGeometry(0.275, 48);
+        const ctPos = coinTopGeo.attributes.position;
+        for (let i = 0; i < ctPos.count; i++) {
+          const tx = ctPos.getX(i), ty = ctPos.getY(i);
+          const rn = Math.min(1.0, Math.hypot(tx, ty) / 0.275);
+          ctPos.setZ(i, 0.015 * (1.0 - rn * rn));
+        }
+        coinTopGeo.computeVertexNormals();
+
+        const bearBtns = [
+          { id: 1,  x: -1.06, y: -1.19, col: 0xd88469, hi: 0xf6bc9f, lo: 0x9b4d37, ico: 'onigiri', label: 'Cho ăn',     round: true },
+          { id: 6,  x:  1.06, y: -1.19, col: 0xdfc27b, hi: 0xf9e8b5, lo: 0xa4823d, ico: 'timer',   label: 'Pomodoro',   round: true },
+          { id: 7,  x: -0.78, y: -2.01, col: 0x8ebdb0, hi: 0xc5e6dc, lo: 0x528477, ico: 'chat',    label: 'Trò chuyện', round: true },
+          { id: 11, x:  0.78, y: -2.01, col: 0xa98cd1, hi: 0xd8c5f4, lo: 0x6b5094, ico: 'apps',    label: 'Ứng dụng',   round: true },
+          { id: 4,  x:  0.00, y: -1.52, col: 0x5d5752, hi: 0x8a827b, lo: 0x383430, ico: 'home',    label: 'Trang chủ',  round: false }
+        ];
+
+        function makePillShape(w, h) {
+          const r = h * 0.5;
+          const hw = w * 0.5;
+          const sh = new THREE.Shape();
+          sh.moveTo(-hw + r, -r);
+          sh.lineTo(hw - r, -r);
+          sh.absarc(hw - r, 0, r, -Math.PI / 2, Math.PI / 2, false);
+          sh.lineTo(-hw + r, r);
+          sh.absarc(-hw + r, 0, r, Math.PI / 2, Math.PI * 1.5, false);
+          return sh;
+        }
+
+        bearBtns.forEach(def => {
+          const bGroup = new THREE.Group();
+          const baseZ = 0.680;
+          bGroup.position.set(def.x, def.y, baseZ);
+
+          if (def.round) {
+            // Deep dark shadow recess + sculpted chamfered metallic dish bezel (fixed on shell)
+            const recess = new THREE.Mesh(new THREE.CylinderGeometry(0.314, 0.314, 0.016, 36), bearDarkRecessMat);
+            recess.rotation.x = Math.PI / 2;
+            recess.position.set(def.x, def.y, 0.678);
+            y2kBearGroup.add(recess);
+
+            const dishMesh = new THREE.Mesh(dishGeo, bearSocketMat);
+            dishMesh.position.set(def.x, def.y, 0.676);
+            y2kBearGroup.add(dishMesh);
+
+            // Bright machined chrome inner lip accent
+            const chromeLip = new THREE.Mesh(new THREE.TorusGeometry(0.348, 0.013, 10, 40), bearChromeMat);
+            chromeLip.position.set(def.x, def.y, 0.716);
+            y2kBearGroup.add(chromeLip);
+
+            const hitData = { btnDef: def, def: def, btnGroup: bGroup, baseZ, shellMode: 'y2k_bear' };
+
+            // Anodized metallic skirt + bright chamfered bevel shoulder
+            const skirtMat = new THREE.MeshPhysicalMaterial({
+              color: def.col,
+              metalness: 0.86,
+              roughness: 0.18,
+              clearcoat: 0.38,
+              clearcoatRoughness: 0.18,
+              envMapIntensity: 1.80
+            });
+            const skirtMesh = new THREE.Mesh(coinSkirtGeo, skirtMat);
+            skirtMesh.userData = hitData;
+            bGroup.add(skirtMesh);
+            buttonMeshes.push(skirtMesh);
+
+            // Turned radial-brushed anodized metallic face with baked CNC-engraved icon + bump depth
+            const { map: faceMap, bump: faceBump } = makeBrushedMetalButtonTextures(def.ico, def.col, def.hi, def.lo);
+            const faceMat = new THREE.MeshPhysicalMaterial({
+              color: 0xffffff,
+              map: faceMap,
+              bumpMap: faceBump,
+              bumpScale: 0.011,
+              metalness: 0.84,
+              roughness: 0.23,
+              clearcoat: 0.32,
+              clearcoatRoughness: 0.22,
+              envMapIntensity: 1.75
+            });
+            const topFaceMesh = new THREE.Mesh(coinTopGeo, faceMat);
+            topFaceMesh.position.z = 0.084;
+            topFaceMesh.userData = hitData;
+            bGroup.add(topFaceMesh);
+            buttonMeshes.push(topFaceMesh);
+
+            bGroup.userData = { baseZ, targetZ: baseZ, targetScale: 1.0, mat: faceMat, def: def, btnDef: def };
+          } else {
+            // Center Horizontal-Brushed Gunmetal Titanium Home Pill Button in tight dark recess
+            const pillRecess = new THREE.Mesh(
+              new THREE.ExtrudeGeometry(makePillShape(1.00, 0.42), {
+                depth: 0.018, bevelEnabled: true, bevelThickness: 0.010, bevelSize: 0.010, bevelSegments: 4
+              }),
+              bearDarkRecessMat
+            );
+            pillRecess.position.set(def.x, def.y, 0.674);
+            y2kBearGroup.add(pillRecess);
+
+            const hitData = { btnDef: def, def: def, btnGroup: bGroup, baseZ, shellMode: 'y2k_bear' };
+
+            const pillBodyMat = new THREE.MeshPhysicalMaterial({
+              color: 0x5c5650,
+              metalness: 0.86,
+              roughness: 0.20,
+              clearcoat: 0.42,
+              clearcoatRoughness: 0.16,
+              envMapIntensity: 1.75,
+              bumpMap: brushedTex,
+              bumpScale: 0.0025
+            });
+            const pillGeo = new THREE.ExtrudeGeometry(makePillShape(0.90, 0.33), {
+              depth: 0.050, bevelEnabled: true, bevelThickness: 0.022, bevelSize: 0.022, bevelSegments: 8
+            });
+            const pillMesh = new THREE.Mesh(pillGeo, pillBodyMat);
+            pillMesh.position.z = 0.012;
+            pillMesh.userData = hitData;
+            bGroup.add(pillMesh);
+            buttonMeshes.push(pillMesh);
+
+            // Brushed gunmetal top face plate with baked engraved silver-white Home icon
+            const { map: pillMap, bump: pillBump } = makeBrushedPillTextures();
+            const pillFaceGeo = new THREE.ShapeGeometry(makePillShape(0.88, 0.31), 24);
+            // Normalize planar UVs across the pill width (0.88) and height (0.31)
+            const pfPos = pillFaceGeo.attributes.position;
+            const pfUv = pillFaceGeo.attributes.uv;
+            for (let i = 0; i < pfPos.count; i++) {
+              pfUv.setXY(i, (pfPos.getX(i) + 0.44) / 0.88, (pfPos.getY(i) + 0.155) / 0.31);
+            }
+            const pillFaceMat = new THREE.MeshPhysicalMaterial({
+              color: 0xffffff,
+              map: pillMap,
+              bumpMap: pillBump,
+              bumpScale: 0.008,
+              metalness: 0.80,
+              roughness: 0.25,
+              clearcoat: 0.30,
+              clearcoatRoughness: 0.20,
+              envMapIntensity: 1.65
+            });
+            const pillFaceMesh = new THREE.Mesh(pillFaceGeo, pillFaceMat);
+            pillFaceMesh.position.z = 0.086;
+            pillFaceMesh.userData = hitData;
+            bGroup.add(pillFaceMesh);
+            buttonMeshes.push(pillFaceMesh);
+
+            bGroup.userData = { baseZ, targetZ: baseZ, targetScale: 1.0, mat: pillFaceMat, def: def, btnDef: def };
+          }
+          y2kBearGroup.add(bGroup);
+          btnGroups.push(bGroup);
+        });
+
+        // 9. 5 Crisp Diagonal Speaker Slots centered in lower chin
+        for (let i = -2; i <= 2; i++) {
+          const sl = new THREE.Mesh(new THREE.CapsuleGeometry(0.023, 0.19, 4, 8), bearDarkRecessMat);
+          sl.position.set(i * 0.112, -2.24, 0.678);
+          sl.rotation.z = -0.36;
+          y2kBearGroup.add(sl);
+        }
+
+        // 10. LEFT & RIGHT SIDE HARDWARE (flush with sleeker x = ±1.88 silhouette)
+        // Left-side subtle metallic side nubs (visible in reference front view)
+        [1.14, 0.46].forEach((sy, idx) => {
+          const lRing = new THREE.Mesh(new THREE.CylinderGeometry(idx === 0 ? 0.13 : 0.10, idx === 0 ? 0.14 : 0.11, 0.04, 20), bearSeamMat);
+          lRing.rotation.z = Math.PI / 2;
+          lRing.position.set(-1.86, sy, 0.0);
+          y2kBearGroup.add(lRing);
+          const lBtn = new THREE.Mesh(new THREE.CylinderGeometry(idx === 0 ? 0.105 : 0.08, idx === 0 ? 0.112 : 0.086, 0.08, 20), bearChromeMat);
+          lBtn.rotation.z = Math.PI / 2;
+          lBtn.position.set(-1.895, sy, 0.0);
+          y2kBearGroup.add(lBtn);
+        });
+
+        // Right-side hardware: Upper Oval Rocker, Small Button, 2 Chunky Round Push Buttons, Lower Power Pill
+        const sideRockerBezel = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.42, 8, 16), bearSeamMat);
+        sideRockerBezel.position.set(1.855, 0.96, 0.0);
+        sideRockerBezel.scale.set(0.45, 1.0, 1.0);
+        y2kBearGroup.add(sideRockerBezel);
+
+        const sideRocker = new THREE.Mesh(new THREE.CapsuleGeometry(0.118, 0.34, 8, 16), bearChromeMat);
+        sideRocker.position.set(1.888, 0.96, 0.0);
+        sideRocker.scale.set(0.45, 1.0, 0.92);
+        y2kBearGroup.add(sideRocker);
+
+        const sideMiniBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.108, 0.118, 0.07, 20), bearChromeMat);
+        sideMiniBtn.rotation.z = Math.PI / 2;
+        sideMiniBtn.position.set(1.885, 0.40, 0.0);
+        y2kBearGroup.add(sideMiniBtn);
+
+        [-0.18, -0.74].forEach(sy => {
+          const sRing = new THREE.Mesh(new THREE.CylinderGeometry(0.225, 0.24, 0.05, 28), bearSeamMat);
+          sRing.rotation.z = Math.PI / 2;
+          sRing.position.set(1.86, sy, 0.0);
+          y2kBearGroup.add(sRing);
+          const sBtn = new THREE.Mesh(new THREE.CylinderGeometry(0.192, 0.202, 0.11, 28), bearChromeMat);
+          sBtn.rotation.z = Math.PI / 2;
+          sBtn.position.set(1.908, sy, 0.0);
+          y2kBearGroup.add(sBtn);
+        });
+
+        const pwrBezel = new THREE.Mesh(new THREE.CapsuleGeometry(0.08, 0.14, 6, 12), bearSeamMat);
+        pwrBezel.position.set(1.835, -1.42, 0.0);
+        pwrBezel.scale.set(0.42, 1.0, 1.0);
+        y2kBearGroup.add(pwrBezel);
+        const pwrBtn = new THREE.Mesh(new THREE.CapsuleGeometry(0.062, 0.11, 6, 12), bearChromeMat);
+        pwrBtn.position.set(1.865, -1.42, 0.0);
+        pwrBtn.scale.set(0.42, 1.0, 1.0);
+        y2kBearGroup.add(pwrBtn);
+
+        // 11. BACK VIEW Details (Battery Cover Seam, Thumb-Latch, 4 Recessed Stainless Phillips Screws @ z = -0.62)
+        const batSeamPts = [];
+        for (let i = 0; i <= 32; i++) {
+          const t = (i / 32) * 2 - 1;
+          const x = t * 1.68;
+          const edgeFrac = Math.max(0, (Math.abs(x) - 1.48) / 0.28);
+          const z = -0.621 + 0.16 * (edgeFrac * edgeFrac);
+          batSeamPts.push(new THREE.Vector3(x, -0.26, z));
+        }
+        y2kBearGroup.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(batSeamPts), 40, 0.011, 8, false), bearSeamMat));
+
+        [-1, 1].forEach(side => {
+          const backSidePts = [
+            new THREE.Vector3(side * 1.48,  1.42, -0.616),
+            new THREE.Vector3(side * 1.38,  0.58, -0.621),
+            new THREE.Vector3(side * 1.38, -0.26, -0.621),
+            new THREE.Vector3(side * 1.42, -1.48, -0.618)
+          ];
+          y2kBearGroup.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(backSidePts), 28, 0.009, 6, false), bearSeamMat));
+        });
+
+        const latchRecess = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.18, 0.022), bearSeamMat);
+        latchRecess.position.set(0, -0.17, -0.618);
+        y2kBearGroup.add(latchRecess);
+        const latchTab = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.12, 0.020), bearChromeMat);
+        latchTab.position.set(0, -0.165, -0.624);
+        y2kBearGroup.add(latchTab);
+
+        const screwCoords = [
+          [-1.08,  1.92], [ 1.08,  1.92],
+          [-1.02, -2.04], [ 1.02, -2.04]
+        ];
+        screwCoords.forEach(([sx, sy]) => {
+          const well = new THREE.Mesh(new THREE.CylinderGeometry(0.102, 0.102, 0.018, 20), bearSeamMat);
+          well.rotation.x = Math.PI / 2;
+          well.position.set(sx, sy, -0.620);
+          y2kBearGroup.add(well);
+          const head = new THREE.Mesh(new THREE.CylinderGeometry(0.080, 0.080, 0.020, 20), bearChromeMat);
+          head.rotation.x = Math.PI / 2;
+          head.position.set(sx, sy, -0.624);
+          y2kBearGroup.add(head);
+          const cross1 = new THREE.Mesh(new THREE.BoxGeometry(0.092, 0.018, 0.008), bearSeamMat);
+          cross1.position.set(sx, sy, -0.635);
+          y2kBearGroup.add(cross1);
+          const cross2 = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.092, 0.008), bearSeamMat);
+          cross2.position.set(sx, sy, -0.635);
+          y2kBearGroup.add(cross2);
+        });
+      });
+
+      // ============================================================
+      // MODULAR 3D SHELL REGISTRY (Single Source of Truth)
+      // Every shell model is registered here with its isolated group,
+      // screen transform, keychain ear anchor, button mode, camera fit,
+      // and material tint handler. Adding a new model only requires
+      // adding ONE isolated safeBuildShell + registerShellModel entry!
+      // ============================================================
+      function registerShellModel(id, cfg) {
+        SHELL_REGISTRY[id] = Object.assign({
+          id,
+          group: null,
+          builtOk: true,
+          btnMode: id,
+          showDefaultGlass: true,
+          showKeychain: true,
+          screen: { x: screenCenterX, y: screenCenterY, z: 0.728, scale: 1.0 },
+          earPos: { x: earCenter.x, y: earCenter.y, z: 0.08 },
+          camera: { fitH: 3.84, fitW: 6.75, fitWCharms: 7.95, camX: -0.14, camXCharms: 0.28, camY: 0.02 },
+          applyTint: null
+        }, cfg);
+        return SHELL_REGISTRY[id];
+      }
+
+      registerShellModel('classic', {
+        group: classicHardwareGroup,
+        builtOk: true,
+        btnMode: 'classic',
+        showDefaultGlass: true,
+        showKeychain: true,
+        screen: { x: screenCenterX, y: screenCenterY, z: 0.728, scale: 1.0 },
+        earPos: { x: earCenter.x, y: earCenter.y, z: 0.08 },
+        camera: { fitH: 3.84, fitW: 6.75, fitWCharms: 7.95, camX: -0.14, camXCharms: 0.28, camY: 0.02 },
+        applyTint: (cMeta, hexVal, isMetal, cKey) => {
+          _applyColorToMat(shellMat, cMeta, hexVal, isMetal, 0.06, 0.16);
+          seamMat.color.setHex(SEAM_COLORS[cKey] || 0x0b6b5a);
+          faceMat.color.setHex((cMeta && cMeta.face) ? cMeta.face : 0xf8f0dc);
+        }
+      });
+      registerShellModel('retro_pro', {
+        group: retroHardwareGroup,
+        builtOk: _built_retro_pro,
+        btnMode: 'retro',
+        showDefaultGlass: true,
+        showKeychain: true,
+        screen: { x: 0.0, y: 0.96, z: 0.386, scale: 0.82 },
+        earPos: { x: 2.08, y: 2.48, z: 0.14 },
+        camera: { fitH: 5.55, fitW: 4.50, fitWCharms: 6.10, camX: 0.0, camXCharms: 0.35, camY: 0.02 },
+        applyTint: (cMeta, hexVal, isMetal) => {
+          _applyColorToMat(retroBodyMatRef, cMeta, hexVal, isMetal, 0.28, 0.34);
+        }
+      });
+      registerShellModel('crt_tv', {
+        group: retroTvGroup,
+        builtOk: _built_crt_tv,
+        btnMode: 'tv',
+        showDefaultGlass: true,
+        showKeychain: false,
+        screen: { x: TV_SCR_X, y: TV_SCR_Y, z: TV_SCR_Z, scale: TV_SCR_SCALE },
+        earPos: { x: 0.0, y: 0.0, z: 0.0 },
+        camera: { fitH: 5.35, fitW: 6.25, fitWCharms: 6.25, camX: 0.0, camXCharms: 0.0, camY: 0.32 },
+        applyTint: (cMeta, hexVal, isMetal, cKey) => {
+          const tvHex = (cKey === 'mint') ? 0xcbd3dc : hexVal;
+          _applyColorToMat(tvBodyMatRef, (cKey === 'mint') ? null : cMeta, tvHex, isMetal, 0.74, 0.24);
+        }
+      });
+      registerShellModel('desk_pc', {
+        group: deskPcGroup,
+        builtOk: _built_desk_pc,
+        btnMode: 'desk_pc',
+        showDefaultGlass: true,
+        showKeychain: true,
+        screen: { x: DESK_SCR_X, y: DESK_SCR_Y, z: DESK_SCR_Z, scale: DESK_SCR_SCALE },
+        earPos: { x: DESK_EAR_POS.x, y: DESK_EAR_POS.y, z: DESK_EAR_POS.z + 0.06 },
+        camera: { fitH: 4.95, fitW: 5.65, fitWCharms: 6.75, camX: 0.0, camXCharms: 0.28, camY: 0.14 },
+        applyTint: (cMeta, hexVal, isMetal, cKey) => {
+          const deskHex = (cKey === 'mint') ? 0x9ec5e2 : hexVal;
+          _applyColorToMat(deskBodyMatRef, (cKey === 'mint') ? null : cMeta, deskHex, isMetal, 0.04, 0.26);
+          if (deskCreamMatRef) {
+            deskCreamMatRef.color.setHex((cMeta && cMeta.face) ? cMeta.face : 0xf5eee0);
+            deskCreamMatRef.needsUpdate = true;
+          }
+        }
+      });
+      registerShellModel('crystal_heart', {
+        group: crystalHeartGroup,
+        builtOk: _built_crystal_heart,
+        btnMode: 'crystal_heart',
+        showDefaultGlass: false,
+        showKeychain: true,
+        screen: { x: HEART_SCR_X, y: HEART_SCR_Y, z: HEART_SCR_Z, scale: HEART_SCR_SCALE },
+        earPos: { x: HEART_EAR_POS.x + 0.03, y: HEART_EAR_POS.y + 0.03, z: 0.08 },
+        camera: { fitH: 5.10, fitW: 5.70, fitWCharms: 7.05, camX: 0.0, camXCharms: 0.28, camY: 0.02 },
+        applyTint: (cMeta, hexVal, isMetal, cKey) => {
+          const heartHex = (cKey === 'mint') ? 0xb2d1ee : hexVal;
+          _applyColorToMat(heartBodyMatRef, (cKey === 'mint') ? null : cMeta, heartHex, isMetal, 0.02, 0.36);
+          if (heartCrystalMatRef) {
+            const cHex = (cKey === 'mint') ? 0xc2d8ff : hexVal;
+            heartCrystalMatRef.color.setHex(cHex);
+            heartCrystalMatRef.emissive.setHex(cHex).multiplyScalar(0.32);
+            heartCrystalMatRef.needsUpdate = true;
+          }
+          if (heartSocketMatRef) {
+            heartSocketMatRef.color.setHex(heartHex).multiplyScalar(0.76);
+            heartSocketMatRef.needsUpdate = true;
+          }
+        }
+      });
+      registerShellModel('y2k_bear', {
+        group: y2kBearGroup,
+        builtOk: _built_y2k_bear,
+        btnMode: 'y2k_bear',
+        showDefaultGlass: false,
+        showKeychain: true,
+        screen: { x: BEAR_SCR_X, y: BEAR_SCR_Y, z: BEAR_SCR_Z, scale: BEAR_SCR_SCALE },
+        earPos: { x: BEAR_EAR_POS.x, y: BEAR_EAR_POS.y, z: 0.02 },
+        camera: { fitH: 6.32, fitW: 4.85, fitWCharms: 6.45, camX: 0.0, camXCharms: 0.28, camY: 0.02 },
+        applyTint: (cMeta, hexVal, isMetal, cKey) => {
+          const bearHex = (cKey === 'mint') ? 0xeae2d7 : hexVal;
+          _applyColorToMat(bearBodyMatRef, (cKey === 'mint') ? null : cMeta, bearHex, true, 0.62, 0.21);
+          if (bearCrystalMatRef) {
+            bearCrystalMatRef.color.setHex((cKey === 'mint') ? 0xf4efe8 : hexVal).lerp(new THREE.Color(0xffffff), 0.34);
+            bearCrystalMatRef.needsUpdate = true;
+          }
+          if (bearSocketMatRef) {
+            bearSocketMatRef.color.setHex(bearHex).multiplyScalar(0.84);
+            bearSocketMatRef.needsUpdate = true;
+          }
+          if (bearInnerEarMatRef) {
+            bearInnerEarMatRef.color.setHex((cKey === 'mint') ? 0x7b756e : hexVal).multiplyScalar((cKey === 'mint') ? 1.0 : 0.62);
+            bearInnerEarMatRef.needsUpdate = true;
+          }
+        }
+      });
+
+      let currentModelKey = 'classic';
+      let currentColorKey = 'mint';
+      let currentStickerKey = 'none';
+
+      function getEffectiveModelKey() {
+        const k = currentModelKey || 'classic';
+        const reg = SHELL_REGISTRY[k];
+        return (reg && reg.builtOk) ? k : 'classic';
+      }
+
+      function getActiveShellSpec() {
+        return SHELL_REGISTRY[getEffectiveModelKey()] || SHELL_REGISTRY.classic;
+      }
 
       function syncDeviceModelForScreen() {
-        const wantTv = (screen === 'mini_tv');
-        if (wantTv === isTvModelActive) return;
+        if (!_sceneReady) return;
+        const eff = getEffectiveModelKey();
+        const reg = getActiveShellSpec();
+        const wantTv = (eff === 'crt_tv');
+        let changed = (wantTv !== isTvModelActive);
+        for (const k in SHELL_REGISTRY) {
+          const r = SHELL_REGISTRY[k];
+          if (r && r.group && r.group.visible !== (k === eff)) { changed = true; break; }
+        }
+        if (!changed) return;
         isTvModelActive = wantTv;
-        const isRetro = (currentShellKey === 'retro_pro');
-        if (wantTv) {
-          classicHardwareGroup.visible = false;
-          retroHardwareGroup.visible = false;
-          retroTvGroup.visible = true;
-          keychainPivot.visible = false;
-          screenAssembly.position.set(TV_SCR_X, TV_SCR_Y, TV_SCR_Z);
-          screenAssembly.scale.set(TV_SCR_SCALE, TV_SCR_SCALE, 1.0);
-        } else {
-          retroTvGroup.visible = false;
-          classicHardwareGroup.visible = !isRetro;
-          retroHardwareGroup.visible = isRetro;
+
+        for (const k in SHELL_REGISTRY) {
+          const r = SHELL_REGISTRY[k];
+          if (r && r.group) r.group.visible = (k === eff);
+        }
+        glassMesh.visible      = !!reg.showDefaultGlass;
+        glassGlintMesh.visible = !!reg.showDefaultGlass;
+
+        screenAssembly.position.set(reg.screen.x, reg.screen.y, reg.screen.z);
+        screenAssembly.scale.set(reg.screen.scale, reg.screen.scale, 1.0);
+
+        if (reg.showKeychain) {
           keychainPivot.visible = (Array.isArray(activeCharms) && activeCharms.length > 0);
-          if (isRetro) {
-            screenAssembly.position.set(0.0, 0.96, 0.386);
-            screenAssembly.scale.set(0.82, 0.82, 1.0);
-            keychainPivot.position.set(2.08, 2.48, 0.14);
-          } else {
-            screenAssembly.position.set(screenCenterX, screenCenterY, 0.728);
-            screenAssembly.scale.set(1.0, 1.0, 1.0);
-            keychainPivot.position.set(earCenter.x, earCenter.y, 0.08);
-          }
+          keychainPivot.position.set(reg.earPos.x, reg.earPos.y, reg.earPos.z);
+        } else {
+          keychainPivot.visible = false;
+        }
+        if (typeof rebuildShellStickers === 'function') {
+          const stMeta = ALL_SHELL_STICKERS.find(x => x.id === currentStickerKey) || null;
+          rebuildShellStickers(stMeta, eff);
         }
         if (typeof onResize === 'function') onResize();
       }
@@ -12166,16 +14745,37 @@
         pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       }
 
+      renderer.domElement.addEventListener('contextmenu', (e) => {
+        if (screen === 'mines') e.preventDefault();
+      });
+      renderer.domElement.addEventListener('dblclick', (e) => {
+        if (screen !== 'mines' || minSetupMode) return;
+        updatePointer(e);
+        raycaster.setFromCamera(pointer, camera);
+        const hits = raycaster.intersectObject(lcdMesh, false);
+        if (hits.length > 0 && hits[0].uv) {
+          const cellHit = _hitMineCellFromUV(hits[0].uv.x, hits[0].uv.y);
+          if (cellHit) chordMineCell(cellHit.r, cellHit.c);
+        }
+      });
       renderer.domElement.addEventListener('pointerdown', (e) => {
         updatePointer(e);
         downX = e.clientX; downY = e.clientY; dragMoved = false;
         raycaster.setFromCamera(pointer, camera);
+        if (e.button === 2 && screen === 'mines' && !minSetupMode) {
+          const hits = raycaster.intersectObject(lcdMesh, false);
+          if (hits.length > 0 && hits[0].uv) {
+            const cellHit = _hitMineCellFromUV(hits[0].uv.x, hits[0].uv.y);
+            if (cellHit) { rightClickMineCell(cellHit.r, cellHit.c); return; }
+          }
+          return;
+        }
 
-        const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === (isTvModelActive ? 'tv' : (currentShellKey === 'retro_pro' ? 'retro' : 'classic')));
+        const _btnMode = (getActiveShellSpec() || {}).btnMode || 'classic'; const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === _btnMode);
         const btnHits = raycaster.intersectObjects(activeBtnMeshes, false);
         if (btnHits.length > 0) {
           const bg = btnHits[0].object.userData.btnGroup;
-          bg.userData.targetZ = bg.userData.baseZ - 0.085;
+          bg.userData.targetZ = bg.userData.baseZ - 0.042;
           bg.userData.targetScale = 0.94;
           clearTimeout(window._btnHintTimer); window._btnHintId = null; const bh2 = document.getElementById('btnHintTooltip'); if (bh2) bh2.classList.remove('show');
           activeBtn = bg;
@@ -12218,7 +14818,7 @@
           }
         }
 
-        const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === (isTvModelActive ? 'tv' : (currentShellKey === 'retro_pro' ? 'retro' : 'classic')));
+        const _btnMode = (getActiveShellSpec() || {}).btnMode || 'classic'; const activeBtnMeshes = buttonMeshes.filter(m => m.userData.shellMode === _btnMode);
         const btnHits = raycaster.intersectObjects(activeBtnMeshes, false);
         if (hoveredBtnGroup && (!btnHits.length || btnHits[0].object.userData.btnGroup !== hoveredBtnGroup)) {
           hoveredBtnGroup.userData.mat.emissive.setHex(0x000000);
@@ -12227,7 +14827,7 @@
         }
 
         const btnHintEl = document.getElementById('btnHintTooltip');
-        const isRetroHints = (currentShellKey === 'retro_pro');
+        const isRetroHints = (getEffectiveModelKey() === 'retro_pro');
         const BTN_HINTS = isTvModelActive ? {
           1: '🍙 Chăm sóc (rời Mini TV)',
           6: '🍅 Focus Pomodoro & Task Board',
@@ -12323,6 +14923,18 @@
           }
         }
       });
+      renderer.domElement.style.touchAction = 'none';
+      function _releaseActiveBtn() {
+        if (activeBtn) {
+          activeBtn.userData.targetZ = activeBtn.userData.baseZ;
+          activeBtn.userData.targetScale = 1.0;
+          activeBtn = null;
+        }
+        isDragging = false;
+        stageEl.classList.remove('dragging');
+      }
+      window.addEventListener('pointercancel', _releaseActiveBtn);
+      window.addEventListener('blur', _releaseActiveBtn);
 
       let zoomFactor = 1.0;
       renderer.domElement.addEventListener('wheel', (e) => {
@@ -12347,7 +14959,7 @@
       });
 
       const SHELL_COLORS = {
-        mint: 0x14b89c, coral: 0xf2776b, lavender: 0x9d83f2, cream: 0xe6d7bc,
+        mint: 0x14b89c, sky_blue: 0x8ec5ff, coral: 0xf2776b, lavender: 0x9d83f2, cream: 0xe6d7bc,
         matcha_shell: 0x84cc16, taro_shell: 0xc084fc, coral_shell: 0xfb7185, midnight_shell: 0x1e3a8a,
         sakura_shell: 0xf472b6, cyber_shell: 0x1e293b, gold_shell: 0xeab308, holo_shell: 0xcbd5e1,
         sunset_grad: 0xf97316, cotton_grad: 0xf9a8d4, aurora_grad: 0x06b6d4, vapor_grad: 0xec4899,
@@ -12355,7 +14967,7 @@
         retro_pro: 0x94a3b8
       };
       const SEAM_COLORS = {
-        mint: 0x0b6b5a, coral: 0x99352c, lavender: 0x563fb0, cream: 0xa6977c,
+        mint: 0x0b6b5a, sky_blue: 0x3b82f6, coral: 0x99352c, lavender: 0x563fb0, cream: 0xa6977c,
         matcha_shell: 0x4d7c0f, taro_shell: 0x7e22ce, coral_shell: 0xbe123c, midnight_shell: 0x0f172a,
         sakura_shell: 0x9d174d, cyber_shell: 0x14b8a6, gold_shell: 0x854d0e, holo_shell: 0x64748b,
         sunset_grad: 0x9a3412, cotton_grad: 0xbe185d, aurora_grad: 0x0f766e, vapor_grad: 0x6d28d9,
@@ -12384,7 +14996,7 @@
 
       // Cute 3D Die-Cut Glossy Vinyl Stickers placed cleanly on Classic faceplate corners & rims
       const shellStickerGroup = new THREE.Group();
-      classicHardwareGroup.add(shellStickerGroup);
+      deviceGroup.add(shellStickerGroup);
       const _stickerTexCache = {};
       function drawStickerArt(g, kind) {
         g.lineJoin = 'round';
@@ -12640,87 +15252,165 @@
         return tex;
       }
 
-      function rebuildShellStickers(meta) {
+      function rebuildShellStickers(meta, effModel = null) {
         while (shellStickerGroup.children.length) {
           const ch = shellStickerGroup.children.pop();
           if (ch.geometry) ch.geometry.dispose();
           if (ch.material) ch.material.dispose();
         }
         if (!meta || !meta.stickers || !meta.stickers.length) return;
-        // Verified 100% flat front faceplate spots (z=0.722, zero clipping with screen/buttons/bevel!)
-        // + 2 larger decorative die-cut stickers on the flat back of the shell (z=-0.506)
-        const spots = [
-          { x:  2.46, y: -1.04, z:  0.722, rot: -0.18, sz: 0.42, back: false },
-          { x:  2.52, y:  1.15, z:  0.722, rot:  0.20, sz: 0.32, back: false },
-          { x:  1.45, y: -1.24, z:  0.722, rot:  0.16, sz: 0.30, back: false },
-          { x: -1.05, y:  0.32, z: -0.506, rot:  0.14, sz: 0.92, back: true  },
-          { x:  1.02, y: -0.28, z: -0.506, rot: -0.16, sz: 0.86, back: true  },
-        ];
+        const mKey = effModel || getEffectiveModelKey();
+        // Bold, flush stickers strictly inside open flat zones (zero overlap with LCD, buttons, or chrome bezels!)
+        const SPOTS_BY_MODEL = {
+          classic: [
+            { x:  2.46, y: -1.04, z:  0.721, rot: -0.18, sz: 0.56 },
+            { x:  2.52, y:  1.15, z:  0.721, rot:  0.20, sz: 0.46 },
+            { x:  1.42, y: -1.24, z:  0.721, rot:  0.16, sz: 0.42 },
+            { x: -1.08, y:  0.34, z: -0.506, rot:  0.14, sz: 1.15, back: true },
+            { x:  1.06, y: -0.30, z: -0.506, rot: -0.16, sz: 1.08, back: true },
+          ],
+          desk_pc: [
+            { x: -1.35,  y: -1.70, z:  2.166, rot:  0.08, sz: 0.24 },
+            { x:  2.169, y:  0.74, z:  0.08,  rot: -0.10, sz: 0.98, rotY:  Math.PI / 2 },
+            { x: -2.169, y:  0.86, z:  0.06,  rot:  0.12, sz: 0.96, rotY: -Math.PI / 2 },
+            { x:  1.32,  y:  2.400, z: 0.20,  rot: -0.14, sz: 0.72, rotX: -Math.PI / 2 },
+            { x: -0.82,  y:  0.96, z: -1.846, rot:  0.14, sz: 1.05, back: true },
+          ],
+          crystal_heart: [
+            { x: -1.04, y: -1.64, z:  0.528, rot:  0.18, sz: 0.42 },
+            { x:  1.04, y: -1.64, z:  0.528, rot: -0.18, sz: 0.42 },
+            { x: -0.86, y:  0.56, z: -0.626, rot:  0.14, sz: 1.02, back: true },
+            { x:  0.86, y:  0.40, z: -0.626, rot: -0.14, sz: 0.98, back: true },
+            { x:  0.00, y: -0.96, z: -0.626, rot:  0.06, sz: 0.82, back: true },
+          ],
+          y2k_bear: [
+            { x: -1.16, y: -0.56, z:  0.684, rot:  0.14, sz: 0.36 },
+            { x:  1.16, y: -0.56, z:  0.684, rot: -0.14, sz: 0.36 },
+            { x: -0.62, y:  0.80, z: -0.626, rot:  0.12, sz: 0.96, back: true },
+            { x:  0.62, y:  0.62, z: -0.626, rot: -0.14, sz: 0.92, back: true },
+            { x:  0.00, y: -1.12, z: -0.626, rot:  0.05, sz: 1.02, back: true },
+          ],
+          retro_pro: [
+            { x: -1.44, y: -1.94, z:  0.371, rot: -0.16, sz: 0.52 },
+            { x:  1.44, y: -1.94, z:  0.371, rot:  0.16, sz: 0.52 },
+            { x:  0.00, y: -1.96, z:  0.371, rot:  0.06, sz: 0.46 },
+            { x: -0.82, y:  0.44, z: -0.381, rot:  0.12, sz: 1.08, back: true },
+            { x:  0.82, y: -0.56, z: -0.381, rot: -0.14, sz: 1.02, back: true },
+          ],
+          crt_tv: [
+            { x:  1.96,  y: -1.50, z:  0.848, rot: -0.14, sz: 0.44 },
+            { x: -1.68,  y: -1.56, z:  0.848, rot:  0.14, sz: 0.34 },
+            { x:  2.868, y:  0.10, z:  0.04,  rot: -0.10, sz: 0.96, rotY:  Math.PI / 2 },
+            { x: -1.55,  y:  1.908, z: 0.06,  rot:  0.12, sz: 0.84, rotX: -Math.PI / 2 },
+            { x: -0.98,  y:  0.24, z: -1.648, rot:  0.12, sz: 1.06, back: true },
+          ],
+        };
+        const spots = SPOTS_BY_MODEL[mKey] || SPOTS_BY_MODEL.classic;
         meta.stickers.forEach((kind, idx) => {
           if (idx >= spots.length) return;
           const sp = spots[idx];
           const geo = new THREE.PlaneGeometry(sp.sz, sp.sz);
+          // Opaque alpha-cutout decal: writes cleanly to Z-buffer, sits 0.003 flush, NEVER flickers or disappears on rotation!
           const mat = new THREE.MeshBasicMaterial({
             map: getStickerTexture(kind),
-            transparent: true,
-            depthWrite: false,
+            transparent: false,
+            alphaTest: 0.18,
+            depthTest: true,
+            depthWrite: true,
             polygonOffset: true,
-            polygonOffsetFactor: -4,
+            polygonOffsetFactor: -10,
+            polygonOffsetUnits: -10,
           });
           const m = new THREE.Mesh(geo, mat);
           m.position.set(sp.x, sp.y, sp.z);
-          m.rotation.z = sp.rot;
-          if (sp.back) m.rotation.y = Math.PI;
-          m.renderOrder = 3;
+          m.rotation.set(0, 0, 0);
+          if (sp.rotX) m.rotateX(sp.rotX);
+          if (sp.rotY) m.rotateY(sp.rotY);
+          else if (sp.back) m.rotateY(Math.PI);
+          if (sp.rot) m.rotateZ(sp.rot);
           shellStickerGroup.add(m);
         });
       }
 
-      function applyShellColor(key) {
-        const k = SHELL_COLORS[key] ? key : 'mint';
-        currentShellKey = k;
-        const meta = ALL_VIP_SHELLS.find(s => s.id === k);
-        const isRetro = (k === 'retro_pro');
-        const isMetal = (k === 'gold_shell' || k === 'holo_shell');
-        if (meta && meta.grad && meta.grad.length >= 2) {
-          shellMat.map = getShellGradientTexture(meta.grad);
-          shellMat.color.setHex(0xffffff);
+      function _applyColorToMat(mat, colorMeta, hexVal, isMetal, baseMetal, baseRough) {
+        if (!mat) return;
+        if (colorMeta && colorMeta.grad && colorMeta.grad.length >= 2) {
+          mat.map = getShellGradientTexture(colorMeta.grad);
+          mat.color.setHex(0xffffff);
         } else {
-          shellMat.map = null;
-          shellMat.color.setHex(SHELL_COLORS[k]);
+          mat.map = null;
+          mat.color.setHex(hexVal);
         }
-        shellMat.needsUpdate = true;
-        seamMat.color.setHex(SEAM_COLORS[k]);
-        shellMat.metalness = isMetal ? 0.58 : 0.06;
-        shellMat.roughness = isMetal ? 0.22 : 0.16;
-        faceMat.color.setHex((meta && meta.face) ? meta.face : 0xf8f0dc);
-        rebuildShellStickers(isRetro ? null : meta);
+        mat.metalness = isMetal ? Math.max(0.58, baseMetal) : baseMetal;
+        mat.roughness = isMetal ? Math.min(0.22, baseRough) : baseRough;
+        mat.needsUpdate = true;
+      }
 
-        classicHardwareGroup.visible = !isTvModelActive && !isRetro;
-        retroHardwareGroup.visible = !isTvModelActive && isRetro;
+      function applyShellAppearance(modelId, colorId, stickerId) {
+        if (!_sceneReady) {
+          _pendingShellAppearance = [modelId, colorId, stickerId];
+          return;
+        }
+        const mKey = ALL_SHELL_MODELS.some(x => x.id === modelId) ? modelId : (currentModelKey || 'classic');
+        const cKey = (colorId && SHELL_COLORS[colorId]) ? colorId : (currentColorKey || 'mint');
+        const sKey = ALL_SHELL_STICKERS.some(x => x.id === stickerId) ? stickerId : (currentStickerKey || 'none');
 
-        if (!isTvModelActive) {
-          if (isRetro) {
-            screenAssembly.position.set(0.0, 0.96, 0.386);
-            screenAssembly.scale.set(0.82, 0.82, 1.0);
-            keychainPivot.position.set(2.08, 2.48, 0.14);
-          } else {
-            screenAssembly.position.set(screenCenterX, screenCenterY, 0.728);
-            screenAssembly.scale.set(1.0, 1.0, 1.0);
-            keychainPivot.position.set(earCenter.x, earCenter.y, 0.08);
+        currentModelKey = mKey;
+        currentColorKey = cKey;
+        currentStickerKey = sKey;
+        currentShellKey = (mKey === 'retro_pro') ? 'retro_pro' : cKey;
+
+        const cMeta = ALL_SHELL_COLORS.find(x => x.id === cKey);
+        const sMeta = ALL_SHELL_STICKERS.find(x => x.id === sKey);
+        const isMetal = (cKey === 'gold_shell' || cKey === 'holo_shell');
+        const hexVal = SHELL_COLORS[cKey] || 0x14b89c;
+
+        // Tint every registered & healthy shell via its own isolated handler
+        for (const k in SHELL_REGISTRY) {
+          const r = SHELL_REGISTRY[k];
+          if (r && r.builtOk && typeof r.applyTint === 'function') {
+            try { r.applyTint(cMeta, hexVal, isMetal, cKey); }
+            catch (err) { console.error('[Mochi Tint:' + k + ']', err); }
           }
         }
-        document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.shell === k));
-        try { localStorage.setItem('pocket_pet_3d_shell_v1', k); } catch (e) {}
+
+        syncDeviceModelForScreen();
+        rebuildShellStickers(sMeta, getEffectiveModelKey());
+
+        document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('active', s.dataset.shell === cKey));
+        try {
+          localStorage.setItem('pocket_pet_3d_shell_v2', JSON.stringify({ m: mKey, c: cKey, s: sKey }));
+        } catch (e) {}
         if (typeof onResize === 'function') onResize();
       }
-      if (S && S.pet && S.pet.equipped_shell && SHELL_COLORS[S.pet.equipped_shell]) {
-        applyShellColor(S.pet.equipped_shell);
-      } else {
+
+      function applyShellColor(key) {
+        if (ALL_SHELL_MODELS.some(x => x.id === key)) applyShellAppearance(key, currentColorKey, currentStickerKey);
+        else if (ALL_SHELL_STICKERS.some(x => x.id === key)) applyShellAppearance(currentModelKey, currentColorKey, key);
+        else applyShellAppearance(currentModelKey, key, currentStickerKey);
+      }
+
+      // Mark 3D scene & all registries ready, then hydrate initial shell state (zero TDZ risk)
+      _sceneReady = true;
+      {
+        let initM = (S && S.pet && S.pet.equipped_model) || 'classic';
+        let initC = (S && S.pet && S.pet.equipped_color) || 'mint';
+        let initS = (S && S.pet && S.pet.equipped_sticker) || 'none';
         try {
-          const savedShell = localStorage.getItem('pocket_pet_3d_shell_v1');
-          if (savedShell) applyShellColor(savedShell);
-        } catch (e) {}
+          const saved = JSON.parse(localStorage.getItem('pocket_pet_3d_shell_v2') || 'null');
+          if (saved && typeof saved === 'object') {
+            if (!S?.pet?.equipped_model && saved.m) initM = saved.m;
+            if (!S?.pet?.equipped_color && saved.c) initC = saved.c;
+            if (!S?.pet?.equipped_sticker && saved.s) initS = saved.s;
+          }
+        } catch (_) {}
+        if (_pendingShellAppearance) {
+          const [pm, pc, ps] = _pendingShellAppearance;
+          _pendingShellAppearance = null;
+          applyShellAppearance(pm || initM, pc || initC, ps || initS);
+        } else {
+          applyShellAppearance(initM, initC, initS);
+        }
       }
       document.querySelectorAll('.swatch').forEach((el) => {
         el.addEventListener('click', () => {
@@ -12796,12 +15486,13 @@
         camera.aspect = aspect;
         const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
         const hasCharms = activeCharms.length > 0;
-        const isRetro = (currentShellKey === 'retro_pro');
-        const zFitH = ((isTvModelActive ? 5.35 : (isRetro ? 5.55 : 3.84)) * 0.5) / halfV;
-        const zFitW = ((isTvModelActive ? 6.25 : (isRetro ? (hasCharms ? 6.1 : 4.5) : (hasCharms ? 7.95 : 6.75))) * 0.5) / (halfV * aspect);
+        const camCfg = (getActiveShellSpec() && getActiveShellSpec().camera) ||
+          { fitH: 3.84, fitW: 6.75, fitWCharms: 7.95, camX: -0.14, camXCharms: 0.28, camY: 0.02 };
+        const zFitH = (camCfg.fitH * 0.5) / halfV;
+        const zFitW = ((hasCharms ? camCfg.fitWCharms : camCfg.fitW) * 0.5) / (halfV * aspect);
         camera.position.set(
-          isTvModelActive ? 0.0 : (isRetro ? (hasCharms ? 0.35 : 0.0) : (hasCharms ? 0.28 : -0.14)),
-          isTvModelActive ? 0.32 : 0.02,
+          hasCharms ? camCfg.camXCharms : camCfg.camX,
+          camCfg.camY,
           Math.max(zFitH, zFitW) / zoomFactor
         );
         camera.updateProjectionMatrix();
@@ -12956,6 +15647,7 @@
         if (shouldDrawLcd) {
           lcdDirty = false;
           renderLcd(now);
+          drawMorningBriefOverlay();
           drawGameGuardOverlay();
           lcdTexture.needsUpdate = true;
           lastLcdDraw = now;
@@ -12976,13 +15668,19 @@
           }
         }
 
-        const hoverX = isDragging ? 0 : pointer.y * -0.065;
-        const hoverY = isDragging ? 0 : pointer.x * 0.105;
-        rotX += (targetRotX + hoverX - rotX) * 0.12;
-        rotY += (targetRotY + hoverY - rotY) * 0.12;
+        const _isPlayingGame = ['guess','dino','catch','pop','snake','flappy','g2048','sudoku','tetris','mines'].includes(screen);
+        if (_isPlayingGame && !isDragging) {
+          targetRotX = 0;
+          targetRotY = 0;
+        }
+        const hoverX = (isDragging || _isPlayingGame) ? 0 : pointer.y * -0.065;
+        const hoverY = (isDragging || _isPlayingGame) ? 0 : pointer.x * 0.105;
+        const rotLerp = _isPlayingGame ? 0.24 : 0.12;
+        rotX += (targetRotX + hoverX - rotX) * rotLerp;
+        rotY += (targetRotY + hoverY - rotY) * rotLerp;
         deviceGroup.rotation.x = rotX;
         deviceGroup.rotation.y = rotY;
-        deviceGroup.position.y = Math.sin(now * 0.0018) * 0.05;
+        deviceGroup.position.y = _isPlayingGame ? 0 : Math.sin(now * 0.0018) * 0.05;
 
         // Angular velocity & acceleration of the handheld drive real inertial pendulum swing!
         const safeDt = Math.max(0.004, dt);
@@ -13335,6 +16033,25 @@
         if (screen !== 'mini_tv') pollSystemMusic();
         updateMiniPill();
       }, 5000);
+      let lastEveningPollKey = '';
+      function checkDailyCheckinClock() {
+        const now = new Date();
+        const day = now.getDay(); // 0=Sun, 6=Sat
+        if (day === 0 || day === 6) return;
+        const h = now.getHours();
+        const dk = typeof getLocalDateKeyVN === 'function' ? getLocalDateKeyVN() : now.toISOString().slice(0, 10);
+        if (h >= 17 && h < 21) {
+          let seenEve = '';
+          try { seenEve = localStorage.getItem(LS_EVENING_BRIEF_SEEN) || ''; } catch (_) {}
+          if (seenEve !== dk && !morningBriefPopup.active && lastEveningPollKey !== dk) {
+            lastEveningPollKey = dk;
+            if (typeof MochiCoreBridge !== 'undefined' && typeof MochiCoreBridge.getContext === 'function') {
+              MochiCoreBridge.getContext().catch(() => {});
+            }
+          }
+        }
+      }
+      setInterval(checkDailyCheckinClock, 30000);
       setInterval(checkHydrationReminder, 15000);
       setInterval(updateMiniPill, 1000);
       loadingEl.classList.add('hide');

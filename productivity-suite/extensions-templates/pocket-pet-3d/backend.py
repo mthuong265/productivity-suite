@@ -112,6 +112,40 @@ ALL_VIP_SHELLS = [
     {"id": "retro_pro",    "name": "Retro Studio", "price": 320, "min_lv": 10, "col": "#e7dfd3"},
 ]
 
+ALL_SHELL_MODELS = [
+    {"id": "classic",       "name": "Mẫu gốc",          "price": 0,    "min_lv": 1,  "col": "#14b89c"},
+    {"id": "desk_pc",       "name": "Máy Tính Bàn",     "price": 600,  "min_lv": 3,  "col": "#8ec5ff"},
+    {"id": "crt_tv",        "name": "TV Cổ Điển",       "price": 1000, "min_lv": 6,  "col": "#cbd5e1"},
+    {"id": "retro_pro",     "name": "Máy Retro",        "price": 1600, "min_lv": 10, "col": "#e7dfd3"},
+    {"id": "crystal_heart", "name": "Trái Tim Pha Lê",  "price": 2400, "min_lv": 14, "col": "#93c5fd"},
+    {"id": "y2k_bear",      "name": "Gấu Y2K",          "price": 3500, "min_lv": 18, "col": "#c8beb3"},
+]
+
+ALL_SHELL_COLORS = [
+    {"id": "mint",           "name": "Bạc Hà",           "price": 0,    "min_lv": 1,  "col": "#14b89c"},
+    {"id": "sky_blue",       "name": "Xanh Bầu Trời",    "price": 220,  "min_lv": 1,  "col": "#8ec5ff"},
+    {"id": "matcha_shell",   "name": "Matcha Kem",       "price": 260,  "min_lv": 2,  "col": "#84cc16"},
+    {"id": "taro_shell",     "name": "Khoai Môn Sữa",    "price": 320,  "min_lv": 3,  "col": "#c084fc"},
+    {"id": "coral_shell",    "name": "Cam Đào San Hô",   "price": 400,  "min_lv": 4,  "col": "#fb7185"},
+    {"id": "midnight_shell", "name": "Xanh Đêm Đậm",     "price": 520,  "min_lv": 5,  "col": "#1e3a8a"},
+    {"id": "sakura_shell",   "name": "Hồng Sakura",      "price": 650,  "min_lv": 6,  "col": "#f472b6"},
+    {"id": "sunset_grad",    "name": "Hoàng Hôn Đà Lạt", "price": 850,  "min_lv": 8,  "col": "#f97316"},
+    {"id": "cotton_grad",    "name": "Kẹo Bông Pastel",  "price": 1050, "min_lv": 10, "col": "#f9a8d4"},
+    {"id": "aurora_grad",    "name": "Cực Quang Băng",   "price": 1300, "min_lv": 12, "col": "#06b6d4"},
+    {"id": "cyber_shell",    "name": "Carbon Neon",      "price": 1550, "min_lv": 14, "col": "#1e293b"},
+    {"id": "vapor_grad",     "name": "Vaporwave 90s",    "price": 1850, "min_lv": 16, "col": "#ec4899"},
+    {"id": "gold_shell",     "name": "Vàng 24K",         "price": 2400, "min_lv": 20, "col": "#eab308"},
+    {"id": "holo_shell",     "name": "Pha Lê Bạc",       "price": 3200, "min_lv": 25, "col": "#cbd5e1"},
+]
+
+ALL_SHELL_STICKERS = [
+    {"id": "none",           "name": "Không dán",       "price": 0,    "min_lv": 1,  "col": "#94a3b8"},
+    {"id": "sticker_kawaii", "name": "Sticker Kawaii",  "price": 350,  "min_lv": 2,  "col": "#f472b6"},
+    {"id": "sticker_boba",   "name": "Sticker Trà Sữa", "price": 550,  "min_lv": 5,  "col": "#d6b287"},
+    {"id": "sticker_saigon", "name": "Sticker Sài Gòn", "price": 850,  "min_lv": 8,  "col": "#14b8a6"},
+    {"id": "sticker_y2k",    "name": "Sticker Y2K",     "price": 1250, "min_lv": 12, "col": "#38bdf8"},
+]
+
 
 # Local modular imports (stdlib-only)
 _EXT_DIR = str(Path(__file__).resolve().parent)
@@ -440,6 +474,25 @@ def _ensure_fields(pet):
             pet["appearance"].setdefault(ak, av)
     pet["focus_minutes"] = clamp_focus_minutes(pet.get("focus_minutes", 5))
     sync_cultivation_unlock_and_qi(pet)
+    # Migrate legacy vip_shells / equipped_shell into 3 separate dimensions
+    legacy_owned = set(pet.get("vip_shells", []) or [])
+    legacy_eq = str(pet.get("equipped_shell", "") or "").strip()
+    model_ids = {x["id"] for x in ALL_SHELL_MODELS}
+    color_ids = {x["id"] for x in ALL_SHELL_COLORS}
+    sticker_ids = {x["id"] for x in ALL_SHELL_STICKERS}
+
+    models = list(dict.fromkeys(["classic"] + [x for x in (pet.get("shell_models") or []) if x in model_ids] + [x for x in legacy_owned if x in model_ids]))
+    colors = list(dict.fromkeys(["mint"] + [x for x in (pet.get("shell_colors") or []) if x in color_ids] + [x for x in legacy_owned if x in color_ids]))
+    stickers = list(dict.fromkeys(["none"] + [x for x in (pet.get("shell_stickers") or []) if x in sticker_ids] + [x for x in legacy_owned if x in sticker_ids]))
+    pet["shell_models"] = models
+    pet["shell_colors"] = colors
+    pet["shell_stickers"] = stickers
+    if not pet.get("equipped_model") or pet["equipped_model"] not in model_ids:
+        pet["equipped_model"] = legacy_eq if legacy_eq in model_ids else "classic"
+    if not pet.get("equipped_color") or pet["equipped_color"] not in color_ids:
+        pet["equipped_color"] = legacy_eq if legacy_eq in color_ids else "mint"
+    if not pet.get("equipped_sticker") or pet["equipped_sticker"] not in sticker_ids:
+        pet["equipped_sticker"] = legacy_eq if legacy_eq in sticker_ids else "none"
     return pet
 
 
@@ -659,6 +712,12 @@ def build_payload(pet, sys_info, tb_info, notice="", music_info=None):
             "equipped_aura": pet.get("equipped_aura", "none"),
             "vip_shells": pet.get("vip_shells", []),
             "equipped_shell": pet.get("equipped_shell", ""),
+            "shell_models": pet.get("shell_models", ["classic"]),
+            "equipped_model": pet.get("equipped_model", "classic"),
+            "shell_colors": pet.get("shell_colors", ["mint"]),
+            "equipped_color": pet.get("equipped_color", "mint"),
+            "shell_stickers": pet.get("shell_stickers", ["none"]),
+            "equipped_sticker": pet.get("equipped_sticker", "none"),
             "charms": pet["charms"] if isinstance(pet.get("charms"), list) else ["mushroom", "berry", "donut"],
             "themes": pet.get("themes", [t["id"] for t in ALL_THEMES]),
             "theme": pet.get("theme", "pastel"),
@@ -707,6 +766,9 @@ def build_payload(pet, sys_info, tb_info, notice="", music_info=None):
         "all_themes": ALL_THEMES,
         "all_auras": ALL_AURAS,
         "all_vip_shells": ALL_VIP_SHELLS,
+        "all_shell_models": ALL_SHELL_MODELS,
+        "all_shell_colors": ALL_SHELL_COLORS,
+        "all_shell_stickers": ALL_SHELL_STICKERS,
         "system": sys_info,
         "music": music_info if music_info is not None else {"playing": False, "player": "", "title": "", "artist": ""},
         "notice": notice,
@@ -769,8 +831,8 @@ def ensure_shared_core_schema(conn):
             nc_cost REAL NOT NULL DEFAULT 0.0,
             start_date TEXT,
             end_date TEXT,
-            month_key TEXT,
-            updated_at TEXT,
+            month_key TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL DEFAULT '',
             FOREIGN KEY (project_id) REFERENCES projects(id)
         );
         CREATE TABLE IF NOT EXISTS missed_reqs (
@@ -796,35 +858,57 @@ def ensure_shared_core_schema(conn):
             changed_at TEXT NOT NULL
         );
     """)
-    uv = conn.execute("PRAGMA user_version;").fetchone()[0]
-    if int(uv or 0) < 2:
+    uv = int(conn.execute("PRAGMA user_version;").fetchone()[0] or 0)
+    if uv < 2:
         cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks);").fetchall()}
         alters = [
             ("kpi_code", "TEXT NOT NULL DEFAULT 'DGN-RF'"),
             ("nc_cost", "REAL NOT NULL DEFAULT 0.0"),
             ("start_date", "TEXT"),
             ("end_date", "TEXT"),
-            ("month_key", "TEXT"),
-            ("updated_at", "TEXT"),
+            ("month_key", "TEXT NOT NULL DEFAULT ''"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
         ]
         for cname, cdef in alters:
             if cname not in cols:
                 conn.execute(f"ALTER TABLE tasks ADD COLUMN {cname} {cdef};")
+        conn.execute("""
+            UPDATE tasks
+            SET
+                start_date = COALESCE(start_date, substr(started_at, 1, 10)),
+                end_date   = COALESCE(end_date, substr(released_at, 1, 10), substr(started_at, 1, 10)),
+                month_key  = CASE WHEN COALESCE(month_key, '') = '' THEN COALESCE(substr(started_at, 1, 7), '') ELSE month_key END,
+                updated_at = CASE WHEN COALESCE(updated_at, '') = '' THEN COALESCE(released_at, stage_entered_at, created_at, '') ELSE updated_at END;
+        """)
         conn.execute("UPDATE stage_history SET from_state = 'finalize' WHERE from_state = 'upd_doc';")
         conn.execute("UPDATE stage_history SET to_state = 'finalize' WHERE to_state = 'upd_doc';")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key);")
+        conn.execute("""
+            INSERT OR IGNORE INTO projects (
+                id, parent_project_id, name, project_type, status,
+                status_entered_at, last_activity_at, created_at
+            ) VALUES (
+                'proj_general', NULL, 'Vận hành chung', 'ongoing', 'active',
+                datetime('now', 'localtime'), datetime('now', 'localtime'), datetime('now', 'localtime')
+            );
+        """)
+        conn.execute("DROP INDEX IF EXISTS idx_tasks_month_key;")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key, stage);")
         conn.execute("PRAGMA user_version = 2;")
     else:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key);")
-    conn.execute("""
-        INSERT OR IGNORE INTO projects (
-            id, parent_project_id, name, project_type, status,
-            status_entered_at, last_activity_at, created_at
-        ) VALUES (
-            'proj_general', NULL, 'Vận hành chung', 'ongoing', 'active',
-            datetime('now', 'localtime'), datetime('now', 'localtime'), datetime('now', 'localtime')
-        );
-    """)
+        # Ensure composite index (month_key, stage) and proj_general always exist
+        idx_cols = [r[2] for r in conn.execute("PRAGMA index_info(idx_tasks_month_key);").fetchall()]
+        if idx_cols != ["month_key", "stage"]:
+            conn.execute("DROP INDEX IF EXISTS idx_tasks_month_key;")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_month_key ON tasks(month_key, stage);")
+        conn.execute("""
+            INSERT OR IGNORE INTO projects (
+                id, parent_project_id, name, project_type, status,
+                status_entered_at, last_activity_at, created_at
+            ) VALUES (
+                'proj_general', NULL, 'Vận hành chung', 'ongoing', 'active',
+                datetime('now', 'localtime'), datetime('now', 'localtime'), datetime('now', 'localtime')
+            );
+        """)
     conn.commit()
 
 def _mark_daily_checkin_reported(conn):
@@ -925,11 +1009,13 @@ def load_core_db():
                     "title": r["title"] or "",
                     "entry_mode": r["entry_mode"] or ("retroactive" if st >= 3 else "live"),
                     "stage": st,
+                    "stage_name": CORE_STAGE_NAMES.get(st, "in_progress"),
                     "stage_label": stage_labels.get(tid) if st == 2 else None,
                     "duration_tier": r["duration_tier"] or "fast_track",
                     "est_hours": float(r["est_hours"]) if r["est_hours"] is not None else 0.0,
                     "act_hours": float(r["act_hours"]) if r["act_hours"] is not None else 0.0,
                     "kpi_code": r["kpi_code"] or "DGN-RF",
+                    "nc_cost": float(r["nc_cost"]) if r["nc_cost"] is not None else 0.0,
                     "start_date": r["start_date"] or "",
                     "end_date": r["end_date"] or "",
                     "month_key": r["month_key"] or "",
@@ -960,19 +1046,42 @@ def _core_upsert_project_and_task(parsed, db):
     now_dt = datetime.now()
     now_iso = now_dt.isoformat(timespec="seconds")
     today_iso = now_dt.date().isoformat()
-    month_key = now_dt.strftime("%Y-%m")
 
-    proj_name = (parsed.get("project_name") or "").strip()
-    match_pid = parsed.get("project_match_id") or parsed.get("match_id")
+    task_obj = parsed.get("task") if isinstance(parsed.get("task"), dict) else {}
+    proj_obj = parsed.get("project") if isinstance(parsed.get("project"), dict) else {}
 
-    stage = int(parsed["stage"]) if parsed.get("stage") is not None else (3 if parsed.get("act_hours") is not None else 1)
-    stage_label = (parsed.get("stage_label") or "").strip() or None
-    entry_mode = parsed.get("entry_mode") or ("retroactive" if stage >= 3 else "live")
-    est_h = float(parsed["est_hours"]) if parsed.get("est_hours") is not None else 0.0
-    act_h = float(parsed["act_hours"]) if parsed.get("act_hours") is not None else 0.0
-    dur_tier = parsed.get("duration_tier") or ("fast_track" if (0 < est_h <= 21) else "standard")
-    missed = [str(x).strip() for x in (parsed.get("missed_req_notes") or []) if str(x).strip()]
-    outcome = ("has_missed_reqs" if missed else (parsed.get("release_outcome") or "clean")) if stage >= 3 else None
+    def _pick(key, *alts):
+        for k in (key, *alts):
+            if k in task_obj and task_obj[k] is not None:
+                return task_obj[k]
+            if k in parsed and parsed[k] is not None:
+                return parsed[k]
+        return None
+
+    proj_name = str(proj_obj.get("name") or parsed.get("project_name") or "").strip()
+    match_pid = proj_obj.get("match_id") or parsed.get("project_match_id") or parsed.get("match_id")
+    proj_type = proj_obj.get("project_type") or parsed.get("project_type") or "finite"
+
+    raw_stage = _pick("stage")
+    raw_act = _pick("act_hours")
+    raw_est = _pick("est_hours")
+    stage = int(raw_stage) if raw_stage is not None else (3 if raw_act is not None else 1)
+    stage_label = str(_pick("stage_label") or "").strip() or None
+    entry_mode = _pick("entry_mode") or ("retroactive" if stage >= 3 else "live")
+    est_h = float(raw_est) if raw_est is not None else 0.0
+    act_h = float(raw_act) if raw_act is not None else 0.0
+    dur_tier = _pick("duration_tier") or ("fast_track" if (0 < est_h <= 21) else "standard")
+    missed = [str(x).strip() for x in (_pick("missed_req_notes") or []) if str(x).strip()]
+    outcome = ("has_missed_reqs" if missed else (_pick("release_outcome") or "clean")) if stage >= 3 else None
+
+    kpi_code = str(_pick("kpi_code", "code") or "DGN-RF").strip() or "DGN-RF"
+    raw_nc = _pick("nc_cost")
+    nc_cost = float(raw_nc) if raw_nc is not None else 0.0
+    raw_start = str(_pick("start_date") or "").strip()[:10]
+    start_date = raw_start if len(raw_start) == 10 else today_iso
+    raw_end = str(_pick("end_date") or "").strip()[:10]
+    end_date = raw_end if len(raw_end) == 10 else (start_date if stage == 3 else None)
+    month_key = start_date[:7] if len(start_date) >= 7 else now_dt.strftime("%Y-%m")
 
     conn = get_shared_core_db(init_schema=True)
     try:
@@ -983,11 +1092,10 @@ def _core_upsert_project_and_task(parsed, db):
             proj_row = conn.execute("SELECT * FROM projects WHERE LOWER(name) = LOWER(?);", (proj_name,)).fetchone()
             if not proj_row:
                 pid = f"p_{uuid.uuid4().hex[:8]}"
-                ptype = parsed.get("project_type") or "finite"
                 conn.execute(
                     """INSERT INTO projects (id, parent_project_id, name, project_type, status, status_entered_at, last_activity_at, created_at)
                        VALUES (?, NULL, ?, ?, 'active', ?, ?, ?);""",
-                    (pid, proj_name, ptype, now_iso, now_iso, now_iso),
+                    (pid, proj_name, proj_type, now_iso, now_iso, now_iso),
                 )
                 proj_row = conn.execute("SELECT * FROM projects WHERE id = ?;", (pid,)).fetchone()
         if not proj_row:
@@ -1014,22 +1122,31 @@ def _core_upsert_project_and_task(parsed, db):
         elif pstatus == "active":
             conn.execute("UPDATE projects SET last_activity_at = ? WHERE id = ?;", (now_iso, pid))
 
-        task_id = parsed.get("task_id")
+        task_id = _pick("task_id", "id")
         existing = conn.execute("SELECT * FROM tasks WHERE id = ?;", (task_id,)).fetchone() if task_id else None
         if existing:
             old_stage = int(existing["stage"] if existing["stage"] is not None else 1)
-            new_est = est_h if parsed.get("est_hours") is not None else float(existing["est_hours"] or 0.0)
-            new_act = act_h if parsed.get("act_hours") is not None else float(existing["act_hours"] or 0.0)
+            new_est = est_h if raw_est is not None else float(existing["est_hours"] or 0.0)
+            new_act = act_h if raw_act is not None else float(existing["act_hours"] or 0.0)
+            new_kpi = kpi_code if _pick("kpi_code", "code") is not None else (existing["kpi_code"] or "DGN-RF")
+            new_nc = nc_cost if raw_nc is not None else float(existing["nc_cost"] or 0.0)
+            new_start = raw_start if len(raw_start) == 10 else (existing["start_date"] or start_date)
             rel_at = now_iso if stage >= 3 else existing["released_at"]
-            end_d = today_iso if (stage >= 3 and not existing["end_date"]) else existing["end_date"]
+            if len(raw_end) == 10:
+                end_d = raw_end
+            elif stage >= 3 and not existing["end_date"]:
+                end_d = today_iso
+            else:
+                end_d = existing["end_date"]
+            new_mk = (existing["month_key"] or "").strip() or (new_start[:7] if len(new_start) >= 7 else month_key)
             conn.execute(
                 """UPDATE tasks
                    SET stage = ?, est_hours = ?, act_hours = ?, stage_entered_at = ?,
                        released_at = ?, release_outcome = COALESCE(?, release_outcome),
-                       end_date = ?, updated_at = ?
+                       kpi_code = ?, nc_cost = ?, start_date = ?, end_date = ?, month_key = ?, updated_at = ?
                    WHERE id = ?;""",
                 (stage, new_est, new_act, now_iso if stage != old_stage else existing["stage_entered_at"],
-                 rel_at, outcome, end_d, now_iso, existing["id"]),
+                 rel_at, outcome, new_kpi, new_nc, new_start, end_d, new_mk, now_iso, existing["id"]),
             )
             if stage != old_stage:
                 conn.execute(
@@ -1039,17 +1156,16 @@ def _core_upsert_project_and_task(parsed, db):
             tid = existing["id"]
         else:
             tid = uuid.uuid4().hex[:8]
-            title = (parsed.get("title") or "Task mới").strip()
-            kpi_code = (parsed.get("kpi_code") or parsed.get("code") or "DGN-RF").strip()
+            title = str(_pick("title") or "Task mới").strip()
             rel_at = now_iso if stage >= 3 else None
             conn.execute(
                 """INSERT INTO tasks (
                        id, project_id, parent_missed_req_id, title, duration_tier, entry_mode,
                        stage, est_hours, act_hours, stage_entered_at, started_at, released_at,
                        release_outcome, created_at, kpi_code, nc_cost, start_date, end_date, month_key, updated_at
-                   ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?);""",
+                   ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
                 (tid, pid, title, dur_tier, entry_mode, stage, est_h, act_h, now_iso, now_iso, rel_at,
-                 outcome, now_iso, kpi_code, today_iso, today_iso, month_key, now_iso),
+                 outcome, now_iso, kpi_code, nc_cost, start_date, end_date, month_key, now_iso),
             )
             conn.execute(
                 "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, NULL, ?, ?);",
@@ -1092,7 +1208,7 @@ def _core_mutate_task_or_project(tid=None, pid=None, aid=""):
                     new_st = min(3, cur_st + 1)
                 elif aid == "prev_stage":
                     new_st = max(0, cur_st - 1)
-                elif aid in ("release", "release_clean"):
+                elif aid in ("release", "release_clean", "release_task"):
                     new_st = 3
                 elif aid in ("clear_missed", "create_missed_task", "wont_do"):
                     conn.execute(
@@ -1100,19 +1216,27 @@ def _core_mutate_task_or_project(tid=None, pid=None, aid=""):
                         (now_iso, tid),
                     )
                     conn.execute("UPDATE tasks SET release_outcome = 'clean', updated_at = ? WHERE id = ?;", (now_iso, tid))
-                if new_st != cur_st:
-                    rel_at = now_iso if new_st >= 3 else row["released_at"]
+                if new_st != cur_st or aid in ("release", "release_clean", "release_task"):
+                    rel_at = (row["released_at"] or now_iso) if new_st >= 3 else row["released_at"]
                     end_d = today_iso if (new_st >= 3 and not row["end_date"]) else row["end_date"]
+                    mk = (row["month_key"] or "").strip()
+                    if not mk:
+                        sd = (row["start_date"] or "").strip()
+                        mk = sd[:7] if len(sd) >= 7 else today_iso[:7]
+                    stage_entered = now_iso if new_st != cur_st else row["stage_entered_at"]
                     conn.execute(
-                        "UPDATE tasks SET stage = ?, stage_entered_at = ?, released_at = ?, end_date = ?, updated_at = ? WHERE id = ?;",
-                        (new_st, now_iso, rel_at, end_d, now_iso, tid),
+                        "UPDATE tasks SET stage = ?, stage_entered_at = ?, released_at = ?, end_date = ?, month_key = ?, updated_at = ? WHERE id = ?;",
+                        (new_st, stage_entered, rel_at, end_d, mk, now_iso, tid),
                     )
-                    conn.execute(
-                        "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, ?, ?, ?);",
-                        (uuid.uuid4().hex[:10], tid, CORE_STAGE_NAMES.get(cur_st, "in_progress"), CORE_STAGE_NAMES.get(new_st, "in_progress"), now_iso),
-                    )
+                    if new_st != cur_st:
+                        conn.execute(
+                            "INSERT INTO stage_history (id, entity_type, entity_id, from_state, to_state, changed_at) VALUES (?, 'task', ?, ?, ?, ?);",
+                            (uuid.uuid4().hex[:10], tid, CORE_STAGE_NAMES.get(cur_st, "in_progress"), CORE_STAGE_NAMES.get(new_st, "in_progress"), now_iso),
+                        )
                     if new_st >= 3:
                         _mark_daily_checkin_reported(conn)
+                else:
+                    conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?;", (now_iso, tid))
         if pid:
             prow = conn.execute("SELECT * FROM projects WHERE id = ?;", (pid,)).fetchone()
             if prow:
@@ -1152,13 +1276,73 @@ def compute_checkin_due(db, now_dt=None):
     if int(ck.get("consecutive_ignored", 0)) >= 2:
         return None
     mins = dt.hour * 60 + dt.minute
-    open_live = [t for t in db.get("tasks", []) if t.get("stage", 1) < 3 and t.get("entry_mode") == "live"]
-    if 8 * 60 + 30 <= mins <= 9 * 60 and not ck.get("morning_asked"):
+    # Nhắc đầu ngày: lần đầu tiên mở Mochi trong ngày (trước 17:00)
+    if mins < 17 * 60 and not ck.get("morning_asked"):
         return "morning"
-    if 17 * 60 <= mins <= 17 * 60 + 30 and not ck.get("evening_asked"):
-        if int(ck.get("user_reported_today", 0)) == 0 and len(open_live) > 0:
-            return "evening"
+    # Nhắc cuối ngày: đúng mốc 17:00 (trước Quiet Hours 21:00)
+    if 17 * 60 <= mins < 21 * 60 and not ck.get("evening_asked"):
+        return "evening"
     return None
+
+def build_morning_brief(db, logs=None, now_dt=None):
+    dt = now_dt or datetime.now()
+    today_iso = dt.strftime("%Y-%m-%d")
+    all_tasks = db.get("tasks", [])
+    open_tasks = [t for t in all_tasks if int(t.get("stage", 1)) < 3]
+    nudge_list = logs if logs is not None else apply_stale_check(db)
+    pending_nudges = [n for n in nudge_list if n.get("status") in ("unread", "read") and not n.get("stale")]
+    sla_task_ids = {
+        n.get("task_id")
+        for n in pending_nudges
+        if n.get("rule_code") in ("fast_track_cap", "task_stuck") and n.get("task_id")
+    }
+
+    overdue_tasks = []
+    due_today_tasks = []
+    missing_est_count = 0
+    for t in open_tasks:
+        end_d = str(t.get("end_date") or "").strip()[:10]
+        tid = t.get("id")
+        is_overdue = (bool(end_d) and end_d < today_iso) or (tid in sla_task_ids)
+        if is_overdue:
+            overdue_tasks.append(t)
+        elif end_d and end_d == today_iso:
+            due_today_tasks.append(t)
+        if float(t.get("est_hours") or 0.0) <= 0.0:
+            missing_est_count += 1
+
+    logged_today_count = sum(
+        1 for t in all_tasks
+        if str(t.get("start_date") or "").strip()[:10] == today_iso
+    )
+    top_nudge = pending_nudges[0] if pending_nudges else None
+    top_nudge_msg = ""
+    if top_nudge:
+        top_nudge_msg = (
+            top_nudge.get("generated_message")
+            or top_nudge.get("task_title")
+            or top_nudge.get("project_name")
+            or ""
+        )
+
+    due_mode = compute_checkin_due(db, now_dt=dt)
+    brief_mode = due_mode if due_mode in ("morning", "evening") else ("evening" if dt.hour >= 17 else "morning")
+    should_show = due_mode in ("morning", "evening")
+    return {
+        "should_show": should_show,
+        "mode": brief_mode,
+        "date_key": today_iso,
+        "date_label": dt.strftime("%d/%m"),
+        "open_count": len(open_tasks),
+        "logged_today_count": logged_today_count,
+        "overdue_count": len(overdue_tasks),
+        "overdue_titles": [t.get("title") or "Task không tên" for t in overdue_tasks[:2]],
+        "due_today_count": len(due_today_tasks),
+        "due_today_titles": [t.get("title") or "Task không tên" for t in due_today_tasks[:2]],
+        "missing_est_count": missing_est_count,
+        "pending_nudge_count": len(pending_nudges),
+        "top_nudge_msg": top_nudge_msg,
+    }
 
 def apply_stale_check(db):
     tasks_by_id = {t.get("id"): t for t in db.get("tasks", [])}
@@ -1204,6 +1388,7 @@ def build_core_payload(db):
         "unread_count": len(unread),
         "pending_count": len(pending),
         "checkin_due": compute_checkin_due(db),
+        "morning_brief": build_morning_brief(db, logs=logs),
         "quiet_hours": is_quiet_hours(),
         "checkin": db.get("checkin", {}),
     }
@@ -1513,6 +1698,35 @@ def main():
                     pet["auras"] = owned_auras
                     pet["equipped_aura"] = aura_id
                     notice = f"Mở khóa {found['name']} (-{found['price']} Xu)!"
+    elif cmd in ("buy_model", "equip_model", "buy_color", "equip_color", "buy_sticker", "equip_sticker"):
+        item_id = arg.strip().lower()
+        lv = 1 + int(pet.get("xp", 0)) // 25
+        if cmd.endswith("_model"):
+            cat, owned_key, eq_key, def_id, label = ALL_SHELL_MODELS, "shell_models", "equipped_model", "classic", "kiểu vỏ"
+        elif cmd.endswith("_color"):
+            cat, owned_key, eq_key, def_id, label = ALL_SHELL_COLORS, "shell_colors", "equipped_color", "mint", "màu vỏ"
+        else:
+            cat, owned_key, eq_key, def_id, label = ALL_SHELL_STICKERS, "shell_stickers", "equipped_sticker", "none", "sticker"
+        owned = list(pet.get(owned_key, [def_id]))
+        found = next((x for x in cat if x["id"] == item_id), None)
+        if not found:
+            notice = f"Không tìm thấy {label}!"
+        elif found["price"] == 0 or item_id in owned:
+            if item_id not in owned:
+                owned.append(item_id)
+                pet[owned_key] = owned
+            pet[eq_key] = item_id
+            notice = f"Đã đổi {label}: {found['name']}!"
+        elif lv < found["min_lv"]:
+            notice = f"Cần LV {found['min_lv']} để mở {found['name']}!"
+        elif pet["coins"] < found["price"]:
+            notice = f"Cần {found['price']} Xu để mua {found['name']}!"
+        else:
+            pet["coins"] -= found["price"]
+            owned.append(item_id)
+            pet[owned_key] = owned
+            pet[eq_key] = item_id
+            notice = f"Mở khóa {found['name']} (-{found['price']} Xu)!"
     elif cmd in ("buy_shell", "equip_shell"):
         sh_id = arg.strip().lower()
         owned_shells = list(pet.get("vip_shells", []))
@@ -1889,7 +2103,7 @@ def main():
         aid = req.get("action_id") or "next_stage"
         if tid:
             _core_mutate_task_or_project(tid=tid, aid=aid)
-            if aid in ("release", "release_clean"):
+            if aid in ("release", "release_clean", "release_task"):
                 db["checkin"]["user_reported_today"] = 1
         save_core_db(db)
         db = load_core_db()
