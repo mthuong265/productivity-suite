@@ -1,6 +1,6 @@
 [package]
 name = "productivity-suite-app"
-version = "2.17.0"
+version = "2.17.1"
 edition = "2021"
 description = "Modular Rust + Tauri v2 Productivity Suite for Linux."
 

@@ -470,6 +470,7 @@
           <div class="cfg-section-head">
             <div class="cfg-section-title">App Core Updates (GitHub Releases)</div>
             <div class="sticky-notion-actions">
+              <button class="mini-btn" id="cfg-whats-new-btn" type="button">Có gì mới?</button>
               <button class="mini-btn" id="cfg-check-update-btn" type="button">Check Updates</button>
               <button class="mini-btn hidden" id="cfg-skip-app-btn" type="button">Bỏ qua bản này</button>
               <button class="mini-btn accent hidden" id="cfg-install-app-btn" type="button">Install App Update</button>
@@ -485,6 +486,7 @@
               <div class="cfg-ext-path" id="cfg-update-status">Ready to check</div>
             </div>
           </div>
+          <div class="cfg-release-notes hidden" id="cfg-app-release-notes"></div>
           <div class="cfg-update-progress hidden" id="cfg-update-progress-wrap">
             <div class="cfg-update-progress-bar">
               <div class="cfg-update-progress-fill" id="cfg-update-progress-fill"></div>
@@ -534,6 +536,22 @@
         <span class="hint-item"><kbd>Esc</kbd> <span id="esc-label">Close</span></span>
       </div>
     </footer>
+  </div>
+
+  <div class="wn-modal hidden" id="whats-new-modal" role="dialog" aria-modal="true" aria-labelledby="wn-title">
+    <div class="wn-card">
+      <div class="wn-head">
+        <div class="wn-head-left">
+          <span class="wn-badge" id="wn-badge">What's New</span>
+          <h3 class="wn-title" id="wn-title">Có gì mới</h3>
+        </div>
+        <button class="wn-close" id="wn-close-btn" type="button" aria-label="Đóng">×</button>
+      </div>
+      <div class="wn-body" id="wn-body"></div>
+      <div class="wn-foot">
+        <button class="mini-btn accent" id="wn-ok-btn" type="button">Đã hiểu</button>
+      </div>
+    </div>
   </div>
 
   <script type="module" src="main.js"></script>

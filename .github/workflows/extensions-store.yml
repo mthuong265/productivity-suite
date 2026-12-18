@@ -48,6 +48,26 @@ jobs:
               ext_ver = (m.get("version") or "1.0.0").strip()
               ext_name = (m.get("title") or ext_id).strip()
               ext_desc = (m.get("description") or "").strip()
+
+              ext_changelog = ""
+              wn = m.get("whats_new")
+              if isinstance(wn, list) and wn:
+                ext_changelog = "\n".join(f"- {str(x).strip()}" for x in wn if str(x).strip())
+              elif isinstance(wn, str) and wn.strip():
+                ext_changelog = wn.strip()
+              if not ext_changelog:
+                cl_file = d / "CHANGELOG.md"
+                if cl_file.is_file():
+                  cl_txt = cl_file.read_text(encoding="utf-8")
+                  import re
+                  hdr = re.search(r"(?m)^##\s+.*$", cl_txt)
+                  if hdr:
+                    rest = cl_txt[hdr.end():].lstrip("\r\n")
+                    nxt = re.search(r"(?m)^##\s+", rest)
+                    ext_changelog = (rest[:nxt.start()] if nxt else rest).strip()
+              if not ext_changelog:
+                ext_changelog = str(m.get("changelog") or "").strip() or ext_desc
+
               zip_name = f"ext-{ext_id}.zip"
               zip_path = dist_dir / zip_name
               subprocess.run(
@@ -63,7 +83,8 @@ jobs:
                 "version": ext_ver,
                 "zip_url": f"https://github.com/{repo}/releases/download/extensions-store/{zip_name}",
                 "sha256": sha,
-                "changelog": ext_desc,
+                "changelog": ext_changelog,
+                "description": ext_desc,
               })
 
           Path("extensions-registry.json").write_text(

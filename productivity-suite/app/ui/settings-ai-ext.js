@@ -821,6 +821,131 @@ export function createSettingsAiExt({
   let latestExtItems = [];
   let storeLoadedOnce = false;
 
+  const LAST_SEEN_APP_VER_KEY = "ps_last_seen_app_ver_v1";
+  const whatsNewBtn = document.getElementById("cfg-whats-new-btn");
+  const appReleaseNotesEl = document.getElementById("cfg-app-release-notes");
+  const wnModalEl = document.getElementById("whats-new-modal");
+  const wnBadgeEl = document.getElementById("wn-badge");
+  const wnTitleEl = document.getElementById("wn-title");
+  const wnBodyEl = document.getElementById("wn-body");
+  const wnCloseBtn = document.getElementById("wn-close-btn");
+  const wnOkBtn = document.getElementById("wn-ok-btn");
+
+  function formatInlineMd(raw) {
+    let s = escapeHtml(raw);
+    s = s.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/`([^`]+)`/g, '<code class="wn-code">$1</code>');
+    return s;
+  }
+
+  function renderWhatsNewHtml(mdText) {
+    const lines = String(mdText || "").split(/\r?\n/);
+    let html = "";
+    let inList = false;
+    const closeList = () => {
+      if (inList) {
+        html += "</ul>";
+        inList = false;
+      }
+    };
+    for (const line of lines) {
+      const t = line.trim();
+      if (!t) {
+        closeList();
+        continue;
+      }
+      if (t.startsWith("## ") || t.startsWith("### ")) {
+        closeList();
+        const heading = t.replace(/^#{2,3}\s+/, "");
+        html += `<div class="wn-h4">${formatInlineMd(heading)}</div>`;
+      } else if (t.startsWith("- ") || t.startsWith("* ")) {
+        if (!inList) {
+          html += '<ul class="wn-list">';
+          inList = true;
+        }
+        html += `<li>${formatInlineMd(t.slice(2).trim())}</li>`;
+      } else {
+        closeList();
+        html += `<p class="wn-p">${formatInlineMd(t)}</p>`;
+      }
+    }
+    closeList();
+    return html || '<p class="wn-p">Không có ghi chú chi tiết cho phiên bản này.</p>';
+  }
+
+  function extractFirstHighlight(mdText) {
+    const lines = String(mdText || "").split(/\r?\n/);
+    for (const line of lines) {
+      const t = line.trim();
+      if (t.startsWith("- ") || t.startsWith("* ")) {
+        const clean = t.slice(2).replace(/\*\*/g, "").replace(/`/g, "").trim();
+        if (clean) return clean.length > 90 ? `${clean.slice(0, 87)}...` : clean;
+      }
+    }
+    return "";
+  }
+
+  function openWhatsNewModal({ badge, title, notes }) {
+    if (!wnModalEl || !wnBodyEl) return;
+    if (wnBadgeEl) wnBadgeEl.textContent = badge || "What's New";
+    if (wnTitleEl) wnTitleEl.textContent = title || "Có gì mới";
+    wnBodyEl.innerHTML = renderWhatsNewHtml(notes);
+    wnModalEl.classList.remove("hidden");
+  }
+
+  function closeWhatsNewModal() {
+    if (wnModalEl) wnModalEl.classList.add("hidden");
+  }
+
+  if (wnCloseBtn) wnCloseBtn.addEventListener("click", closeWhatsNewModal);
+  if (wnOkBtn) wnOkBtn.addEventListener("click", closeWhatsNewModal);
+  if (wnModalEl) {
+    wnModalEl.addEventListener("click", (e) => {
+      if (e.target === wnModalEl) closeWhatsNewModal();
+    });
+  }
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && wnModalEl && !wnModalEl.classList.contains("hidden")) {
+      closeWhatsNewModal();
+    }
+  });
+
+  if (whatsNewBtn) {
+    whatsNewBtn.addEventListener("click", async () => {
+      try {
+        const info = await invoke("get_app_whats_new");
+        openWhatsNewModal({
+          badge: `v${info.version}`,
+          title: `Có gì mới trong Productivity Suite v${info.version}`,
+          notes: info.notes || info.full_changelog || "",
+        });
+      } catch (err) {
+        setStatus("error", String(err));
+      }
+    });
+  }
+
+  async function checkAndShowAppWhatsNewOnce() {
+    try {
+      const info = await invoke("get_app_whats_new");
+      if (!info || !info.version) return;
+      const lastSeen = localStorage.getItem(LAST_SEEN_APP_VER_KEY);
+      if (lastSeen !== info.version) {
+        localStorage.setItem(LAST_SEEN_APP_VER_KEY, info.version);
+        if (info.notes && info.notes.trim()) {
+          openWhatsNewModal({
+            badge: `Mới v${info.version}`,
+            title: `Chào mừng bạn đến với v${info.version}`,
+            notes: info.notes,
+          });
+        }
+      }
+    } catch {
+      // Ignore if command unavailable
+    }
+  }
+  setTimeout(checkAndShowAppWhatsNewOnce, 900);
+
   function getSkippedAppVer() {
     return localStorage.getItem(SKIPPED_APP_VER_KEY) || "";
   }
@@ -931,18 +1056,30 @@ export function createSettingsAiExt({
         : `New · v${item.latest_version}`;
       const skipBadge = skipped ? `<span class="cfg-ext-badge">Skipped</span>` : "";
 
+      const firstLine = extractFirstHighlight(item.changelog || "");
       row.innerHTML = `
         <div class="cfg-ext-info">
           <span class="cfg-ext-name">${escapeHtml(item.name)} <span class="cfg-ext-badge">${escapeHtml(verLabel)}</span> ${skipBadge}</span>
-          <span class="cfg-ext-sub">${escapeHtml(item.changelog || item.id)}</span>
+          <span class="cfg-ext-sub">${escapeHtml(firstLine || item.changelog || item.id)}</span>
         </div>
         <div class="sticky-notion-actions">
+          ${item.changelog ? `<button class="mini-btn" type="button" data-act="notes">Có gì mới ▾</button>` : ""}
           ${isAvailUpdate ? `<button class="mini-btn" type="button" data-act="skip">${skipped ? "Hiện lại" : "Bỏ qua"}</button>` : ""}
           <button class="mini-btn ${item.has_update ? "accent" : ""}" type="button" data-act="install" ${item.has_update ? "" : "disabled"}>${
             item.has_update ? (item.installed ? "Update" : "Install") : "Latest"
           }</button>
         </div>
+        ${item.changelog ? `<div class="cfg-ext-notes-box hidden" data-role="notes-box"><div class="cfg-rn-title">Có gì mới ở v${escapeHtml(item.latest_version)}</div>${renderWhatsNewHtml(item.changelog)}</div>` : ""}
       `;
+
+      const notesBtn = row.querySelector('[data-act="notes"]');
+      const notesBox = row.querySelector('[data-role="notes-box"]');
+      if (notesBtn && notesBox) {
+        notesBtn.addEventListener("click", () => {
+          const isHidden = notesBox.classList.toggle("hidden");
+          notesBtn.textContent = isHidden ? "Có gì mới ▾" : "Thu gọn ▴";
+        });
+      }
 
       const skipBtn = row.querySelector('[data-act="skip"]');
       if (skipBtn) {
@@ -966,6 +1103,13 @@ export function createSettingsAiExt({
             const msg = await invoke("install_extension_update", { id: item.id });
             setSkippedExtVer(item.id, null);
             setStatus("done", msg);
+            if (item.changelog && item.changelog.trim()) {
+              openWhatsNewModal({
+                badge: `${item.installed ? "Đã cập nhật" : "Đã cài"} v${item.latest_version}`,
+                title: `${item.name} v${item.latest_version}`,
+                notes: item.changelog,
+              });
+            }
             await refreshExtensionsList();
             const refreshed = await invoke("check_extension_updates").catch(() => []);
             renderExtensionUpdatesList(refreshed);
@@ -1037,6 +1181,15 @@ export function createSettingsAiExt({
             installAppBtn.textContent = `Update to v${appInfo.latest_version}`;
           }
         }
+        if (appReleaseNotesEl) {
+          if (appInfo.has_update && appInfo.notes && appInfo.notes.trim()) {
+            appReleaseNotesEl.innerHTML = `<div class="cfg-rn-title">Có gì mới trong v${escapeHtml(appInfo.latest_version)}</div>${renderWhatsNewHtml(appInfo.notes)}`;
+            appReleaseNotesEl.classList.remove("hidden");
+          } else {
+            appReleaseNotesEl.classList.add("hidden");
+            appReleaseNotesEl.innerHTML = "";
+          }
+        }
         if (
           appInfo.has_update &&
           !isAppVerSkipped(appInfo.latest_version) &&
@@ -1058,9 +1211,18 @@ export function createSettingsAiExt({
       }
 
       if (shouldNotify) {
+        let summary = "";
+        if (appVersionToNotify && appInfo?.notes) {
+          summary = extractFirstHighlight(appInfo.notes);
+        } else if (activeExtCount > 0) {
+          const firstExt = installedUpdExts[0];
+          const hl = extractFirstHighlight(firstExt?.changelog || "");
+          summary = hl ? `${firstExt.name}: ${hl}` : `${firstExt.name} v${firstExt.latest_version}`;
+        }
         invoke("notify_update_available", {
           version: appVersionToNotify,
           extCount: activeExtCount,
+          summary: summary || null,
         }).catch(() => {});
       }
       renderExtensionUpdatesList(extItems);

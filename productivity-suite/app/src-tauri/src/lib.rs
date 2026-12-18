@@ -4168,9 +4168,42 @@ async fn install_extension_update(id: String, app: AppHandle) -> Result<String, 
     .map_err(|e| format!("Extension install task failed: {e}"))?
 }
 
+const EMBEDDED_CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
+
+fn extract_changelog_section(md: &str, ver: &str) -> String {
+    let target_v = format!("## v{}", ver.trim().trim_start_matches('v'));
+    let target_plain = format!("## {}", ver.trim().trim_start_matches('v'));
+    let mut collecting = false;
+    let mut out: Vec<&str> = Vec::new();
+    for line in md.lines() {
+        let trimmed = line.trim();
+        if !collecting {
+            if trimmed == target_v || trimmed == target_plain {
+                collecting = true;
+            }
+        } else if trimmed.starts_with("## ") {
+            break;
+        } else {
+            out.push(line);
+        }
+    }
+    out.join("\n").trim().to_string()
+}
+
 #[tauri::command]
-fn notify_update_available(version: String, ext_count: u32) -> Result<(), String> {
-    let body = if !version.trim().is_empty() && ext_count > 0 {
+fn get_app_whats_new() -> Result<serde_json::Value, String> {
+    let version = env!("CARGO_PKG_VERSION");
+    let notes = extract_changelog_section(EMBEDDED_CHANGELOG, version);
+    Ok(serde_json::json!({
+        "version": version,
+        "notes": notes,
+        "full_changelog": EMBEDDED_CHANGELOG.trim(),
+    }))
+}
+
+#[tauri::command]
+fn notify_update_available(version: String, ext_count: u32, summary: Option<String>) -> Result<(), String> {
+    let base = if !version.trim().is_empty() && ext_count > 0 {
         format!("Productivity Suite v{version} & {ext_count} extension update(s) ready in Settings.")
     } else if !version.trim().is_empty() {
         format!("Productivity Suite v{version} is ready. Open Settings -> Updates to install.")
@@ -4178,6 +4211,10 @@ fn notify_update_available(version: String, ext_count: u32) -> Result<(), String
         format!("{ext_count} extension update(s) ready in Settings -> Updates.")
     } else {
         return Ok(());
+    };
+    let body = match summary.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => format!("{base}\n• {s}"),
+        None => base,
     };
     let _ = Command::new("notify-send")
         .args([
@@ -4592,6 +4629,7 @@ pub fn run() {
             install_app_update,
             check_extension_updates,
             install_extension_update,
+            get_app_whats_new,
             notify_update_available,
             core_evaluate_heartbeat,
             core_save_nudge_log,

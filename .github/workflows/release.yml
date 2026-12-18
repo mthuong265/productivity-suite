@@ -160,10 +160,25 @@ jobs:
 
           PUB_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           python3 - << PY > latest.json
-          import json
+          import json, re
+          from pathlib import Path
+
+          ver = "${VERSION}"
+          notes = f"Productivity Suite v{ver}"
+          cl_path = Path("productivity-suite/CHANGELOG.md")
+          if cl_path.is_file():
+            txt = cl_path.read_text(encoding="utf-8")
+            m = re.search(rf"(?m)^##\s+v?{re.escape(ver)}\s*$", txt)
+            if m:
+              rest = txt[m.end():].lstrip("\r\n")
+              nxt = re.search(r"(?m)^##\s+", rest)
+              sec = rest[:nxt.start()] if nxt else rest
+              if sec.strip():
+                notes = sec.strip()
+
           data = {
-            "version": "${VERSION}",
-            "notes": "Productivity Suite v${VERSION}",
+            "version": ver,
+            "notes": notes,
             "pub_date": "${PUB_DATE}",
             "deb_url": "${DEB_URL}",
             "deb_sha256": "${DEB_SHA}",
