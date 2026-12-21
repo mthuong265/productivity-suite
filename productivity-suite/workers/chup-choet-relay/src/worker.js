@@ -701,7 +701,7 @@ const PHONE_HTML = `<!doctype html>
     curLayout = b.dataset.layout;
     document.querySelectorAll('#layoutSeg .layout-card').forEach(x => x.classList.toggle('active', x === b));
     shotCount = 0;
-    resetSeq += 1;
+    resetSeq = Date.now();
     updateShotUI();
     pushPhoneState({ layout: curLayout, reset_seq: resetSeq });
     showToast('Khung ' + LAYOUT_NAMES[curLayout] + ' (' + LAYOUT_COUNTS[curLayout] + ' ảnh)');
@@ -1032,7 +1032,7 @@ export class BoothRoom extends DurableObject {
               const data = msg.data;
               const prevReset = Number(this.phoneState.reset_seq || 0);
               const nextReset = Number(data.reset_seq || 0);
-              if ("reset_seq" in data && nextReset > prevReset) {
+              if ("reset_seq" in data && nextReset > 0 && nextReset !== prevReset) {
                 this.shots.clear();
                 this.shotOrder = [];
                 this.latestShotId = "";
@@ -1097,7 +1097,7 @@ export class BoothRoom extends DurableObject {
       try { data = await request.json(); } catch (_) {}
       const prevReset = Number(this.phoneState.reset_seq || 0);
       const nextReset = Number(data.reset_seq || 0);
-      if ("reset_seq" in data && nextReset > prevReset) {
+      if ("reset_seq" in data && nextReset > 0 && nextReset !== prevReset) {
         this.shots.clear();
         this.shotOrder = [];
         this.latestShotId = "";

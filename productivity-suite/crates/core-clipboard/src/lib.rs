@@ -5,7 +5,7 @@ use arboard::{Clipboard, ImageData};
 use image::{ImageFormat, RgbaImage};
 use std::borrow::Cow;
 use std::io::Cursor;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock};
 
 /// Persistent clipboard handle so X11/Wayland ownership stays alive for the lifetime of the app.
@@ -42,6 +42,57 @@ pub fn read_clipboard() -> Result<ClipboardSnapshot, String> {
     let plain = with_clipboard(|cb| Ok(cb.get_text().unwrap_or_default()))?;
     let html = read_html_best_effort();
     Ok(ClipboardSnapshot { html, plain })
+}
+
+/// Fast sample hash of raw RGBA bytes so unchanged clipboard images skip PNG encoding.
+fn fast_rgba_sample_hash(bytes: &[u8]) -> u64 {
+    let len = bytes.len();
+    let mut h: u64 = 0xcbf29ce484222325 ^ (len as u64);
+    if len == 0 {
+        return h;
+    }
+    let step = (len / 64).max(1);
+    let mut i = 0;
+    while i < len {
+        h ^= bytes[i] as u64;
+        h = h.wrapping_mul(0x100000001b3);
+        i += step;
+    }
+    h
+}
+
+/// Read an image from the OS clipboard ONLY if its raw `(width, height, sample_hash)` changed
+/// compared to `last_raw_sig`. Avoids expensive multi-MB PNG encoding every poll cycle.
+pub fn read_clipboard_image_if_new(
+    last_raw_sig: &mut Option<(usize, usize, u64)>,
+) -> Result<Option<ClipboardImage>, String> {
+    with_clipboard(|cb| {
+        let Ok(img) = cb.get_image() else {
+            *last_raw_sig = None;
+            return Ok(None);
+        };
+        if img.width == 0 || img.height == 0 {
+            *last_raw_sig = None;
+            return Ok(None);
+        }
+        let raw_bytes = img.bytes.into_owned();
+        let sig = (img.width, img.height, fast_rgba_sample_hash(&raw_bytes));
+        if *last_raw_sig == Some(sig) {
+            return Ok(None);
+        }
+        let Some(rgba) = RgbaImage::from_raw(img.width as u32, img.height as u32, raw_bytes) else {
+            return Ok(None);
+        };
+        let mut cursor = Cursor::new(Vec::new());
+        rgba.write_to(&mut cursor, ImageFormat::Png)
+            .map_err(|e| format!("Failed to encode clipboard image as PNG: {e}"))?;
+        *last_raw_sig = Some(sig);
+        Ok(Some(ClipboardImage {
+            width: img.width,
+            height: img.height,
+            png_bytes: cursor.into_inner(),
+        }))
+    })
 }
 
 /// Read an image from the OS clipboard (if present) and encode it to PNG bytes.
@@ -107,8 +158,10 @@ pub fn write_rich_html(html: &str, alt_plain: &str) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 fn read_html_best_effort() -> Option<String> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        if let Ok(out) = Command::new("wl-paste")
-            .args(["--type", "text/html"])
+        if let Ok(out) = Command::new("timeout")
+            .args(["-k", "0.05", "0.08", "wl-paste", "--type", "text/html"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
             .output()
         {
             if out.status.success() {
@@ -117,11 +170,24 @@ fn read_html_best_effort() -> Option<String> {
                     return Some(s);
                 }
             }
+            return None;
         }
     }
 
-    if let Ok(out) = Command::new("xclip")
-        .args(["-selection", "clipboard", "-o", "-t", "text/html"])
+    if let Ok(out) = Command::new("timeout")
+        .args([
+            "-k",
+            "0.05",
+            "0.08",
+            "xclip",
+            "-selection",
+            "clipboard",
+            "-o",
+            "-t",
+            "text/html",
+        ])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
         .output()
     {
         if out.status.success() {

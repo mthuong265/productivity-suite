@@ -504,18 +504,32 @@ pub fn push_note_to_notion(
                 .unwrap_or_default();
 
             if !block_ids.is_empty() {
-                std::thread::scope(|s| {
-                    for bid in &block_ids {
-                        s.spawn(move || {
-                            let _ = notion_request("DELETE", &format!("/blocks/{bid}"), api_key, None);
-                        });
+                for chunk in block_ids.chunks(2) {
+                    let mut del_err: Option<String> = None;
+                    std::thread::scope(|s| {
+                        let handles: Vec<_> = chunk
+                            .iter()
+                            .map(|bid| {
+                                s.spawn(move || {
+                                    notion_request("DELETE", &format!("/blocks/{bid}"), api_key, None)
+                                })
+                            })
+                            .collect();
+                        for h in handles {
+                            if let Ok(Err(e)) = h.join() {
+                                del_err = Some(e);
+                            }
+                        }
+                    });
+                    if let Some(e) = del_err {
+                        return Err(format!("Failed to delete old Notion block: {e}"));
                     }
-                });
+                }
             }
         }
         if !blocks.is_empty() {
             let append_body = json!({ "children": blocks });
-            let _ = notion_request(
+            last_resp = notion_request(
                 "PATCH",
                 &format!("/blocks/{page_id}/children"),
                 api_key,
@@ -689,23 +703,35 @@ pub fn sync_all(store_arc: &Arc<Mutex<StickyStore>>) -> Result<NotionSyncSummary
 
     let schema = get_or_inspect_schema(&cfg.api_key, &cfg.database_id)?;
 
-    // Query up to 100 active pages in the Notion Database
-    let query_body = json!({
-        "page_size": 100,
-        "sorts": [{ "timestamp": "last_edited_time", "direction": "descending" }]
-    });
-    let query_res = notion_request(
-        "POST",
-        &format!("/databases/{}/query", schema.database_id),
-        &cfg.api_key,
-        Some(&query_body),
-    )?;
-
-    let remote_pages = query_res
-        .get("results")
-        .and_then(|r| r.as_array())
-        .cloned()
-        .unwrap_or_default();
+    // Paginate through all active pages in the Notion Database
+    let mut remote_pages: Vec<Value> = Vec::new();
+    let mut next_cursor: Option<String> = None;
+    loop {
+        let mut query_body = json!({
+            "page_size": 100,
+            "sorts": [{ "timestamp": "last_edited_time", "direction": "descending" }]
+        });
+        if let Some(cursor) = &next_cursor {
+            query_body["start_cursor"] = json!(cursor);
+        }
+        let query_res = notion_request(
+            "POST",
+            &format!("/databases/{}/query", schema.database_id),
+            &cfg.api_key,
+            Some(&query_body),
+        )?;
+        if let Some(arr) = query_res.get("results").and_then(|r| r.as_array()) {
+            remote_pages.extend(arr.iter().cloned());
+        }
+        let has_more = query_res.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false);
+        next_cursor = query_res
+            .get("next_cursor")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        if !has_more || next_cursor.is_none() {
+            break;
+        }
+    }
 
     let local_notes = store_arc
         .lock()
@@ -796,11 +822,17 @@ pub fn sync_all(store_arc: &Arc<Mutex<StickyStore>>) -> Result<NotionSyncSummary
                     || (remote_edited == local.notion_remote_edited_at && title_changed);
 
                 if local.notion_dirty {
-                    if let Ok((pid, rts)) = push_note_to_notion(&cfg.api_key, &schema, local) {
-                        if let Ok(mut store) = store_arc.lock() {
-                            store.set_notion_link(&local.id, pid, now_secs(), rts, local.updated_at);
+                    let live_local = store_arc
+                        .lock()
+                        .ok()
+                        .and_then(|s| s.get_by_id(&local.id));
+                    if let Some(live) = live_local {
+                        if let Ok((pid, rts)) = push_note_to_notion(&cfg.api_key, &schema, &live) {
+                            if let Ok(mut store) = store_arc.lock() {
+                                store.set_notion_link(&live.id, pid, now_secs(), rts, live.updated_at);
+                            }
+                            pushed += 1;
                         }
-                        pushed += 1;
                     }
                 } else if remote_changed {
                     let md = fetch_page_markdown(&cfg.api_key, page_id, &remote_title);
@@ -823,11 +855,19 @@ pub fn sync_all(store_arc: &Arc<Mutex<StickyStore>>) -> Result<NotionSyncSummary
     for local in &local_notes {
         match &local.notion_page_id {
             None => {
-                if let Ok((new_pid, rts)) = push_note_to_notion(&cfg.api_key, &schema, local) {
-                    if let Ok(mut store) = store_arc.lock() {
-                        store.set_notion_link(&local.id, new_pid, now_secs(), rts, local.updated_at);
+                let live_local = store_arc
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.get_by_id(&local.id));
+                if let Some(live) = live_local {
+                    if live.notion_page_id.is_none() {
+                        if let Ok((new_pid, rts)) = push_note_to_notion(&cfg.api_key, &schema, &live) {
+                            if let Ok(mut store) = store_arc.lock() {
+                                store.set_notion_link(&live.id, new_pid, now_secs(), rts, live.updated_at);
+                            }
+                            pushed += 1;
+                        }
                     }
-                    pushed += 1;
                 }
             }
             Some(pid) => {

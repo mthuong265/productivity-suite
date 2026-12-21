@@ -238,6 +238,10 @@ pub struct IngestProject {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestTask {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub task_id: Option<String>,
     pub title: String,
     #[serde(default)]
     pub entry_mode: Option<String>,
@@ -274,6 +278,8 @@ pub struct IngestCheckinMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IngestParsedChatPayload {
+    #[serde(default)]
+    pub task_id: Option<String>,
     #[serde(default)]
     pub project: Option<IngestProject>,
     pub task: IngestTask,

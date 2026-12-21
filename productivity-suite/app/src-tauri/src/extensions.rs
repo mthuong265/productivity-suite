@@ -409,7 +409,199 @@ struct FolderExtensionManifest {
     floating: ExtensionFloatingConfig,
 }
 
-pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
+pub fn resolve_confined_file(dir: &Path, rel: &str) -> Option<PathBuf> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rel_path = Path::new(trimmed);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)))
+    {
+        return None;
+    }
+    let cand = dir.join(rel_path);
+    let canon_dir = dir.canonicalize().ok()?;
+    let canon_cand = cand.canonicalize().ok()?;
+    if !canon_cand.starts_with(&canon_dir) || !canon_cand.is_file() {
+        return None;
+    }
+    Some(canon_cand)
+}
+
+fn escape_closing_script_tag(js: &str) -> String {
+    let bytes = js.as_bytes();
+    let pat = b"</script";
+    let mut out = String::with_capacity(js.len());
+    let mut i = 0;
+    let mut last = 0;
+    while i + pat.len() <= bytes.len() {
+        if bytes[i..i + pat.len()].eq_ignore_ascii_case(pat) {
+            out.push_str(&js[last..i]);
+            out.push_str("<\\/");
+            out.push_str(&js[i + 2..i + pat.len()]);
+            i += pat.len();
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&js[last..]);
+    out
+}
+
+fn extract_script_src(tag_attrs: &str) -> Option<&str> {
+    let bytes = tag_attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+        {
+            i += 1;
+        }
+        let name = &tag_attrs[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let val = if bytes[i] == b'"' || bytes[i] == b'\'' {
+                let q = bytes[i];
+                i += 1;
+                let v_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let v = &tag_attrs[v_start..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                v
+            } else {
+                let v_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                &tag_attrs[v_start..i]
+            };
+            if name.eq_ignore_ascii_case("src") {
+                return Some(val.trim());
+            }
+        }
+    }
+    None
+}
+
+fn find_ascii_ci(haystack: &[u8], start: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || start + needle.len() > haystack.len() {
+        return None;
+    }
+    (start..=haystack.len() - needle.len())
+        .find(|&pos| haystack[pos..pos + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+fn inline_local_webview_scripts(html: &str, base_dir: &Path) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut cursor = 0;
+
+    while let Some(tag_start) = find_ascii_ci(bytes, cursor, b"<script") {
+        let after_kw = tag_start + b"<script".len();
+        if after_kw < bytes.len()
+            && !bytes[after_kw].is_ascii_whitespace()
+            && bytes[after_kw] != b'>'
+        {
+            out.push_str(&html[cursor..after_kw]);
+            cursor = after_kw;
+            continue;
+        }
+
+        // Find '>' of opening <script ...> respecting quotes
+        let mut p = after_kw;
+        let mut quote: Option<u8> = None;
+        let mut tag_end = None;
+        while p < bytes.len() {
+            let b = bytes[p];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'>' {
+                tag_end = Some(p);
+                break;
+            }
+            p += 1;
+        }
+        let Some(open_gt) = tag_end else {
+            break;
+        };
+
+        let Some(close_start) = find_ascii_ci(bytes, open_gt + 1, b"</script>") else {
+            out.push_str(&html[cursor..open_gt + 1]);
+            cursor = open_gt + 1;
+            continue;
+        };
+
+        let attrs = &html[after_kw..open_gt];
+        let body = &html[open_gt + 1..close_start];
+        let close_end = close_start + b"</script>".len();
+
+        let inlined = if body.trim().is_empty() {
+            extract_script_src(attrs).and_then(|src| {
+                let lower = src.to_ascii_lowercase();
+                if src.is_empty()
+                    || lower.starts_with("http://")
+                    || lower.starts_with("https://")
+                    || lower.starts_with("//")
+                    || lower.starts_with("data:")
+                    || lower.starts_with("blob:")
+                    || src.starts_with('/')
+                {
+                    return None;
+                }
+                let confined = resolve_confined_file(base_dir, src)?;
+                let js = fs::read_to_string(&confined).ok()?;
+                let safe_js = escape_closing_script_tag(&js);
+                Some(format!("<script>/* inlined: {src} */\n{safe_js}\n</script>"))
+            })
+        } else {
+            None
+        };
+
+        if let Some(replacement) = inlined {
+            out.push_str(&html[cursor..tag_start]);
+            out.push_str(&replacement);
+            cursor = close_end;
+        } else {
+            out.push_str(&html[cursor..open_gt + 1]);
+            cursor = open_gt + 1;
+        }
+    }
+
+    out.push_str(&html[cursor..]);
+    out
+}
+
+fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
     let dir_name = dir.file_name()?.to_string_lossy().to_string();
     if dir_name.starts_with('.') || dir_name == "__pycache__" || dir_name == "node_modules" {
         return None;
@@ -433,22 +625,17 @@ pub fn parse_folder_extension(dir: &Path) -> Option<UserExtension> {
             }
         });
 
-    let entry_path = dir.join(&entry_rel);
-    if !entry_path.is_file() {
-        return None;
-    }
+    let entry_path = resolve_confined_file(dir, &entry_rel)?;
 
     let backend_path = manifest
         .as_ref()
         .map(|m| m.backend.trim())
         .filter(|s| !s.is_empty())
-        .map(|b| dir.join(b))
-        .filter(|p| p.is_file())
+        .and_then(|b| resolve_confined_file(dir, b))
         .or_else(|| {
             ["backend.py", "backend.js", "backend.sh"]
                 .iter()
-                .map(|b| dir.join(b))
-                .find(|p| p.is_file())
+                .find_map(|b| resolve_confined_file(dir, b))
         })
         .map(|p| p.to_string_lossy().to_string());
 
@@ -580,8 +767,10 @@ pub fn run_extension(
 
     // Level 2: Static HTML / Folder Mini-App entry (when opening UI with empty query)
     if (entry_ext_lower == "html" || entry_ext_lower == "htm") && trimmed_query.is_empty() {
-        let html = fs::read_to_string(entry_path)
+        let raw_html = fs::read_to_string(entry_path)
             .map_err(|e| format!("Failed to read webview HTML for {}: {e}", ext.title))?;
+        let base_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
+        let html = inline_local_webview_scripts(&raw_html, base_dir);
         return Ok(ExtensionRunResult {
             kind: "webview".to_string(),
             ext_id: ext.id,
@@ -599,8 +788,10 @@ pub fn run_extension(
         match &ext.backend_path {
             Some(bp) => PathBuf::from(bp),
             None => {
-                let html = fs::read_to_string(entry_path)
+                let raw_html = fs::read_to_string(entry_path)
                     .map_err(|e| format!("Failed to read webview HTML for {}: {e}", ext.title))?;
+                let base_dir = entry_path.parent().unwrap_or_else(|| Path::new("."));
+                let html = inline_local_webview_scripts(&raw_html, base_dir);
                 return Ok(ExtensionRunResult {
                     kind: "webview".to_string(),
                     ext_id: ext.id,
@@ -649,20 +840,55 @@ pub fn run_extension(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let output = cmd
-        .output()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("Failed to execute extension {}: {e}", ext.title))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let out_handle = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
+    let err_handle = std::thread::spawn(move || -> Vec<u8> {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = std::io::Read::read_to_end(&mut r, &mut buf);
+        }
+        buf
+    });
 
-    if !output.status.success() {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("Extension '{}' timed out after 30s.", ext.title));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(e) => return Err(format!("Failed waiting for extension {}: {e}", ext.title)),
+        }
+    };
+
+    let stdout_bytes = out_handle.join().unwrap_or_default();
+    let stderr_bytes = err_handle.join().unwrap_or_default();
+    let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+    let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
+
+    if !status.success() {
         return Err(if !stderr.is_empty() {
             stderr
         } else if !stdout.is_empty() {
             stdout
         } else {
-            format!("Extension exited with status {}", output.status)
+            format!("Extension exited with status {}", status)
         });
     }
 
@@ -935,6 +1161,37 @@ mod tests {
         .unwrap();
         let bad_meta = parse_folder_extension(&app_dir).unwrap();
         assert!(bad_meta.icon_data_url.is_none());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inlines_confined_local_scripts_and_blocks_traversal_or_remote() {
+        let root = env::temp_dir().join("ps_ext_inline_js_test");
+        let _ = fs::remove_dir_all(&root);
+        let app_dir = root.join("mochi");
+        let vendor_dir = app_dir.join("vendor");
+        fs::create_dir_all(&vendor_dir).unwrap();
+        fs::write(root.join("escape.js"), "window.ESCAPED=1;").unwrap();
+        fs::write(
+            vendor_dir.join("three.min.js"),
+            "window.THREE={Scene:function(){}};var s='</script>';",
+        )
+        .unwrap();
+
+        let html = concat!(
+            "<html><head>",
+            "<script src=\"./vendor/three.min.js\"></script>",
+            "<script src=\"../escape.js\"></script>",
+            "<script src=\"https://cdn.example.com/a.js\"></script>",
+            "</head></html>"
+        );
+        let out = inline_local_webview_scripts(html, &app_dir);
+        assert!(out.contains("window.THREE={Scene:function(){}};"));
+        assert!(out.contains("var s='<\\/script>';"));
+        assert!(!out.contains("window.ESCAPED"));
+        assert!(out.contains("<script src=\"../escape.js\"></script>"));
+        assert!(out.contains("<script src=\"https://cdn.example.com/a.js\"></script>"));
 
         let _ = fs::remove_dir_all(&root);
     }

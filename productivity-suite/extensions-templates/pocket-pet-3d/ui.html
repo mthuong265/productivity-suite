@@ -477,42 +477,134 @@
   <div id="btnHintTooltip"></div>
   <div id="loadingOverlay">Loading...</div>
 
+  <script src="./vendor/three.min.js"></script>
   <script>
     (function loadThree() {
       const urls = [
         'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js',
-        'https://unpkg.com/three@0.160.0/build/three.min.js'
+        'https://unpkg.com/three@0.160.0/build/three.min.js',
+        'https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js'
       ];
       let idx = 0;
+      let _booted = false;
+      let _triedBackend = false;
+
+      function hasThree() {
+        return Boolean(
+          window.THREE &&
+          typeof window.THREE.Scene === 'function' &&
+          typeof window.THREE.WebGLRenderer === 'function'
+        );
+      }
+
+      function showBootError(msg) {
+        const el = document.getElementById('loadingOverlay');
+        if (!el) return;
+        el.classList.remove('hide');
+        el.style.flexDirection = 'column';
+        el.style.gap = '10px';
+        el.style.whiteSpace = 'pre-wrap';
+        el.style.textAlign = 'center';
+        el.style.padding = '16px';
+        el.innerHTML = '<div>' + String(msg || 'Không khởi tạo được 3D').replace(/[<>&]/g, '') + '</div>' +
+          '<button type="button" onclick="window.__mochiRetryBoot && window.__mochiRetryBoot()" style="padding:6px 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.25);background:#18181b;color:#fff;cursor:pointer;font-weight:700;">Thử tải lại</button>';
+      }
+
       function safeStart() {
+        if (_booted) return;
         try {
+          if (!hasThree()) {
+            throw new Error('Three.js chưa sẵn sàng');
+          }
+          _booted = true;
           initApp();
         } catch (err) {
+          _booted = false;
           console.error('[Mochi Boot Fatal]', err);
-          const el = document.getElementById('loadingOverlay');
-          if (el) {
-            el.classList.remove('hide');
-            el.style.whiteSpace = 'pre-wrap';
-            el.style.textAlign = 'center';
-            el.style.padding = '16px';
-            el.textContent = 'Lỗi khởi tạo 3D: ' + (err && err.message ? err.message : String(err));
-          }
+          showBootError('Không khởi tạo được 3D (' + String(err && err.message ? err.message : err) + ')');
         }
       }
-      function next() {
-        if (window.THREE) { safeStart(); return; }
+
+      function injectInlineThree(code) {
+        try {
+          const el = document.createElement('script');
+          el.textContent = code;
+          document.head.appendChild(el);
+        } catch (e) {
+          console.error('[Mochi] Inline Three.js eval failed:', e);
+        }
+        return hasThree();
+      }
+
+      async function tryBackendThree() {
+        if (_triedBackend) return false;
+        _triedBackend = true;
+        if (!window.ps || typeof window.ps.run !== 'function') return false;
+        try {
+          const res = await window.ps.run('vendor_three_js');
+          if (res && res.ok && typeof res.code === 'string' && res.code.length > 10000) {
+            return injectInlineThree(res.code);
+          }
+        } catch (e) {
+          console.warn('[Mochi] vendor_three_js fallback failed:', e);
+        }
+        return false;
+      }
+
+      async function next() {
+        if (hasThree()) { safeStart(); return; }
+        if (!_triedBackend) {
+          const okLocal = await tryBackendThree();
+          if (okLocal && hasThree()) { safeStart(); return; }
+        }
         if (idx >= urls.length) {
-          document.getElementById('loadingOverlay').textContent = 'Không tải được Three.js (kiểm tra mạng)';
+          showBootError('Không tải được Three.js (kiểm tra mạng hoặc thử tải lại)');
           return;
         }
         const s = document.createElement('script');
         s.src = urls[idx++];
         let settled = false;
-        const t = setTimeout(() => { if (!settled && !window.THREE) { settled = true; next(); } }, 8000);
-        s.onload = () => { if (!settled) { settled = true; clearTimeout(t); safeStart(); } };
-        s.onerror = () => { if (!settled) { settled = true; clearTimeout(t); next(); } };
+        const t = setTimeout(() => {
+          if (!settled && !hasThree()) {
+            settled = true;
+            try { s.remove(); } catch (_) {}
+            next();
+          }
+        }, 8000);
+        s.onload = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          if (hasThree()) {
+            safeStart();
+          } else {
+            try { s.remove(); } catch (_) {}
+            next();
+          }
+        };
+        s.onerror = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(t);
+          try { s.remove(); } catch (_) {}
+          next();
+        };
         document.head.appendChild(s);
       }
+
+      window.__mochiRetryBoot = function() {
+        idx = 0;
+        _triedBackend = false;
+        const el = document.getElementById('loadingOverlay');
+        if (el) {
+          el.classList.remove('hide');
+          el.style.flexDirection = '';
+          el.style.gap = '';
+          el.textContent = 'Loading...';
+        }
+        next();
+      };
+
       next();
     })();
 
@@ -1894,11 +1986,21 @@
         },
         async ingestParsedChat(parsedJson) {
           let bridgeErr = null;
-          const existingTaskId = parsedJson && (parsedJson.task_id || (parsedJson.task && (parsedJson.task.id || parsedJson.task.task_id)));
-          const isMovingExisting = Boolean(existingTaskId);
-          // For updating/moving an existing task (especially back to Backlog stage === -1),
-          // run backend.py core_ingest directly so SQLite executes UPDATE WHERE id = ? instead of cloning.
-          if (isMovingExisting && window.ps && typeof window.ps.run === 'function') {
+          // Prefer Rust Core directly (<2ms SQLite WAL transaction, supports in-place UPDATE WHERE id = ?).
+          if (window.ps && window.ps.core && typeof window.ps.core.ingestParsedChat === 'function') {
+            try {
+              const res = await window.ps.core.ingestParsedChat(parsedJson);
+              if (res && res.ok !== false) {
+                if (res.core) applyCorePayload(res.core);
+                return { ...res, _viaRustCore: true };
+              }
+              bridgeErr = (res && res.error) ? String(res.error) : 'Core app returned error';
+            } catch (e) {
+              bridgeErr = (e && e.message) ? String(e.message) : String(e || 'Core app error');
+            }
+          }
+          // Fallback to Python backend core_ingest (older Core App builds or bridge failure).
+          if (window.ps && typeof window.ps.run === 'function') {
             try {
               const res = await window.ps.run(`core_ingest ${JSON.stringify(parsedJson)}`);
               if (res && res.json && res.json.ok !== false) {
@@ -1906,29 +2008,8 @@
                 if (typeof res.json.coins === 'number') { S.pet.coins = res.json.coins; updateHud(); }
                 return res.json;
               }
-            } catch (e) {
-              bridgeErr = (e && e.message) ? String(e.message) : String(e || 'core_ingest error');
-            }
-          }
-          if (window.ps && window.ps.core && typeof window.ps.core.ingestParsedChat === 'function') {
-            try {
-              const res = await window.ps.core.ingestParsedChat(parsedJson);
-              if (res && res.ok !== false) {
-                if (res.core) applyCorePayload(res.core);
-                return res;
-              }
-              bridgeErr = (res && res.error) ? String(res.error) : 'Core app returned error';
-            } catch (e) {
-              bridgeErr = (e && e.message) ? String(e.message) : String(e || 'Core app error');
-            }
-          }
-          if (window.ps && typeof window.ps.run === 'function') {
-            try {
-              const res = await window.ps.run(`core_ingest ${JSON.stringify(parsedJson)}`);
-              if (res && res.json) {
-                if (res.json.core) applyCorePayload(res.json.core);
-                if (typeof res.json.coins === 'number') { S.pet.coins = res.json.coins; updateHud(); }
-                return res.json;
+              if (res && res.json && res.json.ok === false) {
+                bridgeErr = bridgeErr || String(res.json.error || 'core_ingest failed');
               }
             } catch (e) {
               bridgeErr = bridgeErr || ((e && e.message) ? String(e.message) : String(e || 'core_ingest error'));
@@ -2251,38 +2332,85 @@
         return best;
       }
 
-      async function tryParseAndIngestWorkChat(userMsg) {
+      function pickRelevantItems(items, userMsg, getName, pinnedId, limit) {
+        const list = Array.isArray(items) ? items : [];
+        if (list.length <= limit) return list;
+        const low = String(userMsg || '').toLowerCase();
+        const words = low.split(/[\s,.;:!?()\[\]"]+/).filter(w => w.length >= 2);
+        const scored = list.map((item, idx) => {
+          const name = String(getName(item) || '').toLowerCase();
+          let score = 0;
+          if (pinnedId && item.id === pinnedId) score += 1000;
+          if (name && low.includes(name)) score += 200;
+          for (const w of words) {
+            if (name.includes(w)) score += 10;
+          }
+          score += Math.max(0, 20 - idx * 0.5);
+          return { item, score };
+        });
+        scored.sort((a, b) => b.score - a.score);
+        return scored.slice(0, limit).map(x => x.item);
+      }
+
+      async function tryParseAndIngestWorkChat(userMsg, petContext) {
         if (!detectWorkChatHeuristic(userMsg) && !quickReplyContextNudge && !activeChatTask) return null;
         let parsed = null;
         const lowMsg = userMsg.toLowerCase();
         const explicitBacklog = /(backlog|chờ làm|chưa làm|để sau|cất tạm|để đó|lên kế hoạch)/.test(lowMsg);
         if (window.ps && typeof window.ps.askAi === 'function') {
-          const compactProjects = (MOCHI_CORE_STATE.existing_projects || []).slice(0, 25).map(p => ({ id: p.id, name: p.name }));
-          const compactOpenTasks = (MOCHI_CORE_STATE.open_tasks || []).slice(0, 20).map(t => ({ id: t.id, title: t.title, stage: t.stage, project_id: t.project_id }));
-          const allTasksCompact = (MOCHI_CORE_STATE.all_tasks && MOCHI_CORE_STATE.all_tasks.length ? MOCHI_CORE_STATE.all_tasks : MOCHI_CORE_STATE.open_tasks || []).slice(0, 30).map(t => ({ id: t.id, title: t.title, stage: t.stage, project_id: t.project_id }));
+          const allProjects = MOCHI_CORE_STATE.existing_projects || [];
+          const rawTasks = (MOCHI_CORE_STATE.all_tasks && MOCHI_CORE_STATE.all_tasks.length)
+            ? MOCHI_CORE_STATE.all_tasks
+            : (MOCHI_CORE_STATE.open_tasks || []);
+          const compactProjects = pickRelevantItems(
+            allProjects,
+            userMsg,
+            p => p.name,
+            activeChatTask ? activeChatTask.project_id : null,
+            18
+          ).map(p => ({ id: p.id, name: p.name }));
+          const allTasksCompact = pickRelevantItems(
+            rawTasks,
+            userMsg,
+            t => t.title,
+            activeChatTask ? activeChatTask.id : null,
+            24
+          ).map(t => ({ id: t.id, title: t.title, stage: t.stage, project_id: t.project_id }));
           const parserPrompt = [
-            'Task Parser: chuyển tin nhắn thành JSON thuần (không giải thích).',
+            `Bạn là ${S.pet.name} (thú ảo 3D GenZ) kiêm Task Parser. CHỈ trả JSON thuần, không giải thích.`,
             `Projects: ${JSON.stringify(compactProjects)}`,
             `Tasks: ${JSON.stringify(allTasksCompact)}`,
             activeChatTask ? `ActiveTask (ưu tiên cập nhật task_id này nếu user không yêu cầu tạo task mới): ${JSON.stringify({ id: activeChatTask.id, title: activeChatTask.title, stage: activeChatTask.stage, project_id: activeChatTask.project_id, project_name: activeChatTask.project_name })}` : '',
             `Msg: "${userMsg}"`,
-            'Nếu chỉ tán gẫu: {"intent":"chitchat"}. Ngược lại "intent":"work_log".',
+            'Nếu chỉ tán gẫu (không thêm/sửa/di chuyển task): trả {"intent":"chitchat","reply":"1-2 câu ngắn thân thiết GenZ đáp thẳng ý user"}.',
+            'Ngược lại "intent":"work_log".',
             'Stage: -1=Backlog(chưa làm/để sau), 0=Nghiên cứu, 1=Đang làm, 2=Chờ duyệt(lưu cụm từ gốc vào stage_label), 3=Đã xong(hoặc có act_hours).',
             'duration_tier: "fast_track" nếu est<=21 hoặc banner/hotfix/UI nhỏ, else "standard".',
             'project_type: "ongoing"(SME/Core/vận hành) hoặc "finite".',
             'entry_mode: CHỈ "live" hoặc "retroactive" (backlog dùng "live").',
             'release_outcome: "clean" hoặc "has_missed_reqs".',
-            'Schema: {"intent","project_match_id","project_name","project_type","task_id","title","entry_mode","stage","stage_label","duration_tier","est_hours","act_hours","missed_req_notes","release_outcome"}',
-          ].join('\n');
+            'Schema: {"intent","reply","project_match_id","project_name","project_type","task_id","title","entry_mode","stage","stage_label","duration_tier","est_hours","act_hours","missed_req_notes","release_outcome"}',
+          ].filter(Boolean).join('\n');
           try {
-            const res = await window.ps.askAi(parserPrompt, 'Strict JSON only');
+            const res = await window.ps.askAi(parserPrompt, petContext || 'Strict JSON only');
             const raw = String((res && (res.answer || res.text)) || '').trim();
             const m = raw.match(/\{[\s\S]*\}/);
             if (m) parsed = JSON.parse(m[0]);
           } catch (_) {}
         }
-        if (!parsed || (explicitBacklog && parsed.intent === 'chitchat')) parsed = offlineParseWorkChat(userMsg);
-        if (!parsed || parsed.intent === 'chitchat') return null;
+        if (!parsed || (explicitBacklog && parsed.intent === 'chitchat')) {
+          const offline = offlineParseWorkChat(userMsg);
+          if (offline && offline.intent !== 'chitchat') {
+            parsed = offline;
+          } else if (parsed && parsed.intent === 'chitchat') {
+            return { kind: 'chitchat', text: String(parsed.reply || '').trim() };
+          } else {
+            return null;
+          }
+        }
+        if (parsed.intent === 'chitchat') {
+          return { kind: 'chitchat', text: String(parsed.reply || '').trim() };
+        }
 
         // Guarantee explicit backlog intent is never misclassified as "Đang làm" (stage 1)
         const hasActHours = parsed.act_hours !== null && parsed.act_hours !== undefined && Number(parsed.act_hours) > 0;
@@ -2368,13 +2496,14 @@
 
         const saved = await MochiCoreBridge.ingestParsedChat(ingestPayload);
         if (saved && saved.ok === false) {
-          return `Mình chưa lưu được "${parsed.title}" vào Backlog do lỗi kết nối Core App (${saved.error || 'không rõ nguyên nhân'}). Cậu thử mở lại Theo dõi hoặc báo lỗi này giúp mình nhé!`;
+          return { kind: 'work_log', text: `Mình chưa lưu được "${parsed.title}" vào hệ thống do lỗi kết nối Core App (${saved.error || 'không rõ nguyên nhân'}). Cậu thử mở lại Theo dõi hoặc báo lỗi này giúp mình nhé!` };
         }
+        // Refresh full context in background without blocking the chat reply bubble.
         if (parsed.task_id || parsed.stage === -1) {
-          try { await MochiCoreBridge.getContext(); } catch (_) {}
-        }
-        if (parsed.stage === -1 && typeof MochiCoreBridge.listBacklog === 'function') {
-          try { await MochiCoreBridge.listBacklog({}); } catch (_) {}
+          const refreshPromise = MochiCoreBridge.getContext().catch(() => {});
+          if (parsed.stage === -1 && typeof MochiCoreBridge.listBacklog === 'function') {
+            refreshPromise.finally(() => { MochiCoreBridge.listBacklog({}).catch(() => {}); });
+          }
         }
         if (activeChatTask && parsed.task_id === activeChatTask.id) {
           activeChatTask = null;
@@ -2393,7 +2522,7 @@
         if (saved && saved.ask_next_step) {
           reply += ` Dự án ${parsed.project_name || 'này'} còn đầu việc tiếp theo không hay tạm dừng?`;
         }
-        return reply;
+        return { kind: 'work_log', text: reply };
       }
 
       async function onNudgeActionClick(nudge, action) {
@@ -4423,8 +4552,14 @@
         if (pet.focus_minutes) focusMinutes = Math.max(5, Math.min(25, Math.round(pet.focus_minutes / 5) * 5));
         focusEndEpoch = Number(pet.focus_end_ts || 0);
         focusTotalSec = Number(pet.focus_total_sec || 0);
+        const pausedSec = Number(pet.focus_paused_sec || 0);
+        if (pausedSec > 0 && focusEndEpoch <= 0) {
+          focusPausedRem = pausedSec;
+        } else if (focusEndEpoch > 0) {
+          focusPausedRem = 0;
+        }
         saveLocalFocus(focusMinutes, focusEndEpoch, focusTotalSec);
-        if (focusEndEpoch > Date.now() / 1000 && screen === 'main') {
+        if ((focusEndEpoch > Date.now() / 1000 || focusPausedRem > 0) && screen === 'main') {
           screen = 'focus';
         }
       }
@@ -4445,7 +4580,7 @@
         };
 
         // Auto-complete expired Pomodoro on status/any command
-        if (cmd !== 'focus_cancel' && p.focus_end_ts > 0 && Date.now() / 1000 >= p.focus_end_ts) {
+        if (cmd !== 'focus_cancel' && cmd !== 'focus_done' && cmd !== 'focus_pause' && cmd !== 'focus_resume' && p.focus_end_ts > 0 && Date.now() / 1000 >= p.focus_end_ts) {
           const mins = Math.max(5, Math.min(25, Math.round((p.focus_total_sec || 300) / 60)));
           const rw = focusReward(mins);
           p.focus_done++; p.coins += rw.coins; p.xp += rw.xp; p.mood = clamp(p.mood + 12);
@@ -4497,20 +4632,38 @@
           p.focus_end_ts = 0; p.focus_total_sec = 0;
           notice = 'Đã hủy Pomodoro.';
         } else if (cmd === 'focus_done') {
-          const m = Math.max(5, Math.min(25, Math.round((parseInt(arg, 10) || Math.round((p.focus_total_sec || 300) / 60) || p.focus_minutes || 5) / 5) * 5));
-          const rw = focusReward(m);
-          p.focus_done++; p.coins += rw.coins; p.xp += rw.xp; p.mood = clamp(p.mood + 12);
-          p.focus_end_ts = 0; p.focus_total_sec = 0;
-          notice = `Xong Pomodoro ${m}p! (+${rw.coins} Xu, +${rw.xp} XP)`;
+          if (p.focus_end_ts > 0 || (p.focus_paused_sec || 0) > 0) {
+            const m = Math.max(5, Math.min(25, Math.round((parseInt(arg, 10) || Math.round((p.focus_total_sec || 300) / 60) || p.focus_minutes || 5) / 5) * 5));
+            const rw = focusReward(m);
+            p.focus_done++; p.coins += rw.coins; p.xp += rw.xp; p.mood = clamp(p.mood + 12);
+            p.focus_end_ts = 0; p.focus_total_sec = 0; p.focus_paused_sec = 0;
+            notice = `Xong Pomodoro ${m}p! (+${rw.coins} Xu, +${rw.xp} XP)`;
+          }
         } else if (cmd === 'play') {
           const toks = arg.split(/\s+/);
-          const gname = toks.length >= 2 ? toks[0] : 'guess';
-          const pts = Math.max(0, Math.min(500, parseInt(toks[toks.length - 1] || '10', 10) || 0));
+          const gname = (toks.length >= 2 ? toks[0] : 'guess').toLowerCase();
+          const rawScore = Math.max(0, parseInt(toks[toks.length - 1] || '10', 10) || 0);
+          const pts = (() => {
+            if (gname === 'guess') return Math.min(50, rawScore);
+            if (gname === 'dino') return Math.min(60, rawScore * 2);
+            if (gname === 'catch' || gname === 'pop') return Math.min(60, rawScore);
+            if (gname === 'snake') return Math.min(80, rawScore * 2);
+            if (gname === 'flappy') return Math.min(80, rawScore * 3);
+            if (gname === '2048') return rawScore > 0 ? Math.min(60, Math.max(4, Math.floor(rawScore / 40))) : 0;
+            if (gname === 'tetris') return rawScore > 0 ? Math.min(80, Math.max(4, Math.floor(rawScore / 25))) : 0;
+            if (gname === 'sudoku') return rawScore > 0 ? 35 : 0;
+            if (gname === 'mines') return rawScore > 0 ? 30 : 0;
+            return Math.min(60, rawScore);
+          })();
           p.sleeping = false; p.mood = clamp(p.mood + Math.min(30, 8 + Math.floor(pts / 2)));
           p.energy = clamp(p.energy - 8);
-          const gxp = Math.max(4, Math.floor(pts / 3));
-          p.xp += gxp; p.coins += pts;
-          if (p['best_' + gname] !== undefined && pts > p['best_' + gname]) p['best_' + gname] = pts;
+          const gxp = pts > 0 ? Math.max(4, Math.floor(pts / 3)) : 2;
+          p.xp += gxp; p.coins = Math.max(0, (p.coins || 0) + pts);
+          if (gname === 'sudoku' || gname === 'mines') {
+            if (rawScore > 0) p['best_' + gname] = (p['best_' + gname] || 0) + 1;
+          } else if (p['best_' + gname] !== undefined && rawScore > p['best_' + gname]) {
+            p['best_' + gname] = rawScore;
+          }
           notice = `+${pts} Xu · +${gxp} XP` + progQ('play');
           const cPlay = ensureClientCultivation(p);
           if (cPlay.unlocked && pts > 0) {
@@ -4633,8 +4786,15 @@
           notice = p.sleeping ? `${p.name} đi ngủ rồi... Zzz` : `${p.name} đã tỉnh dậy!`;
         } else if (cmd === 'recall') {
           const d = p.travel_dest || 'Đà Lạt';
+          const gifts = {
+            'Đà Lạt': 'mang dâu tây & bánh tráng nướng về tặng cậu nè',
+            'Phú Quốc': 'mang nước mắm & ngọc trai lấp lánh về nè',
+            'Sapa': 'mang mây trắng & đồ nướng Sapa về cho cậu nè',
+            'Tokyo': 'mang mochi trà xanh & bùa may mắn Tokyo về nè',
+            'Đà Nẵng': 'mang quà biển Mỹ Khê về tặng cậu nè',
+          };
           p.traveling = false; p.travel_dest = ''; p.mood = 95; p.energy = 90; p.coins += 10;
-          notice = `${p.name} từ ${d} về nhà (+10 Xu)!`;
+          notice = `${p.name} từ ${d} về nhà, ${gifts[d] || 'mang quà kỷ niệm về nè'} (+10 Xu)!`;
         }
 
         if (cmd === 'cultivate_passive') {
@@ -4765,8 +4925,18 @@
         updateHud();
       }
 
-      async function runBackend(query) {
+      let _backendChain = Promise.resolve();
+      let _backendInFlight = 0;
+
+      function runBackend(query) {
+        const task = _backendChain.then(() => _execBackend(query)).catch(() => {});
+        _backendChain = task;
+        return task;
+      }
+
+      async function _execBackend(query) {
         if (window.ps && typeof window.ps.run === 'function') {
+          _backendInFlight += 1;
           try {
             const res = await window.ps.run(query);
             if (res && res.json && res.json.pet) {
@@ -4787,12 +4957,22 @@
               if (S.task_board) syncTaskBoardRoasts(S.task_board);
               if (S.pet && S.pet.cultivation && S.pet.cultivation.last_event) triggerCultEventFx(S.pet.cultivation.last_event);
               if (S.notice) showSpeech(S.notice);
+              if (typeof lcdDirty !== 'undefined') lcdDirty = true;
               updateHud();
+              if (typeof updateMiniPill === 'function') updateMiniPill();
               return;
             }
-          } catch (e) {}
+          } catch (e) {
+            console.warn('[Mochi Backend]', query, e);
+            showSpeech('⚠️ Chưa đồng bộ được máy chủ, thử lại sau nha!', 3200);
+            return;
+          } finally {
+            _backendInFlight = Math.max(0, _backendInFlight - 1);
+          }
+          return;
         }
         simBackend(query);
+        if (typeof lcdDirty !== 'undefined') lcdDirty = true;
       }
 
       function updateHud() {
@@ -9948,10 +10128,359 @@
           return;
         }
 
+        let travelQuoteIdx = 0;
+        let travelFlashUntil = 0;
+        let travelHopUntil = 0;
+        const TRAVEL_SCENES = {
+          'Phú Quốc': {
+            tag: 'BIỂN ĐẢO NGỌC',
+            skyTop: '#0284c7', skyMid: '#38bdf8', skyBot: '#bae6fd',
+            accent: '#0ea5e9', badge: '#f59e0b', kind: 'beach',
+            quotes: [
+              'Phú Quốc nắng vàng rực rỡ, Mochi đang tắm nắng & uống dừa nè! 🥥',
+              'Vừa chụp 100 tấm check-in cầu Hôn, để mang ngọc trai về cho cậu! 📸',
+              'Nước biển trong veo luôn á, cậu nhớ làm việc chăm chỉ rồi đi chơi nha~ 🌊'
+            ]
+          },
+          'Đà Nẵng': {
+            tag: 'BIỂN MỸ KHÊ',
+            skyTop: '#0369a1', skyMid: '#0ea5e9', skyBot: '#e0f2fe',
+            accent: '#0284c7', badge: '#fb7185', kind: 'beach',
+            quotes: [
+              'Đang dạo biển Mỹ Khê hóng gió mát rượi nè cậu ơi! 🏖️',
+              'Tối nay Mochi đi ngắm Cầu Rồng phun lửa rồi chụp ảnh gửi cậu! 🐉',
+              'Ăn hải sản no căng bụng, vui quá quên cả deadline luôn~ 😆'
+            ]
+          },
+          'Đà Lạt': {
+            tag: 'THÀNH PHỐ SƯƠNG MÙ',
+            skyTop: '#4c1d95', skyMid: '#db2777', skyBot: '#fbcfe8',
+            accent: '#ec4899', badge: '#f472b6', kind: 'dalat',
+            quotes: [
+              'Đà Lạt se lạnh chill xỉu, Mochi đang uống sữa đậu nành nóng nè! 🥛',
+              'Đồi thông mờ sương đẹp như tranh, mai anh đào nở rộ luôn á! 🌸',
+              'Đang gom dâu tây & bánh tráng nướng chuẩn bị mang về cho cậu! 🍓'
+            ]
+          },
+          'Sapa': {
+            tag: 'SĂN MÂY TÂY BẮC',
+            skyTop: '#1e3a8a', skyMid: '#3b82f6', skyBot: '#dbeafe',
+            accent: '#2563eb', badge: '#34d399', kind: 'sapa',
+            quotes: [
+              'Mochi đang đứng trên đỉnh Fansipan săn biển mây trắng xóa nè! ☁️',
+              'Trời lạnh teo mà đồ nướng Sapa thơm nức mũi luôn cậu ơi~ 🍢',
+              'Hít thở không khí núi rừng xong pin Mochi đầy 100% rồi! ⛰️'
+            ]
+          },
+          'Tokyo': {
+            tag: 'PHỐ HOA ANH ĐÀO',
+            skyTop: '#1e1b4b', skyMid: '#4338ca', skyBot: '#f9a8d4',
+            accent: '#6366f1', badge: '#f43f5e', kind: 'tokyo',
+            quotes: [
+              'Konbanwa! Mochi đang dạo cổng Torii dưới mưa hoa anh đào nè! ⛩️',
+              'Núi Phú Sĩ hôm nay siêu nét, Mochi chụp chục tấm làm bưu thiếp luôn! 🗻',
+              'Đang mua mochi trà xanh & bùa may mắn ở Tokyo về cho cậu đó! 🍵'
+            ]
+          }
+        };
+
+        function drawTravelPostcardScreen(now) {
+          const dest = S.pet.travel_dest || 'Đà Lạt';
+          const sc = TRAVEL_SCENES[dest] || TRAVEL_SCENES['Đà Lạt'];
+          const cardX = 16, cardY = 48, cardW = W - 32, cardH = H - 60;
+
+          // Sky gradient background inside postcard frame
+          const grad = ctx.createLinearGradient(0, cardY, 0, cardY + cardH);
+          grad.addColorStop(0, sc.skyTop);
+          grad.addColorStop(0.52, sc.skyMid);
+          grad.addColorStop(1, sc.skyBot);
+          ctx.fillStyle = grad;
+          ctx.fillRect(cardX, cardY, cardW, cardH);
+
+          // Postcard border
+          ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+          ctx.lineWidth = 3;
+          ctx.strokeRect(cardX + 1.5, cardY + 1.5, cardW - 3, cardH - 3);
+
+          // Top Postcard Banner + animated airplane + stamp
+          px(cardX, cardY, cardW, 40, 'rgba(15, 23, 42, 0.56)');
+          px(cardX, cardY + 40, cardW, 2, 'rgba(255, 255, 255, 0.25)');
+          ctx.fillStyle = '#ffffff';
+          ctx.font = `800 20px ${SANS}`;
+          ctx.fillText(`✈ POSTCARD · ${dest.toUpperCase()}`, cardX + 14, cardY + 27);
+
+          // Cute postage stamp badge on top-right
+          const stampX = cardX + cardW - 108, stampY = cardY + 6;
+          px(stampX, stampY, 94, 28, sc.badge);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([4, 3]);
+          ctx.strokeRect(stampX + 2, stampY + 2, 90, 24);
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#0f172a';
+          ctx.font = `900 12px ${SANS}`;
+          ctx.fillText(sc.tag.slice(0, 14), stampX + 8, stampY + 18);
+
+          // Animated drifting clouds
+          const cloudShift = (now * 0.018) % (cardW + 120);
+          for (let c = 0; c < 3; c++) {
+            const cx = cardX + ((cloudShift + c * 210) % (cardW + 100)) - 60;
+            const cy = cardY + 66 + (c % 2) * 26;
+            px(cx, cy, 56, 14, 'rgba(255,255,255,0.68)');
+            px(cx + 12, cy - 8, 30, 10, 'rgba(255,255,255,0.78)');
+          }
+
+          // Destination-specific pixel scenery
+          const groundY = cardY + 242;
+          if (sc.kind === 'beach') {
+            // Warm glowing sun
+            const sunPulse = 22 + Math.sin(now * 0.004) * 2;
+            ctx.fillStyle = 'rgba(253, 224, 71, 0.28)';
+            ctx.beginPath(); ctx.arc(cardX + cardW - 86, cardY + 96, sunPulse + 10, 0, Math.PI * 2); ctx.fill();
+            ctx.fillStyle = '#fde047';
+            ctx.beginPath(); ctx.arc(cardX + cardW - 86, cardY + 96, sunPulse, 0, Math.PI * 2); ctx.fill();
+
+            // Sparkling ocean
+            px(cardX, groundY - 46, cardW, 48, '#0284c7');
+            for (let w = 0; w < 9; w++) {
+              const wx = cardX + 20 + ((w * 72 + Math.sin(now * 0.003 + w) * 14) % (cardW - 50));
+              const wy = groundY - 38 + (w % 3) * 11;
+              px(wx, wy, 28, 4, 'rgba(224, 242, 254, 0.72)');
+            }
+            // Golden sand beach
+            px(cardX, groundY, cardW, cardH - (groundY - cardY), '#fde68a');
+            px(cardX, groundY, cardW, 6, '#fcd34d');
+
+            // Swaying pixel palm tree on right
+            const sway = Math.sin(now * 0.0028) * 5;
+            const pxBase = cardX + cardW - 92;
+            px(pxBase, groundY - 98, 12, 98, '#92400e');
+            px(pxBase - 32 + sway, groundY - 108, 36, 10, '#16a34a');
+            px(pxBase + 8 + sway, groundY - 110, 38, 10, '#22c55e');
+            px(pxBase - 22 + sway, groundY - 120, 56, 12, '#15803d');
+
+            // Cute striped beach umbrella on left
+            px(cardX + 68, groundY - 76, 5, 76, '#f8fafc');
+            px(cardX + 38, groundY - 88, 66, 16, '#fb7185');
+            px(cardX + 52, groundY - 88, 16, 16, '#ffffff');
+            px(cardX + 82, groundY - 88, 16, 16, '#ffffff');
+          } else if (sc.kind === 'dalat') {
+            // Misty pine hills
+            ctx.fillStyle = '#312e81';
+            ctx.beginPath();
+            ctx.moveTo(cardX, groundY);
+            ctx.lineTo(cardX + 140, groundY - 90);
+            ctx.lineTo(cardX + 320, groundY - 36);
+            ctx.lineTo(cardX + 490, groundY - 102);
+            ctx.lineTo(cardX + cardW, groundY - 24);
+            ctx.lineTo(cardX + cardW, groundY);
+            ctx.closePath();
+            ctx.fill();
+
+            // Meadow
+            px(cardX, groundY, cardW, cardH - (groundY - cardY), '#166534');
+            px(cardX, groundY, cardW, 7, '#22c55e');
+
+            // Pine trees & cozy wooden cabin
+            for (let t = 0; t < 4; t++) {
+              const tx = cardX + 42 + t * 56;
+              px(tx + 8, groundY - 22, 6, 22, '#78350f');
+              px(tx, groundY - 46, 22, 26, '#14532d');
+              px(tx + 4, groundY - 62, 14, 18, '#15803d');
+            }
+            const cabX = cardX + cardW - 140;
+            px(cabX, groundY - 58, 86, 58, '#92400e');
+            px(cabX - 8, groundY - 74, 102, 18, '#be123c');
+            px(cabX + 16, groundY - 40, 22, 20, '#fef08a');
+            px(cabX + 52, groundY - 36, 20, 36, '#451a03');
+
+            // Drifting pink sakura petals
+            for (let p = 0; p < 10; p++) {
+              const pxp = cardX + ((p * 67 + now * 0.03) % (cardW - 16));
+              const pyp = cardY + 50 + ((p * 39 + now * 0.025) % 190);
+              px(pxp, pyp, 6, 4, '#f9a8d4');
+            }
+          } else if (sc.kind === 'sapa') {
+            // Layered terraced mountains + sea of clouds
+            ctx.fillStyle = '#1e40af';
+            ctx.beginPath();
+            ctx.moveTo(cardX, groundY);
+            ctx.lineTo(cardX + 170, groundY - 118);
+            ctx.lineTo(cardX + 350, groundY - 48);
+            ctx.lineTo(cardX + 510, groundY - 126);
+            ctx.lineTo(cardX + cardW, groundY - 42);
+            ctx.lineTo(cardX + cardW, groundY);
+            ctx.closePath();
+            ctx.fill();
+            // Snow/mist caps
+            px(cardX, groundY - 26, cardW, 28, 'rgba(255,255,255,0.48)');
+            px(cardX, groundY, cardW, cardH - (groundY - cardY), '#15803d');
+            px(cardX, groundY, cardW, 8, '#4ade80');
+            // Campfire / grill glow on right
+            const gx = cardX + cardW - 110;
+            px(gx, groundY - 10, 28, 10, '#78350f');
+            px(gx + 6, groundY - 24 - Math.round(Math.abs(Math.sin(now * 0.01)) * 6), 16, 16, '#fb923c');
+            px(gx + 10, groundY - 20, 8, 10, '#fde047');
+          } else {
+            // Tokyo: Mt Fuji silhouette + glowing Torii gate + sakura
+            ctx.fillStyle = '#312e81';
+            ctx.beginPath();
+            ctx.moveTo(cardX + 180, groundY);
+            ctx.lineTo(cardX + 330, groundY - 128);
+            ctx.lineTo(cardX + 380, groundY - 128);
+            ctx.lineTo(cardX + 530, groundY);
+            ctx.closePath();
+            ctx.fill();
+            // Snow cap on Mt Fuji
+            ctx.fillStyle = '#f8fafc';
+            ctx.beginPath();
+            ctx.moveTo(cardX + 292, groundY - 96);
+            ctx.lineTo(cardX + 330, groundY - 128);
+            ctx.lineTo(cardX + 380, groundY - 128);
+            ctx.lineTo(cardX + 418, groundY - 96);
+            ctx.lineTo(cardX + 382, groundY - 88);
+            ctx.lineTo(cardX + 355, groundY - 98);
+            ctx.lineTo(cardX + 328, groundY - 88);
+            ctx.closePath();
+            ctx.fill();
+
+            px(cardX, groundY, cardW, cardH - (groundY - cardY), '#334155');
+            px(cardX, groundY, cardW, 6, '#f472b6');
+
+            // Red Torii gate on right
+            const tx = cardX + cardW - 135;
+            px(tx, groundY - 82, 12, 82, '#e11d48');
+            px(tx + 68, groundY - 82, 12, 82, '#e11d48');
+            px(tx - 12, groundY - 94, 104, 14, '#be123c');
+            px(tx - 4, groundY - 68, 88, 10, '#e11d48');
+
+            for (let p = 0; p < 12; p++) {
+              const pxp = cardX + ((p * 59 + now * 0.032) % (cardW - 14));
+              const pyp = cardY + 46 + ((p * 41 + now * 0.028) % 192);
+              px(pxp, pyp, 6, 4, '#fbcfe8');
+            }
+          }
+
+          // Animated Vacationing Mochi in the scene!
+          const hopY = now < travelHopUntil ? -Math.abs(Math.sin((travelHopUntil - now) * 0.015)) * 22 : Math.sin(now * 0.004) * 4;
+          const mochiX = cardX + 200;
+          const mochiY = groundY - 34 + hopY;
+          drawMochi(mochiX, mochiY, now, now < travelHopUntil, 'idle');
+
+          // Cute pixel sunglasses + mini travel camera badge on Mochi
+          px(mochiX - 24, mochiY - 36, 18, 10, '#0f172a');
+          px(mochiX + 6, mochiY - 36, 18, 10, '#0f172a');
+          px(mochiX - 6, mochiY - 34, 12, 4, '#0f172a');
+          px(mochiX - 20, mochiY - 34, 6, 3, '#38bdf8');
+          px(mochiX + 10, mochiY - 34, 6, 3, '#38bdf8');
+
+          // Tapping Mochi triggers Check-in!
+          touchHotspots.push({
+            id: 'travel_mochi',
+            x: mochiX - 50,
+            y: mochiY - 64,
+            w: 100,
+            h: 96,
+            action: () => {
+              travelQuoteIdx = (travelQuoteIdx + 1) % sc.quotes.length;
+              travelFlashUntil = performance.now() + 260;
+              travelHopUntil = performance.now() + 700;
+              sfx('click');
+              spawnParticles(mochiX, mochiY - 24, 'spark', 10);
+              showSpeech(sc.quotes[travelQuoteIdx], 5200);
+            }
+          });
+
+          // Camera flash burst when checking in
+          if (now < travelFlashUntil) {
+            const alpha = Math.min(0.65, (travelFlashUntil - now) / 260);
+            ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+            ctx.fillRect(cardX, cardY + 40, cardW, cardH - 40);
+          }
+
+          // Story quote banner above action dock
+          const dockY = cardY + cardH - 118;
+          px(cardX + 14, dockY - 8, cardW - 28, 114, 'rgba(15, 23, 42, 0.86)');
+          ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(cardX + 15, dockY - 7, cardW - 30, 112);
+
+          const activeQuote = sc.quotes[travelQuoteIdx % sc.quotes.length];
+          ctx.fillStyle = '#fef08a';
+          ctx.font = `700 15px ${SANS}`;
+          ctx.fillText(activeQuote.slice(0, 56), cardX + 28, dockY + 20);
+          if (activeQuote.length > 56) {
+            ctx.fillText(activeQuote.slice(56, 112), cardX + 28, dockY + 40);
+          }
+
+          // 3 joyful interactive action buttons inside the postcard dock
+          const btnY = dockY + 52;
+          const btnH = 44;
+          const gap = 10;
+          const bw1 = 152, bw2 = 148, bw3 = cardW - 56 - bw1 - bw2 - gap * 2;
+          const btns = [
+            {
+              id: 'travel_checkin',
+              x: cardX + 28,
+              y: btnY,
+              w: bw1,
+              h: btnH,
+              bg: '#0284c7',
+              label: '📸 Check-in',
+              action: () => {
+                travelQuoteIdx = (travelQuoteIdx + 1) % sc.quotes.length;
+                travelFlashUntil = performance.now() + 260;
+                travelHopUntil = performance.now() + 700;
+                sfx('click');
+                spawnParticles(mochiX, mochiY - 24, 'spark', 10);
+                showSpeech(sc.quotes[travelQuoteIdx], 5200);
+              }
+            },
+            {
+              id: 'travel_heart',
+              x: cardX + 28 + bw1 + gap,
+              y: btnY,
+              w: bw2,
+              h: btnH,
+              bg: '#db2777',
+              label: '💌 Thả tim',
+              action: () => {
+                travelHopUntil = performance.now() + 750;
+                sfx('gift');
+                spawnParticles(mochiX, mochiY - 30, 'heart', 12);
+                showSpeech(`${S.pet.name}: Nhận được tim của cậu rồi, yêu xỉu luôn á! ♥`, 4200);
+              }
+            },
+            {
+              id: 'travel_recall',
+              x: cardX + 28 + bw1 + bw2 + gap * 2,
+              y: btnY,
+              w: bw3,
+              h: btnH,
+              bg: '#059669',
+              label: '🏠 Gọi về nhà (+10 Xu)',
+              action: () => {
+                sfx('win');
+                spawnParticles(mochiX, mochiY - 20, 'spark', 14);
+                runBackend('recall');
+              }
+            }
+          ];
+
+          for (const b of btns) {
+            touchHotspots.push(b);
+            const hov = hoveredHotspotId === b.id;
+            px(b.x, b.y, b.w, b.h, hov ? '#ffffff' : b.bg);
+            px(b.x, b.y + b.h - 4, b.w, 4, 'rgba(0,0,0,0.28)');
+            ctx.fillStyle = hov ? '#0f172a' : '#ffffff';
+            ctx.font = `800 15px ${SANS}`;
+            const tw = ctx.measureText(b.label).width;
+            ctx.fillText(b.label, b.x + Math.max(8, (b.w - tw) / 2), b.y + 27);
+          }
+        }
+
         if (S.pet.traveling) {
-          drawTouchMenu(`✈ DU LỊCH: ${S.pet.travel_dest || 'Đà Lạt'}`, '#0ea5e9', [
-            { title: `✈ Gọi ${S.pet.name} về nhà`, right: '+10 Xu', badgeCol: '#38bdf8', action: () => { sfx('win'); runBackend('recall'); } },
-          ], [{ text: `${S.pet.name} đang đi chơi xa!`, hi: true }]);
+          drawTravelPostcardScreen(now);
           drawInScreenSpeech(now);
           return;
         }
@@ -10432,7 +10961,7 @@
           if (sudGrid.every((v, i) => v === sudSol[i])) {
             sudWon = true;
             S.pet.best_sudoku = (S.pet.best_sudoku || 0) + 1;
-            runBackend(`play sudoku ${S.pet.best_sudoku}`);
+            runBackend('play sudoku 1');
           }
         }
         lcdDirty = true;
@@ -10613,7 +11142,7 @@
           minWon = true; sfx('win');
           clearSavedGame('mines');
           S.pet.best_mines = (S.pet.best_mines || 0) + 1;
-          runBackend(`play mines ${S.pet.best_mines}`);
+          runBackend('play mines 1');
         }
       }
 
@@ -10803,7 +11332,7 @@
           data = { tetBoard, tetCur, tetNext, tetScore, tetLines, tetOver, tetAcc };
         } else if (id === 'mines' && !minOver && !minWon && minInit) {
           data = { MIN_W, MIN_H, MIN_TOTAL, minGridPreset, minDiffPreset, minMines, minRev, minFlags, minNums, minInit, minWon, minOver, minBoomIdx };
-        } else if (id === 'snake' && snakeBody.length) {
+        } else if (id === 'snake' && snakeRun && snakeBody.length) {
           data = { snakeBody, snakeDir, snakeNextDir, snakeFood, snakeScore, snakeTickAcc };
         }
         if (!data) { clearSavedGame(id); return false; }
@@ -11295,9 +11824,11 @@
           focusEndEpoch = Date.now() / 1000 + focusPausedRem;
           focusPausedRem = 0;
           saveLocalFocus(focusMinutes, focusEndEpoch, focusTotalSec);
+          runBackend('focus_resume');
         } else if (focusEndEpoch > 0) {
           focusPausedRem = Math.max(1, focusEndEpoch - Date.now() / 1000);
           focusEndEpoch = 0;
+          runBackend('focus_pause');
         }
         lcdDirty = true;
       }
@@ -11330,8 +11861,6 @@
         saveLocalFocus(focusMinutes, 0, 0);
         screen = 'happy'; animUntil = performance.now() + 1400;
         sfx('win'); spawnParticles(petX, 240, 'spark', 14);
-        const rw = focusReward(mins);
-        sendDesktopNotify(`Pomodoro ${mins}p hoàn thành! 🎉`, `${S.pet.name} đã xong phiên tập trung (+${rw.coins} Xu, +${rw.xp} XP)`);
         runBackend(`focus_done ${mins}`);
       }
 
@@ -11658,11 +12187,23 @@
         chatScroll = 0;
         lastLcdDraw = 0;
 
-        // Natural Language Work Task Parser (intent-gated: casual chat still flows to normal Mochi AI!)
+        const musicCtx = musicState && musicState.playing
+          ? `Máy đang phát nhạc: ${musicState.title || musicState.player}${musicState.artist ? ' - ' + musicState.artist : ''}.`
+          : (manualMusicChill ? 'Mochi đang đeo tai nghe chill.' : '');
+
+        const petContext = [
+          `Ngữ cảnh nền (CHỈ nhắc tới nếu người dùng hỏi hoặc thật sự liên quan, KHÔNG tự ý lôi ra nói):`,
+          `Thú ảo ${S.pet.name} (LV ${S.pet.level}, No ${S.pet.hunger}%, Vui ${S.pet.mood}%, ${S.pet.coins} Xu).`,
+          S.task_board.latest_task ? `Task gần nhất trên Task Board: "${S.task_board.latest_task}" (tháng này ${S.task_board.count} task, ${S.task_board.total_act}h).` : '',
+          musicCtx
+        ].filter(Boolean).join(' ');
+
+        // Natural Language Work Task Parser (single-pass: returns chitchat reply directly if not a work_log!)
+        let inlineChitchatReply = '';
         try {
-          const workReply = await tryParseAndIngestWorkChat(text);
-          if (workReply) {
-            chatHistory.push({ role: 'mochi', text: workReply });
+          const parsedRes = await tryParseAndIngestWorkChat(text, petContext);
+          if (parsedRes && parsedRes.kind === 'work_log' && parsedRes.text) {
+            chatHistory.push({ role: 'mochi', text: parsedRes.text });
             if (chatHistory.length > 16) chatHistory = chatHistory.slice(-16);
             chatBusy = false;
             sfx('win');
@@ -11670,6 +12211,8 @@
             lastLcdDraw = 0; lcdDirty = true;
             if (chatOpen && screen === 'chat') chatInput.focus({ preventScroll: true });
             return;
+          } else if (parsedRes && parsedRes.kind === 'chitchat' && parsedRes.text) {
+            inlineChitchatReply = parsedRes.text;
           }
         } catch (err) {
           if (detectWorkChatHeuristic(text)) {
@@ -11682,17 +12225,6 @@
             return;
           }
         }
-
-        const musicCtx = musicState && musicState.playing
-          ? `Máy đang phát nhạc: ${musicState.title || musicState.player}${musicState.artist ? ' - ' + musicState.artist : ''}.`
-          : (manualMusicChill ? 'Mochi đang đeo tai nghe chill.' : '');
-
-        const petContext = [
-          `Ngữ cảnh nền (CHỈ nhắc tới nếu người dùng hỏi hoặc thật sự liên quan, KHÔNG tự ý lôi ra nói):`,
-          `Thú ảo ${S.pet.name} (LV ${S.pet.level}, No ${S.pet.hunger}%, Vui ${S.pet.mood}%, ${S.pet.coins} Xu).`,
-          S.task_board.latest_task ? `Task gần nhất trên Task Board: "${S.task_board.latest_task}" (tháng này ${S.task_board.count} task, ${S.task_board.total_act}h).` : '',
-          musicCtx
-        ].filter(Boolean).join(' ');
 
         const CHAT_PREF_KEY = 'pocket_pet_chat_pref_v1';
         let chatPref = { summary: '', turnsSinceLearn: 0, lastLearnAt: 0 };
@@ -11716,15 +12248,15 @@
           `User: "${text}"`
         ].filter(Boolean).join('\n');
 
-        let reply = '';
-        if (window.ps && typeof window.ps.askAi === 'function') {
+        let reply = inlineChitchatReply;
+        if (!reply && window.ps && typeof window.ps.askAi === 'function') {
           try {
             const res = await window.ps.askAi(prompt, petContext);
             if (res && res.answer) reply = String(res.answer).trim();
           } catch (e) {
             reply = 'Ối, mình chưa nối được AI của app. Kiểm tra lại AI Settings nha!';
           }
-        } else {
+        } else if (!reply) {
           const low = text.toLowerCase();
           if (low.includes('chào') || low.includes('hi') || low.includes('hello')) {
             reply = `Chào bạn! ${S.pet.name} đang có ${S.pet.coins} Xu và sẵn sàng đồng hành cùng bạn nè ♥`;
@@ -12011,7 +12543,7 @@
           }
           return;
         }
-        if (S.pet.traveling && screen === 'main') { sfx('win'); runBackend('recall'); return; }
+        if (S.pet.traveling && screen === 'main') { return; }
         if (screen !== 'main') return;
         if (showMusicDeck()) return;
         if (giftAvailable && lx < 180 && ly > 240) { giftAvailable = false; sfx('gift'); spawnParticles(128, 300, 'spark', 12); runBackend('gift'); return; }
@@ -12030,41 +12562,64 @@
       const camera = new THREE.PerspectiveCamera(32, initW / initH, 0.1, 100);
       camera.position.set(0.22, 0.08, 9.2);
 
-      const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+      let renderer = null;
+      let _webglContextLost = false;
+      try {
+        renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'default', failIfMajorPerformanceCaveat: false });
+      } catch (_e1) {
+        try {
+          renderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+        } catch (e2) {
+          throw new Error('Trình duyệt/GPU không hỗ trợ WebGL: ' + (e2 && e2.message ? e2.message : e2));
+        }
+      }
       renderer.setClearColor(0x000000, 0);
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
       renderer.setSize(initW, initH);
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.02;
       renderer.outputColorSpace = THREE.SRGBColorSpace;
-      renderer.shadowMap.enabled = true;
-      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      try {
+        renderer.shadowMap.enabled = true;
+        renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      } catch (_) {}
+      renderer.domElement.addEventListener('webglcontextlost', (e) => {
+        e.preventDefault();
+        _webglContextLost = true;
+      }, false);
+      renderer.domElement.addEventListener('webglcontextrestored', () => {
+        _webglContextLost = false;
+      }, false);
       stageEl.appendChild(renderer.domElement);
 
       // Office HDRI Environment Map (bright vibrant shell, paired with anti-glare LCD glass!)
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const envScene = new THREE.Scene();
-      envScene.background = new THREE.Color(0x2d323b);
-      const addHdrPanel = (w, h, r, g, b, pos, rot) => {
-        const m = new THREE.Mesh(
-          new THREE.PlaneGeometry(w, h),
-          new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(r, g, b), side: THREE.DoubleSide })
-        );
-        m.position.set(...pos); m.rotation.set(...rot); envScene.add(m);
-      };
-      addHdrPanel(10, 7, 2.2, 2.45, 2.85, [-9.5, 4.2, 6.2], [0, Math.PI / 3.1, 0]);
-      for (let i = -2; i <= 2; i++) addHdrPanel(10.2, 0.28, 0.30, 0.33, 0.37, [-9.2, 4.2 + i * 1.25, 6.1], [0, Math.PI / 3.1, 0]);
-      addHdrPanel(5.8, 4.2, 1.35, 1.48, 1.68, [-5.6, 4.6, 9.8], [0.22, 0.44, 0]);
-      for (let i = -2; i <= 2; i++) addHdrPanel(6.0, 0.24, 0.16, 0.18, 0.22, [-5.5, 4.6 + i * 0.80, 9.6], [0.22, 0.44, 0]);
-      addHdrPanel(9, 2.2, 2.2, 2.12, 1.95, [-2.5, 9.5, 3.0], [Math.PI / 2, 0, 0]);
-      addHdrPanel(9, 2.2, 2.0, 1.94, 1.82, [5.5, 9.5, -1.0], [Math.PI / 2, 0, 0]);
-      addHdrPanel(6.5, 0.9, 1.25, 1.22, 1.15, [4.2, 5.8, 9.4], [0.42, -0.32, -0.18]);
-      addHdrPanel(7, 5, 0.95, 1.05, 1.25, [10.0, 1.5, 4.5], [0, -Math.PI / 2.4, 0]);
-      addHdrPanel(12, 4.5, 0.46, 0.49, 0.54, [0.0, 1.2, 12.2], [0, 0, 0]);
-      addHdrPanel(12, 2.5, 0.36, 0.39, 0.42, [2.0, -4.2, 10.5], [0, 0, 0]);
-      addHdrPanel(24, 24, 0.48, 0.40, 0.32, [0, -8.5, 0], [-Math.PI / 2, 0, 0]);
-      scene.environment = pmrem.fromScene(envScene, 0.022).texture;
-      pmrem.dispose();
+      try {
+        const pmrem = new THREE.PMREMGenerator(renderer);
+        const envScene = new THREE.Scene();
+        envScene.background = new THREE.Color(0x2d323b);
+        const addHdrPanel = (w, h, r, g, b, pos, rot) => {
+          const m = new THREE.Mesh(
+            new THREE.PlaneGeometry(w, h),
+            new THREE.MeshBasicMaterial({ color: new THREE.Color().setRGB(r, g, b), side: THREE.DoubleSide })
+          );
+          m.position.set(...pos); m.rotation.set(...rot); envScene.add(m);
+        };
+        addHdrPanel(10, 7, 2.2, 2.45, 2.85, [-9.5, 4.2, 6.2], [0, Math.PI / 3.1, 0]);
+        for (let i = -2; i <= 2; i++) addHdrPanel(10.2, 0.28, 0.30, 0.33, 0.37, [-9.2, 4.2 + i * 1.25, 6.1], [0, Math.PI / 3.1, 0]);
+        addHdrPanel(5.8, 4.2, 1.35, 1.48, 1.68, [-5.6, 4.6, 9.8], [0.22, 0.44, 0]);
+        for (let i = -2; i <= 2; i++) addHdrPanel(6.0, 0.24, 0.16, 0.18, 0.22, [-5.5, 4.6 + i * 0.80, 9.6], [0.22, 0.44, 0]);
+        addHdrPanel(9, 2.2, 2.2, 2.12, 1.95, [-2.5, 9.5, 3.0], [Math.PI / 2, 0, 0]);
+        addHdrPanel(9, 2.2, 2.0, 1.94, 1.82, [5.5, 9.5, -1.0], [Math.PI / 2, 0, 0]);
+        addHdrPanel(6.5, 0.9, 1.25, 1.22, 1.15, [4.2, 5.8, 9.4], [0.42, -0.32, -0.18]);
+        addHdrPanel(7, 5, 0.95, 1.05, 1.25, [10.0, 1.5, 4.5], [0, -Math.PI / 2.4, 0]);
+        addHdrPanel(12, 4.5, 0.46, 0.49, 0.54, [0.0, 1.2, 12.2], [0, 0, 0]);
+        addHdrPanel(12, 2.5, 0.36, 0.39, 0.42, [2.0, -4.2, 10.5], [0, 0, 0]);
+        addHdrPanel(24, 24, 0.48, 0.40, 0.32, [0, -8.5, 0], [-Math.PI / 2, 0, 0]);
+        scene.environment = pmrem.fromScene(envScene, 0.022).texture;
+        pmrem.dispose();
+      } catch (envErr) {
+        console.warn('[Mochi HDRI fallback]', envErr);
+      }
 
       scene.add(new THREE.HemisphereLight(0xf3f7ff, 0x8a7564, 0.55));
       const winLight = new THREE.DirectionalLight(0xfffcf5, 1.08);
@@ -16522,7 +17077,7 @@
             if (cacti[i] >= 92 && cacti[i] <= 172 && dinoY < 64) {
               dinoRun = false; sfx('fail');
               screen = 'happy'; animUntil = now + 1200;
-              runBackend(`play dino ${dinoScore * 2}`); updateHud(); break;
+              runBackend(`play dino ${dinoScore}`); break;
             }
             if (cacti[i] < -36) { cacti.splice(i, 1); dinoScore++; sfx('click'); }
           }
@@ -16543,7 +17098,7 @@
           }
           if (now >= catchEndAt) {
             catchRun = false; screen = 'happy'; animUntil = now + 1200;
-            runBackend(`play catch ${catchScore}`); updateHud();
+            runBackend(`play catch ${catchScore}`);
           }
         } else if (screen === 'pop' && popRun) {
           if (popStars.length < 3 && Math.random() < dt * 3.5) {
@@ -16551,7 +17106,7 @@
           }
           if (now >= popEndAt) {
             popRun = false; screen = 'happy'; animUntil = now + 1200;
-            runBackend(`play pop ${popScore}`); updateHud();
+            runBackend(`play pop ${popScore}`);
           }
         } else if (screen === 'snake' && snakeRun) {
           const stepSec = Math.max(0.075, 0.145 - snakeScore * 0.0022);
@@ -16565,9 +17120,10 @@
             const hitSelf = snakeBody.some((s, idx) => idx < snakeBody.length - 1 && s.x === nx && s.y === ny);
             if (hitWall || hitSelf) {
               snakeRun = false; sfx('fail');
+              clearSavedGame('snake');
               if (snakeScore > (S.pet.best_snake || 0)) S.pet.best_snake = snakeScore;
               screen = 'happy'; animUntil = now + 1200;
-              runBackend(`play snake ${snakeScore * 2}`); updateHud();
+              runBackend(`play snake ${snakeScore}`);
             } else {
               snakeBody.unshift({ x: nx, y: ny }); lcdDirty = true;
               if (nx === snakeFood.x && ny === snakeFood.y) {
@@ -16607,7 +17163,7 @@
               flappyRun = false; flappyStarted = false; sfx('fail');
               if (flappyScore > (S.pet.best_flappy || 0)) S.pet.best_flappy = flappyScore;
               screen = 'happy'; animUntil = now + 1200;
-              runBackend(`play flappy ${flappyScore * 3}`); updateHud();
+              runBackend(`play flappy ${flappyScore}`);
             }
           }
         }
@@ -16788,7 +17344,7 @@
         });
 
         deviceGroup.visible = !petOnlyMode && !miniPillMode;
-        renderer.render(scene, camera);
+        if (!_webglContextLost && renderer) renderer.render(scene, camera);
         if (petOnlyMode && !miniPillMode && petOnlyCanvas) {
           const origCtx = ctx;
           ctx = petOnlyCanvas.getContext('2d');
@@ -17053,6 +17609,10 @@
       setInterval(checkDailyCheckinClock, 30000);
       setInterval(checkHydrationReminder, 15000);
       setInterval(updateMiniPill, 1000);
+      setInterval(() => {
+        const inMiniGame = ['snake', 'tetris', 'dino', 'flappy', 'catch', 'pop', 'g2048', 'sudoku', 'mines', 'guess'].includes(screen);
+        if (!inMiniGame && _backendInFlight === 0) runBackend('status');
+      }, 60000);
       (function setupResizeBoundsHint() {
         const overlay = document.getElementById('resizeBoundsOverlay');
         const pill = document.getElementById('resizeSizePill');

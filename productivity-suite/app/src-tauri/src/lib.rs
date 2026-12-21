@@ -48,6 +48,7 @@ struct AppState {
     usage: Arc<Mutex<UsageStore>>,
     tab_bridge: TabBridge,
     core_engine: Arc<Mutex<core_engine::CoreEngine>>,
+    latest_clipboard: Arc<Mutex<Option<core_clipboard::ClipboardSnapshot>>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1744,13 +1745,24 @@ async fn search_local_files(query: String) -> Vec<LocalFileMatch> {
 }
 
 #[tauri::command]
-async fn get_context_suggestions(query: Option<String>) -> Vec<ContextSuggestion> {
-    tauri::async_runtime::spawn_blocking(move || {
+async fn get_context_suggestions(
+    query: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<Vec<ContextSuggestion>, String> {
+    let cached_snap = if query.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        state.latest_clipboard.lock().ok().and_then(|g| g.clone())
+    } else {
+        None
+    };
+    Ok(tauri::async_runtime::spawn_blocking(move || {
         if let Some(q) = query {
             let trimmed = q.trim();
             if !trimmed.is_empty() {
                 return core_context::detect_clipboard_suggestions(trimmed, None);
             }
+        }
+        if let Some(snap) = cached_snap {
+            return core_context::detect_clipboard_suggestions(&snap.plain, snap.html.as_deref());
         }
         let Ok(snap) = core_clipboard::read_clipboard() else {
             return Vec::new();
@@ -1758,7 +1770,7 @@ async fn get_context_suggestions(query: Option<String>) -> Vec<ContextSuggestion
         core_context::detect_clipboard_suggestions(&snap.plain, snap.html.as_deref())
     })
     .await
-    .unwrap_or_default()
+    .unwrap_or_default())
 }
 
 #[tauri::command]
@@ -3270,8 +3282,9 @@ fn schedule_linux_focus_grab(app: &AppHandle, win: &tauri::WebviewWindow, _event
                 }
                 activate_x11_window_by_id(xid);
                 if idx >= 1 && !is_x11_window_focused(xid) {
-                    let _ = Command::new("xdotool")
-                        .args(["windowactivate", &xid.to_string()])
+                    let _ = Command::new("timeout")
+                        .args(["-k", "0.05", "0.15", "xdotool", "windowactivate", &xid.to_string()])
+                        .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
                         .status();
@@ -3282,7 +3295,7 @@ fn schedule_linux_focus_grab(app: &AppHandle, win: &tauri::WebviewWindow, _event
                         return;
                     }
                     if let Some(w) = app_main.get_webview_window("main") {
-                        if w.is_visible().unwrap_or(false) {
+                        if w.is_visible().unwrap_or(false) && !is_x11_window_focused(xid) {
                             let _ = w.set_focus();
                             grab_gtk_webview_focus(&w);
                             let _ = app_main.emit("window-focused", ());
@@ -3313,7 +3326,9 @@ fn toggle_main_window(app: &AppHandle) {
             let my_epoch = state.show_epoch.fetch_add(1, Ordering::SeqCst) + 1;
             let _ = win.set_skip_taskbar(true);
             let _ = win.set_visible_on_all_workspaces(true);
-            let _ = win.unminimize();
+            if win.is_minimized().unwrap_or(false) {
+                let _ = win.unminimize();
+            }
             position_on_cursor_monitor(&win);
             let _ = win.show();
             let _ = win.set_always_on_top(true);
@@ -3681,31 +3696,69 @@ fn is_sensitive_source_app(source: Option<&str>) -> bool {
     .any(|kw| lower.contains(kw))
 }
 
-fn start_clipboard_watcher(app_handle: AppHandle, history: Arc<Mutex<HistoryStore>>) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(Duration::from_millis(800));
-        let mut changed = false;
+fn start_clipboard_watcher(
+    app_handle: AppHandle,
+    history: Arc<Mutex<HistoryStore>>,
+    latest_clipboard: Arc<Mutex<Option<core_clipboard::ClipboardSnapshot>>>,
+) {
+    std::thread::spawn(move || {
+        let mut ignored_sensitive_text: Option<String> = None;
+        let mut ignored_sensitive_img: Option<(usize, usize, usize)> = None;
+        let mut last_raw_img_sig: Option<(usize, usize, u64)> = None;
+        loop {
+            std::thread::sleep(Duration::from_millis(800));
+            let mut changed = false;
 
-        if let Ok(Some(img)) = core_clipboard::read_clipboard_image() {
-            let source = get_active_window_app_name();
-            if !is_sensitive_source_app(source.as_deref()) {
-                if let Ok(mut store) = history.lock() {
-                    changed = store.record_image_with_source(&img.png_bytes, img.width, img.height, source);
-                }
-            }
-        } else if let Ok(snap) = core_clipboard::read_clipboard() {
-            if !snap.plain.trim().is_empty() {
+            if let Ok(Some(img)) = core_clipboard::read_clipboard_image_if_new(&mut last_raw_img_sig) {
+                let sig = (img.png_bytes.len(), img.width, img.height);
                 let source = get_active_window_app_name();
-                if !is_sensitive_source_app(source.as_deref()) {
+                if is_sensitive_source_app(source.as_deref()) {
+                    ignored_sensitive_img = Some(sig);
+                    ignored_sensitive_text = None;
+                    if let Ok(mut lc) = latest_clipboard.lock() {
+                        *lc = None;
+                    }
+                } else if ignored_sensitive_img == Some(sig) {
+                    // Still holding sensitive image from password manager
+                } else {
+                    ignored_sensitive_img = None;
+                    if let Ok(mut lc) = latest_clipboard.lock() {
+                        *lc = None;
+                    }
                     if let Ok(mut store) = history.lock() {
-                        changed = store.record_with_source(snap.plain, snap.html, source);
+                        changed = store.record_image_with_source(&img.png_bytes, img.width, img.height, source);
+                    }
+                }
+            } else if last_raw_img_sig.is_none() {
+                if let Ok(snap) = core_clipboard::read_clipboard() {
+                    if !snap.plain.trim().is_empty() {
+                        let source = get_active_window_app_name();
+                        if is_sensitive_source_app(source.as_deref()) {
+                            ignored_sensitive_text = Some(snap.plain);
+                            ignored_sensitive_img = None;
+                            if let Ok(mut lc) = latest_clipboard.lock() {
+                                *lc = None;
+                            }
+                        } else if ignored_sensitive_text.as_deref() == Some(snap.plain.as_str()) {
+                            // Still holding sensitive text from password manager after Alt-Tab
+                        } else {
+                            ignored_sensitive_text = None;
+                            if let Ok(mut lc) = latest_clipboard.lock() {
+                                *lc = Some(snap.clone());
+                            }
+                            if let Ok(mut store) = history.lock() {
+                                changed = store.record_with_source(snap.plain, snap.html, source);
+                            }
+                        }
+                    } else if let Ok(mut lc) = latest_clipboard.lock() {
+                        *lc = None;
                     }
                 }
             }
-        }
 
-        if changed {
-            let _ = app_handle.emit("history-updated", ());
+            if changed {
+                let _ = app_handle.emit("history-updated", ());
+            }
         }
     });
 }
@@ -3775,7 +3828,9 @@ fn show_main_window(app: &AppHandle) {
         state.show_epoch.fetch_add(1, Ordering::SeqCst);
         let _ = win.set_skip_taskbar(true);
         let _ = win.set_visible_on_all_workspaces(true);
-        let _ = win.unminimize();
+        if win.is_minimized().unwrap_or(false) {
+            let _ = win.unminimize();
+        }
         position_on_cursor_monitor(&win);
         let _ = win.show();
         let _ = win.set_always_on_top(true);
@@ -3856,7 +3911,9 @@ fn show_window_on_view(app: &AppHandle, view: &'static str) {
         state.show_epoch.fetch_add(1, Ordering::SeqCst);
         let _ = win.set_skip_taskbar(true);
         let _ = win.set_visible_on_all_workspaces(true);
-        let _ = win.unminimize();
+        if win.is_minimized().unwrap_or(false) {
+            let _ = win.unminimize();
+        }
         position_on_cursor_monitor(&win);
         let _ = win.show();
         let _ = win.set_always_on_top(true);
@@ -4432,6 +4489,8 @@ pub fn run() {
             .expect("failed to initialize core.db"),
     ));
     let heartbeat_engine = Arc::clone(&core_engine_store);
+    let latest_clipboard_store = Arc::new(Mutex::new(None));
+    let watcher_latest_clipboard = Arc::clone(&latest_clipboard_store);
 
     tauri::Builder::default()
         .manage(AppState {
@@ -4451,6 +4510,7 @@ pub fn run() {
             usage: Arc::new(Mutex::new(UsageStore::load_or_new(core_context::default_usage_path()))),
             tab_bridge,
             core_engine: core_engine_store,
+            latest_clipboard: latest_clipboard_store,
         })
         .manage(PickingGuard(AtomicBool::new(false)))
         .plugin(
@@ -4472,7 +4532,7 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             start_toggle_socket_listener(app.handle().clone());
             bridge_for_server.start_server();
-            start_clipboard_watcher(app.handle().clone(), watcher_history);
+            start_clipboard_watcher(app.handle().clone(), watcher_history, watcher_latest_clipboard);
             start_reminder_scheduler(app.handle().clone(), reminder_sticky);
             start_notion_auto_sync(app.handle().clone(), notion_sticky);
             start_core_heartbeat(app.handle().clone(), heartbeat_engine);

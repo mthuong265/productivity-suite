@@ -23,6 +23,10 @@ import os
 import random
 import re
 import shutil
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import struct
 import subprocess
 import sys
@@ -503,6 +507,30 @@ def _ensure_fields(pet):
     return pet
 
 
+def _acquire_pet_lock():
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        return None
+    lock_path = DATA_DIR / "pet.lock"
+    f = open(lock_path, "a+", encoding="utf-8")
+    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+    return f
+
+
+def _release_pet_lock(lock_f):
+    if lock_f is None:
+        return
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+    except Exception:
+        pass
+    try:
+        lock_f.close()
+    except Exception:
+        pass
+
+
 def load_pet():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     if DB_PATH.exists():
@@ -511,7 +539,12 @@ def load_pet():
             if isinstance(pet, dict) and "hunger" in pet:
                 return _ensure_fields(pet)
         except Exception:
-            pass
+            try:
+                bak = DB_PATH.with_suffix(".json.bak")
+                if not bak.exists():
+                    shutil.copy2(DB_PATH, bak)
+            except Exception:
+                pass
     pet = default_pet()
     save_pet(pet)
     return pet
@@ -520,7 +553,37 @@ def load_pet():
 def save_pet(pet):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     pet["last_ts"] = time.time()
-    DB_PATH.write_text(json.dumps(pet, ensure_ascii=False, indent=2), encoding="utf-8")
+    pet["coins"] = max(0, int(pet.get("coins", 0)))
+    tmp_path = DB_PATH.with_suffix(".json.tmp")
+    payload = json.dumps(pet, ensure_ascii=False, indent=2)
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(payload)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, DB_PATH)
+
+
+def compute_game_reward(gname: str, raw_score: int) -> int:
+    s = max(0, int(raw_score))
+    if gname == "guess":
+        return min(50, s)
+    if gname == "dino":
+        return min(60, s * 2)
+    if gname in ("catch", "pop"):
+        return min(60, s)
+    if gname == "snake":
+        return min(80, s * 2)
+    if gname == "flappy":
+        return min(80, s * 3)
+    if gname == "2048":
+        return min(60, max(4, s // 40)) if s > 0 else 0
+    if gname == "tetris":
+        return min(80, max(4, s // 25)) if s > 0 else 0
+    if gname == "sudoku":
+        return 35 if s > 0 else 0
+    if gname == "mines":
+        return 30 if s > 0 else 0
+    return min(60, s)
 
 
 def progress_hourly_quest(pet, key, delta=1):
@@ -781,7 +844,7 @@ def build_payload(pet, sys_info, tb_info, notice="", music_info=None):
         "all_shell_colors": ALL_SHELL_COLORS,
         "all_shell_stickers": ALL_SHELL_STICKERS,
         "system": sys_info,
-        "music": music_info if music_info is not None else {"playing": False, "player": "", "title": "", "artist": ""},
+        "music": music_info,
         "notice": notice,
     }
 
@@ -1275,16 +1338,29 @@ def _core_mutate_task_or_project(tid=None, pid=None, aid=""):
                     )
                     conn.execute("UPDATE tasks SET release_outcome = 'clean', updated_at = ? WHERE id = ?;", (now_iso, tid))
                 if new_st != cur_st or aid in ("release", "release_clean", "release_task"):
-                    rel_at = (row["released_at"] or now_iso) if new_st >= 3 else row["released_at"]
-                    end_d = today_iso if (new_st >= 3 and not row["end_date"]) else row["end_date"]
-                    mk = (row["month_key"] or "").strip()
-                    if not mk:
-                        sd = (row["start_date"] or "").strip()
-                        mk = sd[:7] if len(sd) >= 7 else today_iso[:7]
+                    if new_st == -1:
+                        rel_at = None
+                        end_d = row["end_date"]
+                        mk = ""
+                    elif cur_st >= 3 and new_st < 3:
+                        rel_at = None
+                        end_d = row["end_date"]
+                        mk = (row["month_key"] or "").strip()
+                        if not mk:
+                            sd = (row["start_date"] or "").strip()
+                            mk = sd[:7] if len(sd) >= 7 else today_iso[:7]
+                    else:
+                        rel_at = (row["released_at"] or now_iso) if new_st >= 3 else row["released_at"]
+                        end_d = today_iso if (new_st >= 3 and not row["end_date"]) else row["end_date"]
+                        mk = (row["month_key"] or "").strip()
+                        if not mk:
+                            sd = (row["start_date"] or "").strip()
+                            mk = sd[:7] if len(sd) >= 7 else today_iso[:7]
                     stage_entered = now_iso if new_st != cur_st else row["stage_entered_at"]
+                    rel_out = None if (new_st == -1 or (cur_st >= 3 and new_st < 3)) else row["release_outcome"]
                     conn.execute(
-                        "UPDATE tasks SET stage = ?, stage_entered_at = ?, released_at = ?, end_date = ?, month_key = ?, updated_at = ? WHERE id = ?;",
-                        (new_st, stage_entered, rel_at, end_d, mk, now_iso, tid),
+                        "UPDATE tasks SET stage = ?, stage_entered_at = ?, released_at = ?, release_outcome = ?, end_date = ?, month_key = ?, updated_at = ? WHERE id = ?;",
+                        (new_st, stage_entered, rel_at, rel_out, end_d, mk, now_iso, tid),
                     )
                     if new_st != cur_st:
                         conn.execute(
@@ -1488,6 +1564,15 @@ def main():
     cmd = parts[0].lower() if parts else "status"
     arg = parts[1].strip() if len(parts) > 1 else ""
 
+    if cmd == "vendor_three_js":
+        try:
+            vpath = Path(__file__).resolve().parent / "vendor" / "three.min.js"
+            code = vpath.read_text(encoding="utf-8")
+            print(json.dumps({"ok": True, "code": code}, ensure_ascii=False))
+        except Exception as e:
+            print(json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False))
+        return
+
     if cmd == "clip_yt":
         clip = read_clipboard_text()
         url, vid = extract_youtube_id(clip)
@@ -1592,16 +1677,27 @@ def main():
         return
 
 
-    pet = apply_time_decay(load_pet())
+    lock_f = _acquire_pet_lock()
+    try:
+        pet = apply_time_decay(load_pet())
+        _run_pet_locked(cmd, arg, pet)
+    finally:
+        _release_pet_lock(lock_f)
+
+
+def _run_pet_locked(cmd, arg, pet):
     sys_info = read_system_stats()
     tb_info = read_task_board_snapshot()
     notice = sync_task_board_rewards(pet, tb_info)
 
     # Check if an offline Pomodoro completed while window was closed
-    if cmd != "focus_cancel":
+    if cmd not in ("focus_cancel", "focus_done", "focus_pause", "focus_resume"):
         f_done_msg = check_pending_focus(pet)
         if f_done_msg:
             notice = f_done_msg
+            save_pet(pet)
+    if notice:
+        save_pet(pet)
 
     if cmd == "feed":
         item = (arg or "onigiri").lower()
@@ -1651,27 +1747,46 @@ def main():
         pet["focus_minutes"] = m
         pet["focus_total_sec"] = m * 60
         pet["focus_end_ts"] = time.time() + m * 60
+        pet["focus_paused_sec"] = 0
         pet["sleeping"] = False
         notice = f"Tập trung {m} phút cùng {pet.get('name', 'Mochi')}!"
+    elif cmd == "focus_pause":
+        end_ts = float(pet.get("focus_end_ts", 0) or 0)
+        if end_ts > 0:
+            rem = max(1, int(round(end_ts - time.time())))
+            pet["focus_paused_sec"] = rem
+            pet["focus_end_ts"] = 0.0
+    elif cmd == "focus_resume":
+        rem = int(pet.get("focus_paused_sec", 0) or 0)
+        if rem > 0:
+            pet["focus_end_ts"] = time.time() + rem
+            pet["focus_paused_sec"] = 0
+            pet["sleeping"] = False
     elif cmd == "focus_cancel":
         pet["focus_end_ts"] = 0.0
         pet["focus_total_sec"] = 0
+        pet["focus_paused_sec"] = 0
         notice = "Đã hủy phiên Pomodoro."
     elif cmd == "focus_done":
-        m = clamp_focus_minutes(arg or (int(pet.get("focus_total_sec", 0) or 0) // 60) or pet.get("focus_minutes", 5))
-        coins, xp = focus_reward_for(m)
-        pet["focus_done"] = int(pet.get("focus_done", 0)) + 1
-        pet["coins"] += coins
-        pet["xp"] += xp
-        pet["mood"] = clamp(pet["mood"] + 12)
-        pet["focus_end_ts"] = 0.0
-        pet["focus_total_sec"] = 0
-        hq_msg = progress_hourly_quest(pet, "focus")
-        send_desktop_notification(
-            f"Pomodoro {m}p hoàn thành! 🎉",
-            f"{pet.get('name', 'Mochi')} đã xong phiên tập trung (+{coins} Xu, +{xp} XP)",
-        )
-        notice = f"Xong Pomodoro {m}p! (+{coins} Xu, +{xp} XP)" + hq_msg
+        had_active = float(pet.get("focus_end_ts", 0) or 0) > 0 or int(pet.get("focus_paused_sec", 0) or 0) > 0
+        if had_active:
+            m = clamp_focus_minutes(arg or (int(pet.get("focus_total_sec", 0) or 0) // 60) or pet.get("focus_minutes", 5))
+            coins, xp = focus_reward_for(m)
+            pet["focus_done"] = int(pet.get("focus_done", 0)) + 1
+            pet["coins"] += coins
+            pet["xp"] += xp
+            pet["mood"] = clamp(pet["mood"] + 12)
+            pet["focus_end_ts"] = 0.0
+            pet["focus_total_sec"] = 0
+            pet["focus_paused_sec"] = 0
+            hq_msg = progress_hourly_quest(pet, "focus")
+            send_desktop_notification(
+                f"Pomodoro {m}p hoàn thành! 🎉",
+                f"{pet.get('name', 'Mochi')} đã xong phiên tập trung (+{coins} Xu, +{xp} XP)",
+            )
+            notice = f"Xong Pomodoro {m}p! (+{coins} Xu, +{xp} XP)" + hq_msg
+        else:
+            notice = "Không có phiên Pomodoro đang chạy."
     elif cmd == "play":
         toks = arg.split()
         gname = toks[0].lower() if len(toks) >= 2 else "guess"
@@ -1679,16 +1794,19 @@ def main():
             raw_score = max(0, int(toks[-1])) if toks else 10
         except ValueError:
             raw_score = 0
-        pts = min(500, raw_score)
+        pts = compute_game_reward(gname, raw_score)
         pet["sleeping"] = False
         pet["traveling"] = False
         pet["mood"] = clamp(pet["mood"] + min(30, 8 + pts // 2))
         pet["energy"] = clamp(pet["energy"] - 8)
-        gained_xp = max(4, pts // 3)
+        gained_xp = max(4, pts // 3) if pts > 0 else 2
         pet["xp"] += gained_xp
-        pet["coins"] += pts
+        pet["coins"] = max(0, int(pet.get("coins", 0)) + pts)
         best_key = f"best_{gname}"
-        if best_key in pet and raw_score > int(pet.get(best_key, 0)):
+        if gname in ("sudoku", "mines"):
+            if raw_score > 0:
+                pet[best_key] = int(pet.get(best_key, 0)) + 1
+        elif best_key in pet and raw_score > int(pet.get(best_key, 0)):
             pet[best_key] = raw_score
         notice = f"+{pts} Xu · +{gained_xp} XP" + progress_quest(pet, "play")
         cult = sync_cultivation_unlock_and_qi(pet)
@@ -1903,14 +2021,25 @@ def main():
         pet["sleeping"] = False
         pet["energy"] = clamp(pet["energy"] + 10)
     elif cmd == "recall":
-        dest = pet.get("travel_dest") or "Đà Lạt"
-        pet["traveling"] = False
-        pet["travel_dest"] = ""
-        pet["hunger"] = max(pet["hunger"], 65.0)
-        pet["mood"] = 95.0
-        pet["energy"] = 90.0
-        pet["coins"] += 10
-        notice = f"{pet.get('name', 'Mochi')} từ {dest} về nhà (+10 Xu)!"
+        if pet.get("traveling"):
+            dest = pet.get("travel_dest") or "Đà Lạt"
+            pet["traveling"] = False
+            pet["travel_dest"] = ""
+            pet["hunger"] = max(pet["hunger"], 65.0)
+            pet["mood"] = 95.0
+            pet["energy"] = 90.0
+            pet["coins"] += 10
+            souvenirs = {
+                "Đà Lạt": "mang dâu tây & bánh tráng nướng về tặng cậu nè",
+                "Phú Quốc": "mang nước mắm & ngọc trai lấp lánh về nè",
+                "Sapa": "mang mây trắng & đồ nướng Sapa về cho cậu nè",
+                "Tokyo": "mang mochi trà xanh & bùa may mắn Tokyo về nè",
+                "Đà Nẵng": "mang quà biển Mỹ Khê về tặng cậu nè",
+            }
+            gift_msg = souvenirs.get(dest, f"mang quà kỷ niệm từ {dest} về nè")
+            notice = f"{pet.get('name', 'Mochi')} từ {dest} về nhà, {gift_msg} (+10 Xu)!"
+        else:
+            notice = f"{pet.get('name', 'Mochi')} đang ở nhà rồi mà~"
     elif cmd == "travel":
         pet["traveling"] = True
         pet["travel_dest"] = random.choice(TRAVEL_DESTS)
@@ -2181,16 +2310,19 @@ def main():
         alabel = req.get("action_label") or aid
         now_str = datetime.now().strftime("%H:%M")
         target = next((x for x in db["nudge_logs"] if x.get("id") == nid), None)
-        if target:
+        mutated = False
+        if target and target.get("status") != "resolved":
             target["status"] = "resolved"
             target["resolved_at"] = datetime.now().isoformat(timespec="seconds")
             target["resolved_label"] = f"{alabel} · {now_str}"
             # Apply state mutation to linked task/project if present
             _core_mutate_task_or_project(target.get("task_id"), target.get("project_id"), aid)
+            mutated = True
         save_core_db(db)
         db = load_core_db()
-        pet["coins"] = int(pet.get("coins", 0)) + 8
-        pet["xp"] = int(pet.get("xp", 0)) + 5
+        if mutated:
+            pet["coins"] = int(pet.get("coins", 0)) + 8
+            pet["xp"] = int(pet.get("xp", 0)) + 5
         save_pet(pet)
         print(json.dumps({"ok": True, "core": build_core_payload(db), "coins": pet["coins"]}, ensure_ascii=False))
         return
@@ -2205,20 +2337,25 @@ def main():
         pid = req.get("project_id")
         gkey = str(req.get("group_key") or "").strip().lower()
         aid = req.get("action_id") or "next_stage"
+        mutated = False
         if tid or (pid and pid != "proj_general"):
             _core_mutate_task_or_project(tid=tid, pid=(pid if pid != "proj_general" else None), aid=aid)
+            mutated = True
             if tid and aid in ("release", "release_clean", "release_task"):
                 db["checkin"]["user_reported_today"] = 1
         if gkey:
             cg = db.setdefault("closed_groups", {})
             if aid in ("close_project", "drop_project"):
                 cg[gkey] = True
+                mutated = True
             elif aid == "reopen_project":
                 cg.pop(gkey, None)
+                mutated = True
         save_core_db(db)
         db = load_core_db()
-        pet["coins"] = int(pet.get("coins", 0)) + 6
-        pet["xp"] = int(pet.get("xp", 0)) + 4
+        if mutated:
+            pet["coins"] = int(pet.get("coins", 0)) + 6
+            pet["xp"] = int(pet.get("xp", 0)) + 4
         save_pet(pet)
         print(json.dumps({"ok": True, "core": build_core_payload(db), "coins": pet["coins"]}, ensure_ascii=False))
         return

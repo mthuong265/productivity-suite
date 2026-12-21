@@ -619,7 +619,10 @@ def parse_date(raw, fallback=None):
             pass
     m = re.match(r"^(\d{1,2})[/-](\d{1,2})$", s)
     if m:
-        return dt.date(today.year, int(m.group(2)), int(m.group(1)))
+        try:
+            return dt.date(today.year, int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return today
     return today
 
 
@@ -824,11 +827,12 @@ def compute_kpi(tasks, month_key, cfg):
     }
 
 
-def build_tsv(tasks, cfg):
+def build_tsv(tasks, cfg, include_header=None):
     kpi_tasks = filter_kpi_tasks(tasks)
     username = sanitize_cell(cfg["username"])
     lines = []
-    if cfg.get("include_header_in_tsv"):
+    want_hdr = cfg.get("include_header_in_tsv") if include_header is None else bool(include_header)
+    if want_hdr:
         lines.append("\t".join(["#", "Username", "Task", "Code", "Start date", "End date", "Est. total", "Act.", "NC-cost"]))
     for idx, t in enumerate(kpi_tasks):
         lines.append("\t".join([
@@ -1049,6 +1053,7 @@ def build_state_payload(month_key, cfg, codes=None, notice=None, syncing=False):
             "title": cfg.get("title", ""),
         },
         "gsheet_enabled": gsheet_enabled(cfg),
+        "auto_sync": bool(cfg.get("auto_sync_gsheet", True)),
         "gsheet_url": (cfg.get("gsheet_webapp_url") or "").strip(),
         "gsheet_token": (cfg.get("gsheet_token") or "").strip(),
         "dirty": get_month_meta(month_key, cfg).get("dirty", False),
@@ -2088,7 +2093,9 @@ def handle_add(payload_str, cfg, codes):
                 try:
                     prev_ts = dt.datetime.fromisoformat(last["updated_at"] or "")
                     if (now_dt - prev_ts).total_seconds() < 10:
-                        return build_state_payload(month_key, cfg, codes=codes, notice="Bỏ qua task trùng vừa thêm")
+                        res = build_state_payload(month_key, cfg, codes=codes, notice="Bỏ qua task trùng vừa thêm")
+                        res["added_id"] = None
+                        return res
                 except Exception:
                     pass
 
@@ -2135,7 +2142,9 @@ def handle_add(payload_str, cfg, codes):
         conn.close()
 
     syncing = maybe_auto_push(month_key, cfg) if (stage == 3 or (act is not None and act > 0)) else False
-    return build_state_payload(month_key, cfg, codes=codes, notice=f"Đã thêm task #{total_cnt}", syncing=syncing)
+    res = build_state_payload(month_key, cfg, codes=codes, notice=f"Đã thêm task #{total_cnt}", syncing=syncing)
+    res["added_id"] = tid
+    return res
 
 
 def _find_target_task_row(conn, data, month_key):
@@ -2147,7 +2156,7 @@ def _find_target_task_row(conn, data, month_key):
     if "row" in data:
         idx = int(data["row"]) - 1
         rows = conn.execute(
-            "SELECT * FROM tasks WHERE month_key = ? ORDER BY start_date ASC, created_at ASC, id ASC;",
+            "SELECT * FROM tasks WHERE month_key = ? AND stage != -1 ORDER BY start_date ASC, created_at ASC, id ASC;",
             (month_key,),
         ).fetchall()
         if 0 <= idx < len(rows):
@@ -2167,6 +2176,7 @@ def handle_update(payload_str, cfg, codes):
             raise ValueError(f"Không tìm thấy dòng task trong tháng {month_key}.")
 
         tid = row["id"]
+        old_month_key = (row["month_key"] or "").strip()
         title = sanitize_cell(data["task"]) if "task" in data else (sanitize_cell(data["title"]) if "title" in data else row["title"])
         code = infer_code(title, data["code"], codes) if "code" in data else (row["kpi_code"] or "DGN-RF")
         start_d = parse_date(data["start_date"]) if "start_date" in data else parse_date(row["start_date"])
@@ -2252,6 +2262,8 @@ def handle_update(payload_str, cfg, codes):
     finally:
         conn.close()
 
+    if old_month_key and old_month_key != new_month_key:
+        maybe_auto_push(old_month_key, cfg)
     syncing = maybe_auto_push(new_month_key, cfg) if (new_stage == 3 or (act is not None and act > 0)) else False
     label = f"dòng #{row_num}" if row_num else f"task {tid}"
     resp_month = new_month_key or month_key
@@ -2319,6 +2331,8 @@ def handle_setup_gsheet(arg_str, cfg, codes):
     url = (data.get("url") or "").strip()
     token = (data.get("token") or "").strip()
     m = data.get("month") or dt.date.today().strftime("%Y-%m")
+    if "auto_sync" in data:
+        cfg["auto_sync_gsheet"] = bool(data.get("auto_sync"))
     if not url:
         cfg["gsheet_webapp_url"] = ""
         cfg["gsheet_token"] = ""
@@ -2394,7 +2408,7 @@ def handle_export_csv(month_key, cfg, codes):
     export_dir = Path(os.path.expanduser(cfg.get("export_dir") or "~/Documents/TaskBoards"))
     export_dir.mkdir(parents=True, exist_ok=True)
     out_file = export_dir / f"kpi-task-board-{cfg['username']}-{month_key}.csv"
-    tsv = build_tsv(tasks, cfg)
+    tsv = build_tsv(tasks, cfg, include_header=False)
     with out_file.open("w", encoding="utf-8-sig", newline="") as f:
         w = csv.writer(f)
         w.writerow(["#", "Username", "Task", "Code", "Start date", "End date", "Est. total", "Act.", "NC-cost"])
@@ -2665,8 +2679,14 @@ def main():
         print(json.dumps(build_state_payload(m, cfg, codes=codes, notice=f"Đã sync {len(kpi_tasks)} tasks lên Sheet"), ensure_ascii=False))
     elif cmd == "auto_push":
         m = arg if re.match(r"^\d{4}-\d{2}$", arg) else today_month
-        syncing = maybe_auto_push(m, cfg)
-        print(json.dumps(build_state_payload(m, cfg, codes=codes, syncing=syncing), ensure_ascii=False))
+        if gsheet_enabled(cfg) and cfg.get("auto_sync_gsheet", True):
+            tasks = load_tasks(m, cfg)
+            kpi_tasks = filter_kpi_tasks(tasks)
+            push_month_to_gsheet(m, kpi_tasks, cfg)
+            set_month_meta(m, dirty=False)
+            print(json.dumps(build_state_payload(m, cfg, codes=codes, notice=f"Auto-synced {len(kpi_tasks)} tasks"), ensure_ascii=False))
+        else:
+            print(json.dumps(build_state_payload(m, cfg, codes=codes, syncing=False), ensure_ascii=False))
     elif cmd == "dedup":
         m = arg if re.match(r"^\d{4}-\d{2}$", arg) else today_month
         print(json.dumps(handle_dedup(m, cfg, codes), ensure_ascii=False))

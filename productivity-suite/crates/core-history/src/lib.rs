@@ -68,28 +68,27 @@ fn key_path_for(store_path: &Path) -> PathBuf {
     store_path.with_extension("key")
 }
 
-fn load_or_create_key(store_path: &Path) -> [u8; 32] {
+fn load_or_create_key(store_path: &Path) -> Result<[u8; 32], String> {
     let kpath = key_path_for(store_path);
     if let Ok(bytes) = fs::read(&kpath) {
         if bytes.len() == 32 {
             let mut key = [0u8; 32];
             key.copy_from_slice(&bytes);
             set_file_mode_0600(&kpath);
-            return key;
+            return Ok(key);
         }
     }
     let mut key = [0u8; 32];
-    let _ = getrandom::getrandom(&mut key);
+    getrandom::getrandom(&mut key).map_err(|e| format!("Failed to generate history key: {e}"))?;
     if let Some(parent) = kpath.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create key dir: {e}"))?;
         set_dir_mode_0700(parent);
     }
     let tmp = kpath.with_extension("key.tmp");
-    if fs::write(&tmp, &key).is_ok() {
-        set_file_mode_0600(&tmp);
-        let _ = fs::rename(&tmp, &kpath);
-    }
-    key
+    fs::write(&tmp, &key).map_err(|e| format!("Failed to write key tmp: {e}"))?;
+    set_file_mode_0600(&tmp);
+    fs::rename(&tmp, &kpath).map_err(|e| format!("Failed to persist history key: {e}"))?;
+    Ok(key)
 }
 
 fn encrypt_payload(key: &[u8; 32], plaintext: &[u8]) -> Result<String, String> {
@@ -208,22 +207,47 @@ impl HistoryStore {
             let _ = fs::create_dir_all(parent);
             set_dir_mode_0700(parent);
         }
-        let key = load_or_create_key(&path);
+        let key = match load_or_create_key(&path) {
+            Ok(k) => k,
+            Err(e) => {
+                eprintln!("[core-history] {e}");
+                [0u8; 32]
+            }
+        };
 
         let mut needs_migration = false;
         let items: Vec<HistoryItem> = match fs::read_to_string(&path) {
             Ok(raw) => {
                 if raw.starts_with(ENC_PREFIX) {
-                    decrypt_payload(&key, &raw)
+                    match decrypt_payload(&key, &raw)
                         .ok()
-                        .and_then(|pt| serde_json::from_slice(&pt).ok())
-                        .unwrap_or_default()
-                } else {
-                    let parsed: Vec<HistoryItem> = serde_json::from_str(&raw).unwrap_or_default();
-                    if !raw.trim().is_empty() {
-                        needs_migration = true;
+                        .and_then(|pt| serde_json::from_slice::<Vec<HistoryItem>>(&pt).ok())
+                    {
+                        Some(parsed) => parsed,
+                        None => {
+                            let bak = path.with_extension("corrupt.bak");
+                            if !bak.exists() {
+                                let _ = fs::copy(&path, &bak);
+                            }
+                            Vec::new()
+                        }
                     }
-                    parsed
+                } else if raw.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    match serde_json::from_str::<Vec<HistoryItem>>(&raw) {
+                        Ok(parsed) => {
+                            needs_migration = true;
+                            parsed
+                        }
+                        Err(_) => {
+                            let bak = path.with_extension("corrupt.bak");
+                            if !bak.exists() {
+                                let _ = fs::copy(&path, &bak);
+                            }
+                            Vec::new()
+                        }
+                    }
                 }
             }
             Err(_) => Vec::new(),

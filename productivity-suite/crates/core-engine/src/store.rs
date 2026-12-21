@@ -705,108 +705,335 @@ impl CoreEngine {
             }
         };
 
-        // 2. Insert task with v2 fields
-        let task_id = format!("tsk_{}", Uuid::new_v4().simple());
-        let duration_tier = payload
+        // 2. Update existing task in-place if task_id matches an existing row (prevents cloning),
+        //    otherwise insert a new task with v2 fields.
+        let requested_tid = payload
             .task
-            .duration_tier
+            .task_id
             .as_deref()
-            .unwrap_or("standard");
-        let stage = if is_retro {
-            3 // Rule 4.1: retroactive goes straight to stage 3 (released)
-        } else {
-            payload.task.stage.unwrap_or(1).clamp(-1, 3)
-        };
-        let is_backlog = stage == -1;
-        let released_at: Option<String> = if stage == 3 {
-            Some(t_done_iso.clone())
+            .or(payload.task.id.as_deref())
+            .or(payload.task_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let existing_task_row: Option<(
+            String,
+            String,
+            String,
+            String,
+            i64,
+            Option<f64>,
+            Option<f64>,
+            Option<String>,
+            Option<String>,
+            String,
+            f64,
+            Option<String>,
+            Option<String>,
+            String,
+        )> = if let Some(rtid) = requested_tid {
+            self.conn
+                .query_row(
+                    "SELECT id, project_id, title, duration_tier, stage, est_hours, act_hours,
+                            released_at, release_outcome, kpi_code, nc_cost, start_date, end_date, month_key
+                     FROM tasks WHERE id = ?1",
+                    params![rtid],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                            r.get(7)?,
+                            r.get(8)?,
+                            r.get(9)?,
+                            r.get(10)?,
+                            r.get(11)?,
+                            r.get(12)?,
+                            r.get(13)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("Task lookup failed: {e}"))?
         } else {
             None
         };
-        let release_outcome = if stage == 3 {
-            Some(
-                payload
+
+        let (task_id, final_project_id, stage, is_retro_effective) = if let Some((
+            ex_id,
+            ex_proj_id,
+            ex_title,
+            ex_dur_tier,
+            ex_stage,
+            ex_est,
+            ex_act,
+            ex_rel_at,
+            ex_rel_out,
+            ex_kpi_code,
+            ex_nc_cost,
+            ex_start_date,
+            ex_end_date,
+            ex_month_key,
+        )) = existing_task_row
+        {
+            let target_stage = payload.task.stage.unwrap_or(ex_stage).clamp(-1, 3);
+            let is_backlog = target_stage == -1;
+            let explicit_proj = payload
+                .project
+                .as_ref()
+                .map(|p| {
+                    p.match_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .is_some()
+                        || !p.name.trim().is_empty()
+                })
+                .unwrap_or(false);
+            let target_proj_id = if explicit_proj {
+                project_id.clone()
+            } else {
+                ex_proj_id
+            };
+            let target_title = {
+                let t = payload.task.title.trim();
+                if t.is_empty() { ex_title } else { t.to_string() }
+            };
+            let target_dur_tier = payload
+                .task
+                .duration_tier
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or(ex_dur_tier);
+            let target_est = payload.task.est_hours.or(ex_est);
+            let target_act = payload.task.act_hours.or(ex_act);
+            let target_kpi_code = payload
+                .task
+                .kpi_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or(ex_kpi_code);
+            let target_nc_cost = payload.task.nc_cost.unwrap_or(ex_nc_cost);
+
+            let (target_rel_at, target_rel_out): (Option<String>, Option<String>) = if is_backlog {
+                (None, None)
+            } else if target_stage == 3 {
+                let rat = ex_rel_at.or_else(|| Some(t_done_iso.clone()));
+                let rout = payload
                     .task
                     .release_outcome
                     .clone()
-                    .unwrap_or_else(|| {
-                        if payload.task.missed_req_notes.is_empty() {
+                    .or(ex_rel_out)
+                    .or_else(|| {
+                        Some(if payload.task.missed_req_notes.is_empty() {
                             "clean".to_string()
                         } else {
                             "has_missed_reqs".to_string()
-                        }
-                    }),
-            )
-        } else if is_backlog {
-            None
-        } else {
-            payload.task.release_outcome.clone()
-        };
-
-        let kpi_code = payload
-            .task
-            .kpi_code
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("DGN-RF");
-        let nc_cost = payload.task.nc_cost.unwrap_or(0.0);
-        let (start_date, end_date, month_key): (Option<String>, Option<String>, String) =
-            if is_backlog {
-                (None, None, String::new())
+                        })
+                    });
+                (rat, rout)
+            } else if ex_stage >= 3 && target_stage < 3 {
+                (None, payload.task.release_outcome.clone())
             } else {
-                let sd = payload
-                    .task
-                    .start_date
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| today.clone());
-                let ed = payload
-                    .task
-                    .end_date
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| if stage == 3 { Some(sd.clone()) } else { None });
-                let mk: String = sd.chars().take(7).collect();
-                (Some(sd), ed, mk)
+                (ex_rel_at, payload.task.release_outcome.clone().or(ex_rel_out))
             };
 
-        self.conn
-            .execute(
-                "INSERT INTO tasks
-                 (id, project_id, parent_missed_req_id, title, duration_tier, entry_mode, stage,
-                  est_hours, act_hours, stage_entered_at, started_at, released_at, release_outcome,
-                  created_at, kpi_code, nc_cost, start_date, end_date, month_key, updated_at, backlog_nudge_count)
-                 VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0)",
-                params![
-                    task_id,
-                    project_id,
-                    payload.task.title,
-                    duration_tier,
-                    entry_mode,
-                    stage,
-                    payload.task.est_hours,
-                    payload.task.act_hours,
-                    now_iso,
-                    now_iso,
-                    released_at,
-                    release_outcome,
-                    now_iso,
-                    kpi_code,
-                    nc_cost,
-                    start_date,
-                    end_date,
-                    month_key,
-                    now_iso
-                ],
-            )
-            .map_err(|e| format!("Failed to insert task: {e}"))?;
+            let (target_sd, target_ed, target_mk): (Option<String>, Option<String>, String) =
+                if is_backlog {
+                    (None, None, String::new())
+                } else {
+                    let sd = payload
+                        .task
+                        .start_date
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or(ex_start_date)
+                        .unwrap_or_else(|| today.clone());
+                    let ed = payload
+                        .task
+                        .end_date
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or(ex_end_date)
+                        .or_else(|| if target_stage == 3 { Some(today.clone()) } else { None });
+                    let mk = if !ex_month_key.trim().is_empty() && payload.task.start_date.is_none() {
+                        ex_month_key
+                    } else {
+                        sd.chars().take(7).collect()
+                    };
+                    (Some(sd), ed, mk)
+                };
 
-        self.record_stage_history("task", &task_id, None, stage_name(stage), &now_iso)?;
+            let stage_changed = target_stage != ex_stage;
+            self.conn
+                .execute(
+                    "UPDATE tasks
+                     SET project_id = ?1,
+                         title = ?2,
+                         duration_tier = ?3,
+                         stage = ?4,
+                         est_hours = ?5,
+                         act_hours = ?6,
+                         stage_entered_at = CASE WHEN ?7 = 1 THEN ?8 ELSE stage_entered_at END,
+                         released_at = ?9,
+                         release_outcome = ?10,
+                         kpi_code = ?11,
+                         nc_cost = ?12,
+                         start_date = ?13,
+                         end_date = ?14,
+                         month_key = ?15,
+                         updated_at = ?8
+                     WHERE id = ?16",
+                    params![
+                        target_proj_id,
+                        target_title,
+                        target_dur_tier,
+                        target_stage,
+                        target_est,
+                        target_act,
+                        if stage_changed { 1 } else { 0 },
+                        now_iso,
+                        target_rel_at,
+                        target_rel_out,
+                        target_kpi_code,
+                        target_nc_cost,
+                        target_sd,
+                        target_ed,
+                        target_mk,
+                        ex_id,
+                    ],
+                )
+                .map_err(|e| format!("Failed to update task: {e}"))?;
+
+            if stage_changed {
+                self.record_stage_history(
+                    "task",
+                    &ex_id,
+                    Some(stage_name(ex_stage)),
+                    stage_name(target_stage),
+                    &now_iso,
+                )?;
+            }
+
+            (ex_id, target_proj_id, target_stage, false)
+        } else {
+            let task_id = format!("tsk_{}", Uuid::new_v4().simple());
+            let duration_tier = payload
+                .task
+                .duration_tier
+                .as_deref()
+                .unwrap_or("standard");
+            let stage = if is_retro {
+                3 // Rule 4.1: retroactive goes straight to stage 3 (released)
+            } else {
+                payload.task.stage.unwrap_or(1).clamp(-1, 3)
+            };
+            let is_backlog = stage == -1;
+            let released_at: Option<String> = if stage == 3 {
+                Some(t_done_iso.clone())
+            } else {
+                None
+            };
+            let release_outcome = if stage == 3 {
+                Some(
+                    payload
+                        .task
+                        .release_outcome
+                        .clone()
+                        .unwrap_or_else(|| {
+                            if payload.task.missed_req_notes.is_empty() {
+                                "clean".to_string()
+                            } else {
+                                "has_missed_reqs".to_string()
+                            }
+                        }),
+                )
+            } else if is_backlog {
+                None
+            } else {
+                payload.task.release_outcome.clone()
+            };
+
+            let kpi_code = payload
+                .task
+                .kpi_code
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("DGN-RF");
+            let nc_cost = payload.task.nc_cost.unwrap_or(0.0);
+            let (start_date, end_date, month_key): (Option<String>, Option<String>, String) =
+                if is_backlog {
+                    (None, None, String::new())
+                } else {
+                    let sd = payload
+                        .task
+                        .start_date
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| today.clone());
+                    let ed = payload
+                        .task
+                        .end_date
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .or_else(|| if stage == 3 { Some(sd.clone()) } else { None });
+                    let mk: String = sd.chars().take(7).collect();
+                    (Some(sd), ed, mk)
+                };
+
+            self.conn
+                .execute(
+                    "INSERT INTO tasks
+                     (id, project_id, parent_missed_req_id, title, duration_tier, entry_mode, stage,
+                      est_hours, act_hours, stage_entered_at, started_at, released_at, release_outcome,
+                      created_at, kpi_code, nc_cost, start_date, end_date, month_key, updated_at, backlog_nudge_count)
+                     VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0)",
+                    params![
+                        task_id,
+                        project_id,
+                        payload.task.title,
+                        duration_tier,
+                        entry_mode,
+                        stage,
+                        payload.task.est_hours,
+                        payload.task.act_hours,
+                        now_iso,
+                        now_iso,
+                        released_at,
+                        release_outcome,
+                        now_iso,
+                        kpi_code,
+                        nc_cost,
+                        start_date,
+                        end_date,
+                        month_key,
+                        now_iso
+                    ],
+                )
+                .map_err(|e| format!("Failed to insert task: {e}"))?;
+
+            self.record_stage_history("task", &task_id, None, stage_name(stage), &now_iso)?;
+            (task_id, project_id, stage, is_retro)
+        };
+        let project_id = final_project_id;
+        let is_retro = is_retro_effective;
 
         if !is_retro && (0..=2).contains(&stage) {
             self.run_auto_reopen(&now_iso)?;

@@ -372,18 +372,7 @@ export function createSettingsAiExt({
   function clearExtensionWebview() {
     activeWebviewExtId = null;
     activeWebviewToken = null;
-    if (extPinBtn) {
-    extPinBtn.addEventListener("click", () => {
-      if (!activeExtId || !window.__psPinnedExt) return;
-      const nowPinned = window.__psPinnedExt.toggle(activeExtId);
-      syncExtPinButton();
-      refreshExtensionsList();
-      if (window.__psRefreshPalette) window.__psRefreshPalette();
-      setStatus("done", nowPinned ? "Pinned extension to Home." : "Unpinned extension.");
-    });
-  }
-
-  if (extFloatBtn) {
+    if (extFloatBtn) {
       extFloatBtn.classList.add("hidden");
     }
     if (extWebviewFrameEl) {
@@ -419,14 +408,17 @@ export function createSettingsAiExt({
   window.addEventListener("message", async (event) => {
     if (!extWebviewFrameEl || event.source !== extWebviewFrameEl.contentWindow) return;
     const msg = event.data;
-    if (!msg || !activeWebviewToken || msg.__ps_bridge !== activeWebviewToken) return;
+    const reqToken = activeWebviewToken;
+    const reqExtId = activeWebviewExtId;
+    if (!msg || !reqToken || msg.__ps_bridge !== reqToken) return;
 
     const reply = (ok, payload) => {
+      if (!reqToken || reqToken !== activeWebviewToken) return;
       try {
         extWebviewFrameEl.contentWindow?.postMessage(
           ok
-            ? { __ps_reply: activeWebviewToken, id: msg.id, ok: true, result: payload }
-            : { __ps_reply: activeWebviewToken, id: msg.id, ok: false, error: String(payload) },
+            ? { __ps_reply: reqToken, id: msg.id, ok: true, result: payload }
+            : { __ps_reply: reqToken, id: msg.id, ok: false, error: String(payload) },
           "*"
         );
       } catch {
@@ -437,9 +429,9 @@ export function createSettingsAiExt({
     try {
       const { method, args = {} } = msg;
       if (method === "run") {
-        if (!activeWebviewExtId) throw new Error("No active webview extension");
+        if (!reqExtId) throw new Error("No active webview extension");
         const res = await invoke("run_user_extension", {
-          id: activeWebviewExtId,
+          id: reqExtId,
           query: args.query || "",
         });
         let parsedJson = null;
@@ -1111,8 +1103,8 @@ export function createSettingsAiExt({
               });
             }
             await refreshExtensionsList();
-            const refreshed = await invoke("check_extension_updates").catch(() => []);
-            renderExtensionUpdatesList(refreshed);
+            const refreshed = await invoke("check_extension_updates").catch(() => null);
+            if (Array.isArray(refreshed)) renderExtensionUpdatesList(refreshed);
           } catch (err) {
             setStatus("error", String(err));
             btn.disabled = false;
@@ -1152,14 +1144,17 @@ export function createSettingsAiExt({
     try {
       const [appInfo, extItems] = await Promise.all([
         invoke("check_app_update").catch((err) => ({ __err: String(err) })),
-        invoke("check_extension_updates").catch(() => []),
+        invoke("check_extension_updates").catch(() => null),
       ]);
       localStorage.setItem(UPDATE_CHECK_TS_KEY, String(Date.now()));
-      storeLoadedOnce = true;
-      const installedUpdExts = Array.isArray(extItems)
+      const hasExtResult = Array.isArray(extItems);
+      if (hasExtResult) storeLoadedOnce = true;
+      const installedUpdExts = hasExtResult
         ? extItems.filter((e) => e.has_update && e.installed && !isExtVerSkipped(e.id, e.latest_version))
         : [];
-      const activeExtCount = installedUpdExts.length;
+      const activeExtCount = hasExtResult
+        ? installedUpdExts.length
+        : latestExtItems.filter((e) => e.has_update && e.installed && !isExtVerSkipped(e.id, e.latest_version)).length;
       const extSig = installedUpdExts
         .map((e) => `${e.id}@${e.latest_version}`)
         .sort()
@@ -1203,11 +1198,13 @@ export function createSettingsAiExt({
         updateStatusEl.textContent = appInfo?.__err || "Unable to check updates.";
       }
 
-      if (activeExtCount > 0 && localStorage.getItem(NOTIFIED_EXT_SIG_KEY) !== extSig) {
-        localStorage.setItem(NOTIFIED_EXT_SIG_KEY, extSig);
-        shouldNotify = true;
-      } else if (activeExtCount === 0) {
-        localStorage.removeItem(NOTIFIED_EXT_SIG_KEY);
+      if (hasExtResult) {
+        if (activeExtCount > 0 && localStorage.getItem(NOTIFIED_EXT_SIG_KEY) !== extSig) {
+          localStorage.setItem(NOTIFIED_EXT_SIG_KEY, extSig);
+          shouldNotify = true;
+        } else if (activeExtCount === 0) {
+          localStorage.removeItem(NOTIFIED_EXT_SIG_KEY);
+        }
       }
 
       if (shouldNotify) {
@@ -1225,7 +1222,7 @@ export function createSettingsAiExt({
           summary: summary || null,
         }).catch(() => {});
       }
-      renderExtensionUpdatesList(extItems);
+      if (hasExtResult) renderExtensionUpdatesList(extItems);
     } finally {
       if (!silent && checkUpdateBtn) {
         checkUpdateBtn.disabled = false;
@@ -1536,8 +1533,7 @@ export function createSettingsAiExt({
   async function askAi(prompt, context = undefined) {
     const q = (prompt || "").trim();
     if (context !== undefined) {
-      pendingAiContext = context;
-      aiContextPill.classList.toggle("hidden", !pendingAiContext);
+      setQuoteContext(context);
     }
     if (!q) {
       setAiSubMode("chat");
@@ -1548,6 +1544,7 @@ export function createSettingsAiExt({
     }
     if (aiBusy) return;
 
+    const reqSessionId = activeSessionId;
     setAiSubMode("chat");
     aiBusy = true;
     aiSendBtn.disabled = true;
@@ -1574,6 +1571,7 @@ export function createSettingsAiExt({
       content: q,
       ...(ctxToSend ? { quote: ctxToSend } : {}),
     });
+    saveCurrentSession(sessionTitle);
     renderChatThread(true);
     aiMetaEl.textContent = "Thinking...";
     setStatus("loading", "Asking AI...");
@@ -1584,12 +1582,23 @@ export function createSettingsAiExt({
         context: ctxToSend,
         history: priorHistory,
       });
-      lastAiAnswer = res.answer;
-      chatMessages.push({
+      const replyMsg = {
         role: "assistant",
         content: res.answer,
         actions: res.actions || [],
-      });
+      };
+      if (activeSessionId !== reqSessionId) {
+        const list = loadSavedSessions();
+        const target = list.find((s) => s.id === reqSessionId);
+        if (target) {
+          target.messages = [...(target.messages || []), replyMsg];
+          target.updatedAt = Date.now();
+          persistSavedSessions(list);
+        }
+        return;
+      }
+      lastAiAnswer = res.answer;
+      chatMessages.push(replyMsg);
       saveCurrentSession(sessionTitle);
       setAiSubMode("chat");
       renderChatThread(false, "responding");
@@ -1603,6 +1612,9 @@ export function createSettingsAiExt({
         onNavigateView(res.navigate_to);
       }
     } catch (err) {
+      if (activeSessionId !== reqSessionId) {
+        return;
+      }
       chatMessages.push({
         role: "assistant",
         content: `**Error:** ${String(err)}`,
@@ -2033,8 +2045,7 @@ export function createSettingsAiExt({
       }
     },
     clearAiContext() {
-      pendingAiContext = null;
-      aiContextPill.classList.add("hidden");
+      setQuoteContext(null);
     },
     renderExtensionResult,
     clearExtensionWebview,

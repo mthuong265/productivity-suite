@@ -6,6 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+static NOTE_ID_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StickyNote {
     pub id: String,
@@ -200,8 +202,9 @@ impl StickyStore {
         }
 
         let initial_remind = remind_at.flatten();
+        let seq = NOTE_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let note = StickyNote {
-            id: format!("sn_{}", now_millis()),
+            id: format!("sn_{}_{}", now_millis(), seq),
             content,
             color: valid_color,
             pinned,
@@ -292,6 +295,9 @@ impl StickyStore {
             .iter_mut()
             .find(|n| n.notion_page_id.as_deref() == Some(page_id.as_str()))
         {
+            if note.notion_dirty {
+                return note.clone();
+            }
             note.content = content;
             if let Some(c) = color {
                 if matches!(c.as_str(), "amber" | "mint" | "violet" | "rose" | "sky" | "slate") {
@@ -313,8 +319,9 @@ impl StickyStore {
         let valid_color = color
             .filter(|c| matches!(c.as_str(), "amber" | "mint" | "violet" | "rose" | "sky" | "slate"))
             .unwrap_or_else(|| "amber".to_string());
+        let seq = NOTE_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let note = StickyNote {
-            id: format!("sn_{}", now_millis()),
+            id: format!("sn_{}_{}", now_millis(), seq),
             content,
             color: valid_color,
             pinned: pinned.unwrap_or(false),

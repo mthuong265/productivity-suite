@@ -1,7 +1,7 @@
 {
   "id": "kpi-task-board",
   "title": "Personal KPI Task Board",
-  "version": "2.3.6",
+  "version": "2.3.7",
   "keyword": "task",
   "mode": "webview",
   "icon": "icon.svg",
@@ -12,7 +12,8 @@
     "Dùng chung SQLite core.db với Core App & Mochi để đồng bộ task và dự án tức thì",
     "Tự động tính điểm KPI tháng (CUR / NCR / OTD theo Fibonacci) và iPMS Score A1–6",
     "Hỗ trợ đồng bộ 2 chiều với Google Sheets (pull / push / sync)",
-    "Tương thích luồng Stage 0–3, Missed Requirements và phân tầng Backlog mới"
+    "Tương thích luồng Stage 0–3, Missed Requirements và phân tầng Backlog mới",
+    "Sửa lỗi sửa/xóa nhầm dòng khi có task Backlog, hoàn tác Quick Add chính xác và bật Google Sheets Auto-Sync"
   ],
   "entry": "ui.html",
   "backend": "backend.py",

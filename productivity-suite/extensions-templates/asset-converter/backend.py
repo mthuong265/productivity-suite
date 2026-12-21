@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Backend for Productivity Suite Asset Studio (Compress & Convert Images + PDF)."""
+from __future__ import annotations
 
 import base64
 import io
@@ -83,7 +84,16 @@ def make_thumb_b64(path: Path, max_dim: int = 72) -> str:
 
 
 def file_to_data_url(path: Path, max_dim: int = 900) -> str:
-    if not HAS_PIL or path.suffix.lower() == ".pdf" or path.suffix.lower() in DOC_EXTS:
+    ext = path.suffix.lower()
+    if ext == ".svg":
+        try:
+            raw_svg = path.read_bytes()
+            if len(raw_svg) <= 2 * 1024 * 1024:
+                return "data:image/svg+xml;base64," + base64.b64encode(raw_svg).decode("ascii")
+        except Exception:
+            return ""
+        return ""
+    if not HAS_PIL or ext == ".pdf" or ext in DOC_EXTS:
         return ""
     with Image.open(path) as im:
         im = ImageOps.exif_transpose(im)
@@ -702,6 +712,10 @@ def handle_convert(raw_json: str) -> dict:
                     fmt = "jpeg" if src_ext in ("jpg", "jpeg") else ("webp" if src_ext == "webp" else "png")
             else:
                 fmt = target_fmt
+
+            if src_ext == "svg" and not data_url:
+                results.append({"ok": False, "name": name, "error": "Chưa hỗ trợ chuyển đổi trực tiếp file SVG khi không có bản raster preview."})
+                continue
 
             with Image.open(io.BytesIO(img_bytes)) as raw_im:
                 im = ImageOps.exif_transpose(raw_im)

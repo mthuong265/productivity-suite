@@ -51,6 +51,7 @@ mod tests {
         let start = dt("2026-12-14T08:30:00+07:00");
         eng.ingest_parsed_chat(
             IngestParsedChatPayload {
+                task_id: None,
                 project: Some(IngestProject {
                     name: "FPT Play Ops".to_string(),
                     match_id: Some("prj_ops".to_string()),
@@ -59,6 +60,8 @@ mod tests {
                     parent_project_id: None,
                 }),
                 task: IngestTask {
+                        id: None,
+                        task_id: None,
                     title: "Banner Chung ket C1".to_string(),
                     entry_mode: Some("live".to_string()),
                     stage: Some(1),
@@ -137,6 +140,7 @@ mod tests {
         let ing = eng
             .ingest_parsed_chat(
                 IngestParsedChatPayload {
+                task_id: None,
                     project: Some(IngestProject {
                         name: "YIR v1".to_string(),
                         match_id: Some("prj_yir".to_string()),
@@ -145,6 +149,8 @@ mod tests {
                         parent_project_id: None,
                     }),
                     task: IngestTask {
+                        id: None,
+                        task_id: None,
                         title: "Live task".to_string(),
                         entry_mode: Some("live".to_string()),
                         stage: Some(3),
@@ -179,6 +185,7 @@ mod tests {
 
         eng.ingest_parsed_chat(
             IngestParsedChatPayload {
+                task_id: None,
                 project: Some(IngestProject {
                     name: "YIR v1".to_string(),
                     match_id: Some("prj_yir".to_string()),
@@ -187,6 +194,8 @@ mod tests {
                     parent_project_id: None,
                 }),
                 task: IngestTask {
+                        id: None,
+                        task_id: None,
                     title: "Retroactive fix".to_string(),
                     entry_mode: Some("retroactive".to_string()),
                     stage: Some(1),
@@ -229,6 +238,7 @@ mod tests {
         let t0 = dt("2026-10-01T09:00:00+07:00");
         eng.ingest_parsed_chat(
             IngestParsedChatPayload {
+                task_id: None,
                 project: Some(IngestProject {
                     name: "SME".to_string(),
                     match_id: Some("prj_sme".to_string()),
@@ -237,6 +247,8 @@ mod tests {
                     parent_project_id: None,
                 }),
                 task: IngestTask {
+                        id: None,
+                        task_id: None,
                     title: "Done SME task".to_string(),
                     entry_mode: Some("retroactive".to_string()),
                     stage: Some(3),
@@ -396,8 +408,11 @@ mod tests {
         let ing = eng
             .ingest_parsed_chat(
                 IngestParsedChatPayload {
+                task_id: None,
                     project: None,
                     task: IngestTask {
+                        id: None,
+                        task_id: None,
                         title: "Quick ops banner".to_string(),
                         entry_mode: Some("live".to_string()),
                         stage: Some(1),
@@ -462,6 +477,7 @@ mod tests {
         let first = eng
             .ingest_parsed_chat(
                 IngestParsedChatPayload {
+                task_id: None,
                     project: Some(IngestProject {
                         name: "Portal".to_string(),
                         match_id: Some("prj_portal".to_string()),
@@ -470,6 +486,8 @@ mod tests {
                         parent_project_id: None,
                     }),
                     task: IngestTask {
+                        id: None,
+                        task_id: None,
                         title: "Initial release".to_string(),
                         entry_mode: Some("live".to_string()),
                         stage: Some(3),
@@ -506,6 +524,7 @@ mod tests {
         let bl = eng
             .ingest_parsed_chat(
                 IngestParsedChatPayload {
+                task_id: None,
                     project: Some(IngestProject {
                         name: "Portal".to_string(),
                         match_id: Some("prj_portal".to_string()),
@@ -514,6 +533,8 @@ mod tests {
                         parent_project_id: None,
                     }),
                     task: IngestTask {
+                        id: None,
+                        task_id: None,
                         title: "Nice-to-have animation".to_string(),
                         entry_mode: Some("live".to_string()),
                         stage: Some(-1),
@@ -608,5 +629,121 @@ mod tests {
             .unwrap();
         assert_eq!(portal_after.status, "active");
         assert_eq!(portal_after.reopen_count, 1);
+    }
+
+    #[test]
+    fn ingest_parsed_chat_updates_existing_task_without_cloning() {
+        let eng = CoreEngine::open_in_memory().unwrap();
+        let t0 = dt("2026-12-18T09:00:00+07:00");
+
+        let created = eng
+            .ingest_parsed_chat(
+                IngestParsedChatPayload {
+                    task_id: None,
+                    project: Some(IngestProject {
+                        name: "Portal".to_string(),
+                        match_id: Some("prj_portal".to_string()),
+                        project_type: Some("finite".to_string()),
+                        intent: None,
+                        parent_project_id: None,
+                    }),
+                    task: IngestTask {
+                        id: None,
+                        task_id: None,
+                        title: "Build dashboard".to_string(),
+                        entry_mode: Some("live".to_string()),
+                        stage: Some(3),
+                        est_hours: Some(8.0),
+                        act_hours: Some(6.0),
+                        duration_tier: Some("fast_track".to_string()),
+                        release_outcome: Some("clean".to_string()),
+                        missed_req_notes: vec![],
+                        done_at: None,
+                        kpi_code: Some("DGN-RF".to_string()),
+                        nc_cost: None,
+                        start_date: None,
+                        end_date: None,
+                    },
+                    checkin_meta: None,
+                },
+                t0,
+            )
+            .unwrap();
+
+        // Demote existing task to Backlog (-1) via ingest_parsed_chat
+        let t1 = dt("2026-12-18T10:00:00+07:00");
+        let moved_bl = eng
+            .ingest_parsed_chat(
+                IngestParsedChatPayload {
+                    task_id: Some(created.task_id.clone()),
+                    project: None,
+                    task: IngestTask {
+                        id: None,
+                        task_id: Some(created.task_id.clone()),
+                        title: "Build dashboard".to_string(),
+                        entry_mode: Some("live".to_string()),
+                        stage: Some(-1),
+                        est_hours: None,
+                        act_hours: None,
+                        duration_tier: None,
+                        release_outcome: None,
+                        missed_req_notes: vec![],
+                        done_at: None,
+                        kpi_code: None,
+                        nc_cost: None,
+                        start_date: None,
+                        end_date: None,
+                    },
+                    checkin_meta: None,
+                },
+                t1,
+            )
+            .unwrap();
+
+        assert_eq!(moved_bl.task_id, created.task_id);
+        assert_eq!(eng.list_tasks(None, None).unwrap().len(), 1);
+        let bl = eng.list_backlog(None).unwrap();
+        assert_eq!(bl.len(), 1);
+        assert_eq!(bl[0].id, created.task_id);
+        assert_eq!(bl[0].stage, -1);
+        assert_eq!(bl[0].month_key, "");
+        assert!(bl[0].released_at.is_none());
+
+        // Move back to stage 1
+        let t2 = dt("2026-12-19T09:00:00+07:00");
+        let resumed = eng
+            .ingest_parsed_chat(
+                IngestParsedChatPayload {
+                    task_id: Some(created.task_id.clone()),
+                    project: None,
+                    task: IngestTask {
+                        id: None,
+                        task_id: Some(created.task_id.clone()),
+                        title: "Build dashboard".to_string(),
+                        entry_mode: Some("live".to_string()),
+                        stage: Some(1),
+                        est_hours: None,
+                        act_hours: None,
+                        duration_tier: None,
+                        release_outcome: None,
+                        missed_req_notes: vec![],
+                        done_at: None,
+                        kpi_code: None,
+                        nc_cost: None,
+                        start_date: None,
+                        end_date: None,
+                    },
+                    checkin_meta: None,
+                },
+                t2,
+            )
+            .unwrap();
+
+        assert_eq!(resumed.task_id, created.task_id);
+        let tasks = eng.list_tasks(None, None).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].stage, 1);
+        assert_eq!(tasks[0].month_key, "2026-12");
+        assert_eq!(tasks[0].start_date.as_deref(), Some("2026-12-19"));
     }
 }

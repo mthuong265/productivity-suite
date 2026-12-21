@@ -13,6 +13,8 @@ use std::process::{Command, Stdio};
 use tauri::{AppHandle, Emitter};
 
 pub const OFFICIAL_UPDATE_REPO: &str = "mthuong265/productivity-suite";
+static UPDATE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static UPDATE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppUpdateInfo {
@@ -378,6 +380,9 @@ fn private_update_dir() -> PathBuf {
 }
 
 pub fn install_app_update_inner(app: &AppHandle, repo: &str) -> Result<String, String> {
+    let _guard = UPDATE_LOCK
+        .try_lock()
+        .map_err(|_| "Another update is already in progress.".to_string())?;
     let info = check_app_update_inner(repo)?;
     if !info.has_update {
         return Ok(format!("Already on latest version v{}.", info.current_version));
@@ -392,19 +397,19 @@ pub fn install_app_update_inner(app: &AppHandle, repo: &str) -> Result<String, S
     if info.install_kind == "appimage" {
         let target_appimage = std::env::var("APPIMAGE")
             .map_err(|_| "APPIMAGE path not found.".to_string())?;
+        let seq = UPDATE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = private_update_dir().join(format!(
-            "productivity-suite-update-{}.AppImage",
-            std::process::id()
+            "productivity-suite-update-{}-{}.AppImage",
+            std::process::id(),
+            seq
         ));
         download_file(app, &info.download_url, &tmp, "app", "core")?;
 
-        if !info.sha256.trim().is_empty() {
-            emit_progress(app, "app", "core", "verifying", 75, "Verifying SHA-256 checksum...");
-            if let Err(e) = verify_sha256(&tmp, &info.sha256) {
-                let _ = fs::remove_file(&tmp);
-                emit_progress(app, "app", "core", "error", 0, &e);
-                return Err(e);
-            }
+        emit_progress(app, "app", "core", "verifying", 75, "Verifying SHA-256 checksum...");
+        if let Err(e) = verify_sha256(&tmp, &info.sha256) {
+            let _ = fs::remove_file(&tmp);
+            emit_progress(app, "app", "core", "error", 0, &e);
+            return Err(e);
         }
 
         emit_progress(app, "app", "core", "installing", 90, "Replacing AppImage...");
@@ -560,6 +565,9 @@ pub fn install_extension_update_inner(
     ext_id: &str,
 ) -> Result<String, String> {
     validate_safe_ext_id(ext_id)?;
+    let _guard = UPDATE_LOCK
+        .try_lock()
+        .map_err(|_| "Another update is already in progress.".to_string())?;
     let registry = fetch_extension_registry(repo)?;
     let entry = registry
         .into_iter()
@@ -569,26 +577,27 @@ pub fn install_extension_update_inner(
         return Err(format!("Extension '{ext_id}' has no zip_url."));
     }
 
-    let tmp_zip = PathBuf::from(format!("/tmp/ps-ext-{ext_id}.zip"));
-    let unpack_dir = PathBuf::from(format!("/tmp/ps-ext-unpack-{ext_id}"));
-    let _ = fs::remove_dir_all(&unpack_dir);
+    let seq = UPDATE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let work_dir = private_update_dir().join(format!("ext-{ext_id}-{}-{seq}", std::process::id()));
+    let _ = fs::remove_dir_all(&work_dir);
+    fs::create_dir_all(&work_dir).map_err(|e| e.to_string())?;
+    let tmp_zip = work_dir.join(format!("ps-ext-{ext_id}.zip"));
+    let unpack_dir = work_dir.join("unpack");
 
     download_file(app, &entry.zip_url, &tmp_zip, "extension", ext_id)?;
 
-    if !entry.sha256.trim().is_empty() {
-        emit_progress(
-            app,
-            "extension",
-            ext_id,
-            "verifying",
-            75,
-            "Verifying extension SHA-256...",
-        );
-        if let Err(e) = verify_sha256(&tmp_zip, &entry.sha256) {
-            let _ = fs::remove_file(&tmp_zip);
-            emit_progress(app, "extension", ext_id, "error", 0, &e);
-            return Err(e);
-        }
+    emit_progress(
+        app,
+        "extension",
+        ext_id,
+        "verifying",
+        75,
+        "Verifying extension SHA-256...",
+    );
+    if let Err(e) = verify_sha256(&tmp_zip, &entry.sha256) {
+        let _ = fs::remove_dir_all(&work_dir);
+        emit_progress(app, "extension", ext_id, "error", 0, &e);
+        return Err(e);
     }
 
     emit_progress(
@@ -638,11 +647,31 @@ pub fn install_extension_update_inner(
         }
     };
 
-    let dest_dir = extensions::extensions_dir().join(ext_id);
+    let ext_root = extensions::extensions_dir();
+    let stage_dir = ext_root.join(format!(".staging-{ext_id}-{seq}"));
+    let _ = fs::remove_dir_all(&stage_dir);
+    let copy_res = copy_dir_recursive(&source_root, &stage_dir);
+    let _ = fs::remove_dir_all(&work_dir);
+    if let Err(e) = copy_res {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(e);
+    }
+
+    let dest_dir = ext_root.join(ext_id);
+    for old_ext in extensions::list_extensions() {
+        let folder_id = old_ext.id.trim_start_matches("ext:");
+        if old_ext.manifest_id == ext_id && folder_id != ext_id {
+            let old_dir = ext_root.join(folder_id);
+            if old_dir.is_dir() {
+                let _ = fs::remove_dir_all(&old_dir);
+            }
+        }
+    }
     let _ = fs::remove_dir_all(&dest_dir);
-    let copy_res = copy_dir_recursive(&source_root, &dest_dir);
-    let _ = fs::remove_dir_all(&unpack_dir);
-    copy_res?;
+    if let Err(e) = fs::rename(&stage_dir, &dest_dir) {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(format!("Failed to finalize extension install: {e}"));
+    }
 
     emit_progress(
         app,

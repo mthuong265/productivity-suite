@@ -257,8 +257,10 @@ export function createStickyBoard({ invoke, searchInput, setStatus, setKeepOpen 
 
   async function saveReminderFromUI() {
     const [hhStr, mmStr] = (reminderTime.value || "17:30").split(":");
-    const hour = Math.max(0, Math.min(23, Number(hhStr) || 17));
-    const minute = Math.max(0, Math.min(59, Number(mmStr) || 30));
+    const parsedH = Number.parseInt(hhStr, 10);
+    const parsedM = Number.parseInt(mmStr, 10);
+    const hour = Math.max(0, Math.min(23, Number.isNaN(parsedH) ? 17 : parsedH));
+    const minute = Math.max(0, Math.min(59, Number.isNaN(parsedM) ? 30 : parsedM));
     try {
       await invoke("save_reminder_config", {
         enabled: reminderToggle.checked,
@@ -442,30 +444,37 @@ export function createStickyBoard({ invoke, searchInput, setStatus, setKeepOpen 
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
-  async function persistCurrentEdit() {
-    if (!editingNote) return;
-    const content = blocksToMarkdown(editingNote.blocks);
-    if (!editingNote.id && !content.trim()) return;
-    try {
-      const payload = {
-        id: editingNote.id,
-        content,
-        color: editingNote.color,
-        pinned: editingNote.pinned,
-      };
-      if (editingNote.remindDirty) {
-        if (editingNote.remindAt) {
-          payload.remindAt = editingNote.remindAt;
-        } else {
-          payload.clearReminder = true;
+  let saveChain = Promise.resolve();
+
+  function persistCurrentEdit() {
+    const noteRef = editingNote;
+    if (!noteRef) return saveChain;
+    const content = blocksToMarkdown(noteRef.blocks);
+    if (!noteRef.id && !content.trim()) return saveChain;
+    const run = saveChain.then(async () => {
+      try {
+        const payload = {
+          id: noteRef.id,
+          content,
+          color: noteRef.color,
+          pinned: noteRef.pinned,
+        };
+        if (noteRef.remindDirty) {
+          if (noteRef.remindAt) {
+            payload.remindAt = noteRef.remindAt;
+          } else {
+            payload.clearReminder = true;
+          }
         }
+        const saved = await invoke("upsert_sticky_note", payload);
+        noteRef.id = saved.id;
+        noteRef.remindDirty = false;
+      } catch {
+        // ignore transient save error
       }
-      const saved = await invoke("upsert_sticky_note", payload);
-      editingNote.id = saved.id;
-      editingNote.remindDirty = false;
-    } catch {
-      // ignore transient save error
-    }
+    });
+    saveChain = run;
+    return run;
   }
 
   function renderColorDots() {
@@ -709,8 +718,17 @@ export function createStickyBoard({ invoke, searchInput, setStatus, setKeepOpen 
   });
 
   edDelBtn.addEventListener("click", async () => {
+    if (saveTimer) {
+      clearTimeout(saveTimer);
+      saveTimer = null;
+    }
+    await saveChain;
     if (!editingNote?.id) {
-      await closeEditor();
+      editingNote = null;
+      editorEl.classList.add("hidden");
+      boardBar.classList.remove("hidden");
+      gridEl.classList.remove("hidden");
+      setKeepOpen(false);
       return;
     }
     await invoke("delete_sticky_note", { id: editingNote.id });
@@ -728,6 +746,10 @@ export function createStickyBoard({ invoke, searchInput, setStatus, setKeepOpen 
 
   return {
     async open(initialQuery = "") {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
       editingNote = null;
       editorEl.classList.add("hidden");
       notionPanel.classList.add("hidden");

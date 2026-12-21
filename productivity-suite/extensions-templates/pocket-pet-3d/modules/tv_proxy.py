@@ -501,11 +501,17 @@ def _run_tv_proxy_server(port: int):
             try:
                 # 1. Serve instantly from RAM head_cache if request starts inside cached prefix (0..1MB)
                 head_buf = entry.get(head_key)
-                if head_buf and cur < len(head_buf):
-                    avail_end = min(req_end, len(head_buf) - 1)
+                head_lock = entry.setdefault("_head_lock", threading.Lock())
+                cached_slice = None
+                if head_buf is not None:
+                    with head_lock:
+                        if cur < len(head_buf):
+                            avail_end = min(req_end, len(head_buf) - 1)
+                            cached_slice = bytes(head_buf[cur : avail_end + 1])
+                            cur = avail_end + 1
+                if cached_slice:
                     _send_stream_headers()
-                    self.wfile.write(memoryview(head_buf)[cur : avail_end + 1])
-                    cur = avail_end + 1
+                    self.wfile.write(cached_slice)
                     last_activity[0] = time.time()
 
                 # 2. Stream remaining bytes in fast bounded upstream Range chunks over Keep-Alive pool
@@ -532,9 +538,11 @@ def _run_tv_proxy_server(port: int):
                                 break
                             wrote_any = True
                             # Populate sequential RAM head cache for first 1MB (ftyp/moov/sidx)
-                            if head_buf is not None and cur == len(head_buf) and len(head_buf) < _HEAD_CACHE_MAX:
-                                need = _HEAD_CACHE_MAX - len(head_buf)
-                                head_buf.extend(buf[:need])
+                            if head_buf is not None:
+                                with head_lock:
+                                    if cur == len(head_buf) and len(head_buf) < _HEAD_CACHE_MAX:
+                                        need = _HEAD_CACHE_MAX - len(head_buf)
+                                        head_buf.extend(buf[:need])
                             self.wfile.write(buf)
                             cur += len(buf)
                             last_activity[0] = time.time()

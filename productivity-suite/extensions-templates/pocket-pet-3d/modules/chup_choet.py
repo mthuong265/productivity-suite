@@ -1153,7 +1153,7 @@ _PHONE_HTML = """<!doctype html>
     curLayout = b.dataset.layout;
     document.querySelectorAll('#layoutSeg .layout-card').forEach(x => x.classList.toggle('active', x === b));
     shotCount = 0;
-    resetSeq += 1;
+    resetSeq = Date.now();
     updateShotUI();
     pushPhoneState({ layout: curLayout, reset_seq: resetSeq });
     showToast('Khung ' + LAYOUT_NAMES[curLayout] + ' (' + LAYOUT_COUNTS[curLayout] + ' ảnh)');
@@ -1517,7 +1517,7 @@ def run_chup_choet_server(https_port: int, local_port: int, token: str, lan_ip: 
                     state["phone_connected_at"] = time.time()
                     prev_reset = int(state["phone_state"].get("reset_seq") or 0)
                     next_reset = int(pdata.get("reset_seq") or 0)
-                    if "reset_seq" in pdata and next_reset > prev_reset:
+                    if "reset_seq" in pdata and next_reset > 0 and next_reset != prev_reset:
                         state["shots"].clear()
                         state["shot_order"].clear()
                         state["latest_shot_id"] = ""
@@ -1536,22 +1536,26 @@ def run_chup_choet_server(https_port: int, local_port: int, token: str, lan_ip: 
                 self._send(200, "application/json", b'{"ok":true}')
                 return
             if path == "/api/shot":
+                locked_phase = None
                 with lock:
                     cur_phase = state["desktop_cmd"].get("phase")
                     if cur_phase in ("studio", "print"):
-                        self._send(409, "application/json", json.dumps({"ok": False, "error": "phase_locked", "phase": cur_phase}).encode("utf-8"))
-                        return
-                    state["last_activity"] = time.time()
-                    state["phone_connected_at"] = time.time()
-                    state["shot_seq"] += 1
-                    sid = f"s{state['shot_seq']}_{int(time.time() * 1000)}"
-                    state["shots"][sid] = body
-                    state["shot_order"].append(sid)
-                    while len(state["shot_order"]) > 24:
-                        old = state["shot_order"].pop(0)
-                        state["shots"].pop(old, None)
-                    state["latest_shot_id"] = sid
-                    shot_count = len(state["shot_order"])
+                        locked_phase = cur_phase
+                    else:
+                        state["last_activity"] = time.time()
+                        state["phone_connected_at"] = time.time()
+                        state["shot_seq"] += 1
+                        sid = f"s{state['shot_seq']}_{int(time.time() * 1000)}"
+                        state["shots"][sid] = body
+                        state["shot_order"].append(sid)
+                        while len(state["shot_order"]) > 24:
+                            old = state["shot_order"].pop(0)
+                            state["shots"].pop(old, None)
+                        state["latest_shot_id"] = sid
+                        shot_count = len(state["shot_order"])
+                if locked_phase:
+                    self._send(409, "application/json", json.dumps({"ok": False, "error": "phase_locked", "phase": locked_phase}).encode("utf-8"))
+                    return
                 self._send(200, "application/json", json.dumps({"ok": True, "shot_id": sid, "shot_count": shot_count}).encode("utf-8"))
                 return
             self._send(404, "text/plain", b"Not Found")
@@ -1729,7 +1733,7 @@ def run_chup_choet_server(https_port: int, local_port: int, token: str, lan_ip: 
                     state["phone_connected_at"] = time.time()
                     prev_reset = int(state["phone_state"].get("reset_seq") or 0)
                     next_reset = int(pdata.get("reset_seq") or 0)
-                    if "reset_seq" in pdata and next_reset > prev_reset:
+                    if "reset_seq" in pdata and next_reset > 0 and next_reset != prev_reset:
                         state["shots"].clear()
                         state["shot_order"].clear()
                         state["latest_shot_id"] = ""
@@ -1748,22 +1752,26 @@ def run_chup_choet_server(https_port: int, local_port: int, token: str, lan_ip: 
                 self._send(200, "application/json", b'{"ok":true}')
                 return
             if path == "/api/shot":
+                locked_phase = None
                 with lock:
                     cur_phase = state["desktop_cmd"].get("phase")
                     if cur_phase in ("studio", "print"):
-                        self._send(409, "application/json", json.dumps({"ok": False, "error": "phase_locked", "phase": cur_phase}).encode("utf-8"))
-                        return
-                    state["last_activity"] = time.time()
-                    state["phone_connected_at"] = time.time()
-                    state["shot_seq"] += 1
-                    sid = f"s{state['shot_seq']}_{int(time.time() * 1000)}"
-                    state["shots"][sid] = raw
-                    state["shot_order"].append(sid)
-                    while len(state["shot_order"]) > 24:
-                        old = state["shot_order"].pop(0)
-                        state["shots"].pop(old, None)
-                    state["latest_shot_id"] = sid
-                    shot_count = len(state["shot_order"])
+                        locked_phase = cur_phase
+                    else:
+                        state["last_activity"] = time.time()
+                        state["phone_connected_at"] = time.time()
+                        state["shot_seq"] += 1
+                        sid = f"s{state['shot_seq']}_{int(time.time() * 1000)}"
+                        state["shots"][sid] = raw
+                        state["shot_order"].append(sid)
+                        while len(state["shot_order"]) > 24:
+                            old = state["shot_order"].pop(0)
+                            state["shots"].pop(old, None)
+                        state["latest_shot_id"] = sid
+                        shot_count = len(state["shot_order"])
+                if locked_phase:
+                    self._send(409, "application/json", json.dumps({"ok": False, "error": "phase_locked", "phase": locked_phase}).encode("utf-8"))
+                    return
                 self._send(200, "application/json", json.dumps({"ok": True, "shot_id": sid, "shot_count": shot_count}).encode("utf-8"))
                 return
             # Desktop-only endpoints
@@ -1948,6 +1956,11 @@ def run_chup_choet_server(https_port: int, local_port: int, token: str, lan_ip: 
     t_local.start()
 
     try:
+        signal.signal(signal.SIGTERM, lambda *_: state.__setitem__("shutdown", True))
+    except Exception:
+        pass
+
+    try:
         while True:
             time.sleep(0.5)
             with lock:
@@ -2100,10 +2113,21 @@ def stop_booth_server() -> dict:
                 except Exception:
                     pass
             if pid > 0:
-                try:
-                    os.kill(pid, signal.SIGTERM)
-                except Exception:
-                    pass
+                alive = True
+                for _ in range(10):
+                    try:
+                        os.kill(pid, 0)
+                        time.sleep(0.1)
+                    except ProcessLookupError:
+                        alive = False
+                        break
+                    except Exception:
+                        break
+                if alive:
+                    try:
+                        os.kill(pid, signal.SIGTERM)
+                    except Exception:
+                        pass
         except Exception:
             pass
         SERVER_META.unlink(missing_ok=True)

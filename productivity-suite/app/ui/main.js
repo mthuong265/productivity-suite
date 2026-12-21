@@ -778,7 +778,9 @@ function updateSelectionHighlight(scrollIntoView = true) {
 
 async function refreshCommands() {
   allCommands = await invoke("list_commands");
-  await applyPaletteFilter();
+  if (appEl.dataset.view === "palette") {
+    await applyPaletteFilter();
+  }
 }
 
 const SLASH_MODES = [
@@ -2214,16 +2216,8 @@ translateCopyBtn.addEventListener("click", () => {
 
 async function openNewStickyNote() {
   searchInput.value = "";
-  appEl.dataset.view = "sticky";
   closeActionPanel();
-  paletteView.classList.add("hidden");
-  dropView.classList.add("hidden");
-  historyView.classList.add("hidden");
-  scratchpadView.classList.add("hidden");
-  translateView.classList.add("hidden");
-  stickyView.classList.remove("hidden");
-  searchInput.placeholder = "Filter sticky notes or #hashtag... (Ctrl+N for new note)";
-  escLabel.textContent = "Back";
+  switchView("sticky", { silent: true });
   await stickyBoard.open("");
   stickyBoard.createNew();
 }
@@ -2335,6 +2329,16 @@ histDelBtn.addEventListener("click", async () => {
 
 window.addEventListener("keydown", async (event) => {
   if (event.isComposing || event.keyCode === 229) return;
+  const wnModal = document.getElementById("whats-new-modal");
+  if (wnModal && !wnModal.classList.contains("hidden") && event.key === "Escape") {
+    event.preventDefault();
+    wnModal.classList.add("hidden");
+    return;
+  }
+  if (imageEditor.isOpen()) {
+    imageEditor.handleKeydown(event);
+    return;
+  }
   const ctrl = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
 
@@ -2531,6 +2535,7 @@ function focusSearchInput() {
 }
 
 window.addEventListener("focus", () => {
+  if (imageEditor.isOpen()) return;
   if (appEl.dataset.view === "palette" || appEl.dataset.view === "history") {
     searchInput.focus();
   }
@@ -2589,10 +2594,10 @@ if (window.__TAURI__?.event?.listen) {
 
   listen("primary-selection-ready", async () => {
     const sel = await invoke("take_pending_selection").catch(() => null);
-    if (!sel) return;
+    if (!sel || sel === activePrimarySelection) return;
     activePrimarySelection = sel;
     if (!paletteView.classList.contains("hidden") && !searchInput.value.trim()) {
-      refreshCommands();
+      applyPaletteFilter();
     }
   });
   listen("open-view", async (event) => {

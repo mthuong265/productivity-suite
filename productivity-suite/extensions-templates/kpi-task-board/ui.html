@@ -1061,7 +1061,7 @@
         if (prevTask && prevTask.id) {
           pushUndo({ type: 'update', id: prevTask.id, month: S.month, field, prevVal: prevTask[field] });
         }
-        const payload = { row: rowNum, month: S.month };
+        const payload = (prevTask && prevTask.id) ? { id: prevTask.id, month: S.month } : { row: rowNum, month: S.month };
         payload[field] = el.value;
         callBackend('update ' + JSON.stringify(payload));
       });
@@ -1086,7 +1086,8 @@
           if (prevTask) {
             pushUndo({ type: 'delete', month: S.month, task: Object.assign({}, prevTask) });
           }
-          callBackend('delete ' + JSON.stringify({ row: rowNum, month: S.month }));
+          const delPayload = (prevTask && prevTask.id) ? { id: prevTask.id, month: S.month } : { row: rowNum, month: S.month };
+          callBackend('delete ' + JSON.stringify(delPayload));
           return;
         }
         if (e.target.closest('#btnAddRow')) {
@@ -1114,10 +1115,8 @@
         };
         addInput.value = '';
         callBackend('add ' + JSON.stringify(payload)).then((res) => {
-          const list = res && Array.isArray(res.tasks) ? res.tasks : [];
-          if (list.length) {
-            const added = list[list.length - 1];
-            if (added && added.id) pushUndo({ type: 'add', id: added.id, month: payload.month });
+          if (res && res.added_id) {
+            pushUndo({ type: 'add', id: res.added_id, month: payload.month });
           }
         });
       }
