@@ -580,7 +580,7 @@ def compute_game_reward(gname: str, raw_score: int) -> int:
     if gname == "tetris":
         return min(80, max(4, s // 25)) if s > 0 else 0
     if gname == "sudoku":
-        return 35 if s > 0 else 0
+        return min(150, max(15, (s + 50) // 100)) if s > 0 else 0
     if gname == "mines":
         return 30 if s > 0 else 0
     return min(60, s)
@@ -1846,7 +1846,7 @@ def _run_pet_locked(cmd, arg, pet):
         pet["xp"] += gained_xp
         pet["coins"] = max(0, int(pet.get("coins", 0)) + pts)
         best_key = f"best_{gname}"
-        if gname in ("sudoku", "mines"):
+        if gname == "mines":
             if raw_score > 0:
                 pet[best_key] = int(pet.get(best_key, 0)) + 1
         elif best_key in pet and raw_score > int(pet.get(best_key, 0)):

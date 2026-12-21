@@ -4692,7 +4692,14 @@
       // 2048 (ultra-lightweight turn-based)
       let g2048Grid = [], g2048Score = 0, g2048Over = false, g2048Won = false;
       // Sudoku 9x9 (ultra-lightweight turn-based, <0.1ms generator)
-      let sudGrid = [], sudSol = [], sudFixed = [], sudNotes = [], sudNoteMode = false, sudSel = { r: 0, c: 0 }, sudMistakes = 0, sudWon = false, sudOver = false;
+      const SUD_DIFF_PRESETS = [
+        { id: 'easy',   label: 'Dễ',         clues: 46, mult: 1.0, targetSec: 300, color: '#16a34a', coinHint: '20–40 Xu' },
+        { id: 'medium', label: 'Vừa',        clues: 38, mult: 1.5, targetSec: 420, color: '#2563eb', coinHint: '35–65 Xu' },
+        { id: 'hard',   label: 'Khó',        clues: 32, mult: 2.0, targetSec: 540, color: '#d97706', coinHint: '50–90 Xu' },
+        { id: 'expert', label: 'Chuyên gia', clues: 27, mult: 2.6, targetSec: 660, color: '#ea580c', coinHint: '70–125 Xu' },
+        { id: 'master', label: 'Bậc thầy',   clues: 23, mult: 3.2, targetSec: 780, color: '#dc2626', coinHint: '90–150 Xu' },
+      ];
+      let sudGrid = [], sudSol = [], sudFixed = [], sudNotes = [], sudNoteMode = false, sudSel = { r: 0, c: 0 }, sudMistakes = 0, sudWon = false, sudOver = false, sudDiff = 'medium', sudScore = 0, sudElapsedSec = 0, sudLastTickAt = 0, sudPaused = false, sudSetupMode = true, sudLastReward = 0, sudNewRecord = false;
       // Tetris (10x18 ultra-lightweight step-driven)
       const TET_W = 10, TET_H = 18;
       let tetBoard = [], tetCur = null, tetNext = 0, tetScore = 0, tetLines = 0, tetOver = false, tetRun = false, tetAcc = 0;
@@ -4899,7 +4906,7 @@
             if (gname === 'flappy') return Math.min(80, rawScore * 3);
             if (gname === '2048') return rawScore > 0 ? Math.min(60, Math.max(4, Math.floor(rawScore / 40))) : 0;
             if (gname === 'tetris') return rawScore > 0 ? Math.min(80, Math.max(4, Math.floor(rawScore / 25))) : 0;
-            if (gname === 'sudoku') return rawScore > 0 ? 35 : 0;
+            if (gname === 'sudoku') return rawScore > 0 ? Math.min(150, Math.max(15, Math.floor((rawScore + 50) / 100))) : 0;
             if (gname === 'mines') return rawScore > 0 ? 30 : 0;
             return Math.min(60, rawScore);
           })();
@@ -4907,7 +4914,7 @@
           p.energy = clamp(p.energy - 8);
           const gxp = pts > 0 ? Math.max(4, Math.floor(pts / 3)) : 2;
           p.xp += gxp; p.coins = Math.max(0, (p.coins || 0) + pts);
-          if (gname === 'sudoku' || gname === 'mines') {
+          if (gname === 'mines') {
             if (rawScore > 0) p['best_' + gname] = (p['best_' + gname] || 0) + 1;
           } else if (p['best_' + gname] !== undefined && rawScore > p['best_' + gname]) {
             p['best_' + gname] = rawScore;
@@ -9868,12 +9875,165 @@
           return;
         }
         if (screen === 'sudoku') {
-          // Ultra-lightweight Pixel Sudoku 9x9
-          px(0, 44, W, H - 44, '#f1f5f9');
-          const ox = 32, oy = 68, cell = 32, bSize = cell * 9;
-          px(ox - 3, oy - 3, bSize + 6, bSize + 6, '#1e293b');
+          // Clean Sudoku UI/UX (640x388 playable area below 44px HUD)
+          const rRect = (x, y, w, h, r, fill, stroke = null, lw = 1) => {
+            ctx.beginPath();
+            ctx.roundRect(x, y, w, h, r);
+            if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+            if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+          };
 
+          const curDiff = SUD_DIFF_PRESETS.find(d => d.id === sudDiff) || SUD_DIFF_PRESETS[1];
+
+          // === PRE-GAME SETUP SCREEN: Choose Difficulty (like Minesweeper) ===
+          if (sudSetupMode) {
+            px(0, 44, W, H - 44, '#f1f5f9');
+            // Header bar
+            px(0, 44, W, 38, '#ffffff');
+            px(0, 81, W, 1, '#e2e8f0');
+            ctx.fillStyle = '#1e293b'; ctx.font = `900 17px ${SANS}`;
+            ctx.fillText('🧩 SUDOKU', 18, 69);
+
+            // Best record badge in header
+            const bestRec = S.pet.best_sudoku || 0;
+            const recTxt = `🏆 Kỉ lục: ${bestRec}`;
+            ctx.font = `800 12px ${SANS}`;
+            const recW = Math.ceil(ctx.measureText(recTxt).width) + 20;
+            rRect(W - 48 - recW, 51, recW, 24, 12, '#fef3c7', '#f59e0b', 1);
+            ctx.fillStyle = '#b45309';
+            ctx.fillText(recTxt, W - 48 - recW + 10, 67);
+
+            const closeBtn = { id: 'sud_setup_close', x: W - 38, y: 50, w: 26, h: 26, action: () => { screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+            touchHotspots.push(closeBtn);
+            rRect(closeBtn.x, closeBtn.y, closeBtn.w, closeBtn.h, 13, hoveredHotspotId === closeBtn.id ? '#fee2e2' : '#f1f5f9');
+            ctx.fillStyle = hoveredHotspotId === closeBtn.id ? '#dc2626' : '#475569'; ctx.font = `800 13px ${SANS}`;
+            ctx.fillText('✕', closeBtn.x + 8, closeBtn.y + 18);
+
+            // Centered Setup Card
+            const cx0 = 36, cy0 = 94, cw = W - 72, ch = 318;
+            rRect(cx0, cy0, cw, ch, 14, '#ffffff', '#cbd5e1', 1.5);
+
+            ctx.fillStyle = '#64748b'; ctx.font = `800 12px ${SANS}`;
+            ctx.fillText('⚡ CHỌN ĐỘ KHÓ', cx0 + 22, cy0 + 28);
+
+            // 5 difficulty cards: Row 1 (3 cards), Row 2 (2 cards centered)
+            const cardH = 62, gapX = 12, gapY = 12;
+            const row1W = Math.floor((cw - 44 - gapX * 2) / 3);
+            const row2W = 240;
+            const row2StartX = cx0 + Math.floor((cw - (row2W * 2 + gapX)) / 2);
+
+            SUD_DIFF_PRESETS.forEach((df, idx) => {
+              const isRow1 = idx < 3;
+              const bx = isRow1 ? (cx0 + 22 + idx * (row1W + gapX)) : (row2StartX + (idx - 3) * (row2W + gapX));
+              const by = isRow1 ? (cy0 + 40) : (cy0 + 40 + cardH + gapY);
+              const bw = isRow1 ? row1W : row2W;
+              const active = (sudDiff === df.id);
+              const bid = `sud_dp_${df.id}`;
+              touchHotspots.push({ id: bid, x: bx, y: by, w: bw, h: cardH, action: () => { sudDiff = df.id; lcdDirty = true; sfx('click'); } });
+              const hov = hoveredHotspotId === bid;
+              rRect(bx, by, bw, cardH, 10, active ? df.color : (hov ? '#f1f5f9' : '#f8fafc'), active ? df.color : (hov ? '#94a3b8' : '#e2e8f0'), active ? 2 : 1.5);
+              ctx.fillStyle = active ? '#ffffff' : '#1e293b'; ctx.font = `900 15px ${SANS}`;
+              ctx.fillText(df.label, bx + 14, by + 23);
+              ctx.fillStyle = active ? 'rgba(255,255,255,0.92)' : '#64748b'; ctx.font = `700 11px ${SANS}`;
+              ctx.fillText(`${df.clues} ô sẵn · ×${df.mult.toFixed(1)}`, bx + 14, by + 40);
+              // Coin reward hint pill
+              ctx.font = `800 10px ${SANS}`;
+              const cTxt = `🪙 ${df.coinHint}`;
+              ctx.fillStyle = active ? '#fef9c3' : '#d97706';
+              ctx.fillText(cTxt, bx + 14, by + 55);
+            });
+
+            // Summary strip
+            const sumY = cy0 + 188;
+            rRect(cx0 + 22, sumY, cw - 44, 42, 10, '#eff6ff', '#bfdbfe', 1);
+            ctx.fillStyle = '#1e40af'; ctx.font = `800 12px ${SANS}`;
+            ctx.fillText(`Đã chọn: ${curDiff.label} (${curDiff.clues} ô sẵn)  ·  Thưởng: ${curDiff.coinHint}`, cx0 + 36, sumY + 18);
+            ctx.fillStyle = '#3b82f6'; ctx.font = `600 11px ${SANS}`;
+            ctx.fillText('Hoàn thành càng nhanh & ít lỗi → điểm kỉ lục & xu càng cao!', cx0 + 36, sumY + 34);
+
+            // Start button (+ Resume button if an in-progress Sudoku game exists)
+            const hasSaved = Boolean(loadSavedGamesMap().sudoku);
+            const btnY = cy0 + 248;
+            const startBtn = {
+              id: 'sud_start',
+              x: hasSaved ? (cx0 + 22) : (cx0 + Math.floor((cw - 260) / 2)),
+              y: btnY,
+              w: hasSaved ? 250 : 260,
+              h: 46,
+              action: () => {
+                sudSetupMode = false;
+                initSudoku(sudDiff);
+                clearSavedGame('sudoku');
+                sfx('click');
+              }
+            };
+            touchHotspots.push(startBtn);
+            rRect(startBtn.x, startBtn.y, startBtn.w, startBtn.h, 10, hoveredHotspotId === startBtn.id ? '#1d4ed8' : '#2563eb');
+            ctx.fillStyle = '#ffffff'; ctx.font = `900 15px ${SANS}`;
+            const stLbl = '▶  BẮT ĐẦU CHƠI';
+            ctx.fillText(stLbl, startBtn.x + (startBtn.w - ctx.measureText(stLbl).width) / 2, startBtn.y + 29);
+
+            if (hasSaved) {
+              const resBtn = {
+                id: 'sud_resume_saved', x: cx0 + cw - 22 - 250, y: btnY, w: 250, h: 46,
+                action: () => {
+                  if (restoreSavedGameState('sudoku')) { sudSetupMode = false; lcdDirty = true; sfx('click'); }
+                }
+              };
+              touchHotspots.push(resBtn);
+              rRect(resBtn.x, resBtn.y, resBtn.w, resBtn.h, 10, hoveredHotspotId === resBtn.id ? '#15803d' : '#16a34a');
+              ctx.fillStyle = '#ffffff'; ctx.font = `900 15px ${SANS}`;
+              const rsLbl = '↻  TIẾP TỤC VÁN CŨ';
+              ctx.fillText(rsLbl, resBtn.x + (resBtn.w - ctx.measureText(rsLbl).width) / 2, resBtn.y + 29);
+            }
+            return;
+          }
+
+          // === IN-GAME SUDOKU SCREEN ===
+          // Pure crisp white background
+          px(0, 44, W, H - 44, '#ffffff');
+
+          // --- TOP HEADER BAR (y = 44..78) ---
+          // Difficulty badge pill (click to open difficulty picker)
+          const diffLbl = `Độ khó: ${curDiff.label} ▾`;
+          ctx.font = `700 12px ${SANS}`;
+          const diffW = Math.ceil(ctx.measureText(diffLbl).width) + 20;
+          const diffBtn = {
+            id: 'sud_open_setup', x: 16, y: 49, w: diffW, h: 26,
+            action: () => { saveCurrentGameState('sudoku'); sudSetupMode = true; lcdDirty = true; sfx('click'); }
+          };
+          touchHotspots.push(diffBtn);
+          rRect(diffBtn.x, diffBtn.y, diffBtn.w, diffBtn.h, 13, hoveredHotspotId === diffBtn.id ? '#dbeafe' : '#eff6ff', '#bfdbfe', 1);
+          ctx.fillStyle = curDiff.color; ctx.font = `800 12px ${SANS}`;
+          ctx.fillText(diffLbl, diffBtn.x + 10, diffBtn.y + 17);
+
+          // Current score + Best Record + Exit button
+          ctx.fillStyle = '#64748b'; ctx.font = `600 11px ${SANS}`;
+          ctx.fillText('Điểm:', 368, 66);
+          ctx.fillStyle = '#1e293b'; ctx.font = `800 15px ${SANS}`;
+          ctx.fillText(String(sudScore || 0), 404, 67);
+
+          ctx.fillStyle = '#b45309'; ctx.font = `800 13px ${SANS}`;
+          ctx.fillText(`🏆 ${S.pet.best_sudoku || 0}`, 498, 66);
+
+          // Subtle round Exit button
+          const sExt = { id: 'sud_ext', x: W - 38, y: 50, w: 24, h: 24, action: () => { saveCurrentGameState('sudoku'); screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
+          touchHotspots.push(sExt);
+          rRect(sExt.x, sExt.y, sExt.w, sExt.h, 12, hoveredHotspotId === sExt.id ? '#e2e8f0' : '#f1f5f9');
+          ctx.fillStyle = '#475569'; ctx.font = `700 13px ${SANS}`;
+          ctx.fillText('✕', sExt.x + 7, sExt.y + 17);
+
+          // --- LEFT: 9x9 SUDOKU BOARD (ox = 16, oy = 82, cell = 37, bSize = 333) ---
+          const ox = 16, oy = 82, cell = 37, bSize = cell * 9;
           const selVal = sudGrid[sudSel.r * 9 + sudSel.c] || 0;
+
+          // Pre-count correctly placed digits (1-9) to disable completed numbers (9/9)
+          const digitCounts = new Array(10).fill(0);
+          for (let i = 0; i < 81; i++) {
+            const v = sudGrid[i];
+            if (v > 0 && v === sudSol[i]) digitCounts[v]++;
+          }
+
           for (let r = 0; r < 9; r++) {
             for (let c = 0; c < 9; c++) {
               const idx = r * 9 + c;
@@ -9887,117 +10047,194 @@
 
               let bg = '#ffffff';
               if (isErr) bg = '#fee2e2';
-              else if (isSel) bg = '#fde047';
-              else if (isSameNum) bg = '#bfdbfe';
-              else if (isPeer) bg = '#e2e8f0';
+              else if (isSel) bg = '#bbdefb';
+              else if (isSameNum) bg = '#c5d9ed';
+              else if (isPeer) bg = '#e8eef5';
               px(cx, cy, cell, cell, bg);
 
-              // Cell tap hotspot
-              const cid = `sud_${r}_${c}`;
-              touchHotspots.push({ id: cid, x: cx, y: cy, w: cell, h: cell, action: () => { sudSel = { r, c }; lcdDirty = true; sfx('click'); } });
+              if (!sudPaused) {
+                const cid = `sud_${r}_${c}`;
+                touchHotspots.push({ id: cid, x: cx, y: cy, w: cell, h: cell, action: () => { sudSel = { r, c }; lcdDirty = true; sfx('click'); } });
+              }
 
-              if (v > 0) {
-                ctx.fillStyle = isErr ? '#dc2626' : (sudFixed[idx] ? '#0f172a' : '#2563eb');
-                ctx.font = sudFixed[idx] ? `900 19px monospace` : `800 19px monospace`;
-                ctx.fillText(String(v), cx + 10, cy + 23);
-              } else if (sudNotes[idx]) {
-                // Draw 3x3 mini pencil candidate notes
-                ctx.fillStyle = '#475569';
-                ctx.font = `700 9px monospace`;
-                for (let n = 1; n <= 9; n++) {
-                  if (sudNotes[idx] & (1 << n)) {
-                    const nr = Math.floor((n - 1) / 3), nc = (n - 1) % 3;
-                    ctx.fillText(String(n), cx + 3 + nc * 10, cy + 9 + nr * 10);
+              if (!sudPaused) {
+                if (v > 0) {
+                  ctx.fillStyle = isErr ? '#dc2626' : (sudFixed[idx] ? '#263238' : '#2563eb');
+                  ctx.font = sudFixed[idx] ? `500 22px ${SANS}` : `600 22px ${SANS}`;
+                  const s = String(v);
+                  ctx.fillText(s, cx + (cell - ctx.measureText(s).width) / 2, cy + 26);
+                } else if (sudNotes[idx]) {
+                  ctx.fillStyle = '#64748b';
+                  ctx.font = `600 10px ${SANS}`;
+                  for (let n = 1; n <= 9; n++) {
+                    if (sudNotes[idx] & (1 << n)) {
+                      const nr = Math.floor((n - 1) / 3), nc = (n - 1) % 3;
+                      ctx.fillText(String(n), cx + 4 + nc * 11, cy + 11 + nr * 11);
+                    }
                   }
                 }
               }
             }
           }
-          // Thin grid lines + thick 3x3 box dividers
+
+          // Thin cell dividers + crisp 2px 3x3 box dividers + outer border
           for (let i = 1; i < 9; i++) {
             const thick = (i % 3 === 0);
-            px(ox + i * cell - (thick ? 1 : 0), oy, thick ? 3 : 1, bSize, thick ? '#1e293b' : '#cbd5e1');
-            px(ox, oy + i * cell - (thick ? 1 : 0), bSize, thick ? 3 : 1, thick ? '#1e293b' : '#cbd5e1');
+            px(ox + i * cell - (thick ? 1 : 0), oy, thick ? 2 : 1, bSize, thick ? '#1e293b' : '#cbd5e1');
+            px(ox, oy + i * cell - (thick ? 1 : 0), bSize, thick ? 2 : 1, thick ? '#1e293b' : '#cbd5e1');
+          }
+          ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 2;
+          ctx.strokeRect(ox, oy, bSize, bSize);
+
+          // Pause veil over board
+          if (sudPaused && !sudWon && !sudOver) {
+            px(ox + 1, oy + 1, bSize - 2, bSize - 2, 'rgba(255, 255, 255, 0.94)');
+            const pBtn = { id: 'sud_resume', x: ox + 94, y: oy + 140, w: 145, h: 46, action: () => { sudPaused = false; sudLastTickAt = performance.now(); lcdDirty = true; sfx('click'); } };
+            touchHotspots.push(pBtn);
+            rRect(pBtn.x, pBtn.y, pBtn.w, pBtn.h, 10, hoveredHotspotId === pBtn.id ? '#3b5fb8' : '#5575c4');
+            ctx.fillStyle = '#ffffff'; ctx.font = `700 15px ${SANS}`;
+            ctx.fillText('▶  Tiếp tục', pBtn.x + 32, pBtn.y + 28);
           }
 
-          // Right-side HUD + 3x3 Number Pad
-          const rx = 342;
-          ctx.fillStyle = '#1e293b'; ctx.font = `900 22px ${SANS}`;
-          ctx.fillText('SUDOKU', rx, 90);
-          ctx.fillStyle = '#4338ca'; ctx.font = `900 16px monospace`;
-          ctx.fillText(`★${S.pet.best_sudoku || 0}`, rx + 102, 89);
+          // --- RIGHT PANEL (rx = 368..622, width = 254px) ---
+          const rx = 368, panelW = 254;
 
-          const sRst = { id: 'sud_rst', x: W - 110, y: 68, w: 38, h: 30, action: () => { initSudoku(); sfx('click'); } };
-          const sExt = { id: 'sud_ext', x: W - 64,  y: 68, w: 38, h: 30, action: () => { saveCurrentGameState('sudoku'); screen = 'game_menu'; lcdDirty = true; sfx('click'); updateHud(); } };
-          touchHotspots.push(sRst, sExt);
-          for (const [b, ch, bg] of [[sRst, '↻', '#4f46e5'], [sExt, '✕', '#64748b']]) {
-            const hov = hoveredHotspotId === b.id;
-            px(b.x, b.y, b.w, b.h, hov ? '#0f172a' : bg);
-            ctx.fillStyle = '#ffffff'; ctx.font = `900 17px ${SANS}`;
-            ctx.fillText(ch, b.x + 11, b.y + 21);
+          // Row 1: Mistakes (left) + Time & Pause (right)
+          ctx.fillStyle = '#94a3b8'; ctx.font = `600 11px ${SANS}`;
+          ctx.fillText('Lỗi', rx, 94);
+          ctx.fillStyle = sudMistakes > 0 ? '#dc2626' : '#334155'; ctx.font = `700 13px ${SANS}`;
+          ctx.fillText(`${sudMistakes}/3`, rx, 111);
+
+          const mins = String(Math.floor((sudElapsedSec || 0) / 60)).padStart(2, '0');
+          const secs = String((sudElapsedSec || 0) % 60).padStart(2, '0');
+          const timeStr = `${mins}:${secs}`;
+          ctx.fillStyle = '#94a3b8'; ctx.font = `600 11px ${SANS}`;
+          ctx.fillText('Thời gian', rx + panelW - 84, 94);
+          ctx.fillStyle = '#334155'; ctx.font = `700 13px monospace`;
+          ctx.fillText(timeStr, rx + panelW - 76, 111);
+
+          const pauseBtn = { id: 'sud_pause', x: rx + panelW - 28, y: 86, w: 28, h: 28, action: () => { if (sudWon || sudOver) return; sudPaused = !sudPaused; sudLastTickAt = performance.now(); lcdDirty = true; sfx('click'); } };
+          touchHotspots.push(pauseBtn);
+          rRect(pauseBtn.x, pauseBtn.y, 28, 28, 14, hoveredHotspotId === pauseBtn.id ? '#dbeafe' : '#edf1f7');
+          ctx.fillStyle = '#475569';
+          if (sudPaused) {
+            ctx.beginPath();
+            ctx.moveTo(pauseBtn.x + 11, pauseBtn.y + 8);
+            ctx.lineTo(pauseBtn.x + 20, pauseBtn.y + 14);
+            ctx.lineTo(pauseBtn.x + 11, pauseBtn.y + 20);
+            ctx.closePath(); ctx.fill();
+          } else {
+            px(pauseBtn.x + 10, pauseBtn.y + 9, 3, 10, '#475569');
+            px(pauseBtn.x + 15, pauseBtn.y + 9, 3, 10, '#475569');
           }
 
-          // Lives & progress
-          const filled = sudGrid.filter((v, i) => v === sudSol[i]).length;
-          const hearts = '♥'.repeat(Math.max(0, 3 - sudMistakes)) + '♡'.repeat(Math.min(3, sudMistakes));
-          ctx.fillStyle = '#ef4444'; ctx.font = `900 18px ${SANS}`;
-          ctx.fillText(hearts, rx, 118);
-          ctx.fillStyle = '#475569'; ctx.font = `800 15px monospace`;
-          ctx.fillText(`${filled}/81 ô`, rx + 92, 117);
+          // Row 2: 2 Clean Pill Action Buttons (Erase · Notes [OFF/ON]) — no Undo/Hint
+          const actY = 128, actH = 42, actGap = 10, actW = Math.floor((panelW - actGap) / 2);
+          // Erase button
+          const eraseBtn = { id: 'sud_erase', x: rx, y: actY, w: actW, h: actH, action: () => setSudokuCell(0) };
+          touchHotspots.push(eraseBtn);
+          rRect(eraseBtn.x, eraseBtn.y, actW, actH, 10, hoveredHotspotId === eraseBtn.id ? '#e2e8f0' : '#edf1f7');
+          {
+            const cx0 = eraseBtn.x + 28, cy0 = eraseBtn.y + actH / 2;
+            ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+            ctx.beginPath();
+            ctx.moveTo(cx0 - 7, cy0 + 2); ctx.lineTo(cx0 + 1, cy0 - 6);
+            ctx.lineTo(cx0 + 8, cy0 + 1); ctx.lineTo(cx0 + 2, cy0 + 7);
+            ctx.lineTo(cx0 - 4, cy0 + 7); ctx.closePath();
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.moveTo(cx0 - 2, cy0 - 2); ctx.lineTo(cx0 + 3, cy0 + 3);
+            ctx.moveTo(cx0 + 3, cy0 + 7); ctx.lineTo(cx0 + 9, cy0 + 7);
+            ctx.stroke();
+            ctx.fillStyle = '#1e293b'; ctx.font = `700 13px ${SANS}`;
+            ctx.fillText('Xóa', eraseBtn.x + 48, eraseBtn.y + 26);
+          }
 
-          // 3x3 Number Pad (1-9) — visually shifts to warm amber when Pencil Note mode is active
-          const bw = 82, bh = 52, bgap = 8;
+          // Notes button
+          const notesBtn = { id: 'sud_notes', x: rx + actW + actGap, y: actY, w: actW, h: actH, action: () => { if (sudPaused) return; sudNoteMode = !sudNoteMode; lcdDirty = true; sfx('click'); } };
+          touchHotspots.push(notesBtn);
+          rRect(notesBtn.x, notesBtn.y, actW, actH, 10, sudNoteMode ? '#dbeafe' : (hoveredHotspotId === notesBtn.id ? '#e2e8f0' : '#edf1f7'), sudNoteMode ? '#2563eb' : null, 1.5);
+          {
+            const cx0 = notesBtn.x + 22, cy0 = notesBtn.y + actH / 2;
+            ctx.strokeStyle = '#2563eb'; ctx.lineWidth = 2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+            ctx.beginPath();
+            ctx.moveTo(cx0 - 7, cy0 + 7); ctx.lineTo(cx0 - 5, cy0 + 2);
+            ctx.lineTo(cx0 + 3, cy0 - 6); ctx.lineTo(cx0 + 7, cy0 - 2);
+            ctx.lineTo(cx0 - 1, cy0 + 6); ctx.closePath();
+            ctx.stroke();
+            ctx.fillStyle = '#1e293b'; ctx.font = `700 12px ${SANS}`;
+            ctx.fillText('Ghi chú', notesBtn.x + 36, notesBtn.y + 25);
+            const bTxt = sudNoteMode ? 'ON' : 'OFF';
+            const bW = sudNoteMode ? 24 : 28;
+            rRect(notesBtn.x + actW - bW - 6, notesBtn.y + 13, bW, 16, 8, sudNoteMode ? '#2563eb' : '#94a3b8');
+            ctx.fillStyle = '#ffffff'; ctx.font = `800 9px ${SANS}`;
+            ctx.fillText(bTxt, notesBtn.x + actW - bW - 6 + (sudNoteMode ? 5 : 4), notesBtn.y + 24);
+          }
+
+          // Row 3: 3x3 Clean Rounded Number Pad (1-9) — disabled once digit reaches 9/9
+          const bw = 80, bh = 54, bgap = 7, padY = 184;
           for (let n = 1; n <= 9; n++) {
             const c = (n - 1) % 3, r = Math.floor((n - 1) / 3);
-            const bx = rx + c * (bw + bgap), by = 132 + r * (bh + bgap);
+            const bx = rx + c * (bw + bgap), by = padY + r * (bh + bgap);
             const nid = `sud_num_${n}`;
-            touchHotspots.push({ id: nid, x: bx, y: by, w: bw, h: bh, action: () => setSudokuCell(n) });
-            const hov = hoveredHotspotId === nid;
-            px(bx, by + 3, bw, bh, sudNoteMode ? '#fcd34d' : '#cbd5e1');
-            px(bx, by, bw, bh, hov ? (sudNoteMode ? '#d97706' : '#4338ca') : (sudNoteMode ? '#fef9c3' : '#ffffff'));
-            ctx.strokeStyle = hov ? '#1e293b' : (sudNoteMode ? '#f59e0b' : '#94a3b8'); ctx.lineWidth = 2;
-            ctx.strokeRect(bx + 1, by + 1, bw - 2, bh - 2);
-            ctx.fillStyle = hov ? '#ffffff' : (sudNoteMode ? '#92400e' : '#1e293b');
-            ctx.font = sudNoteMode ? `900 20px monospace` : `900 24px monospace`;
-            ctx.fillText(String(n), bx + (sudNoteMode ? 35 : 33), by + 33);
-            if (sudNoteMode) {
-              ctx.fillStyle = hov ? '#fef08a' : '#d97706'; ctx.font = `800 10px ${SANS}`;
-              ctx.fillText('✎', bx + 6, by + 14);
+            const doneDigit = digitCounts[n] >= 9;
+            if (!doneDigit) {
+              touchHotspots.push({ id: nid, x: bx, y: by, w: bw, h: bh, action: () => setSudokuCell(n) });
+            }
+            const hov = !doneDigit && (hoveredHotspotId === nid);
+            const tileBg = doneDigit ? '#f1f5f9' : (hov ? '#dbeafe' : '#edf1f7');
+            rRect(bx, by, bw, bh, 8, tileBg, doneDigit ? '#e2e8f0' : (sudNoteMode ? '#93c5fd' : null), doneDigit ? 1 : 1.5);
+            ctx.fillStyle = doneDigit ? '#cbd5e1' : (sudNoteMode ? '#475569' : '#2563eb');
+            ctx.font = sudNoteMode ? `600 22px ${SANS}` : `500 28px ${SANS}`;
+            const s = String(n);
+            ctx.fillText(s, bx + (bw - ctx.measureText(s).width) / 2, by + (sudNoteMode ? 35 : 37));
+            if (doneDigit) {
+              ctx.fillStyle = '#22c55e'; ctx.font = `800 10px ${SANS}`;
+              ctx.fillText('✓', bx + bw - 13, by + bh - 6);
+            } else {
+              ctx.fillStyle = '#94a3b8'; ctx.font = `600 9px ${SANS}`;
+              ctx.fillText(String(9 - digitCounts[n]), bx + bw - 11, by + bh - 6);
             }
           }
 
-          // Pencil Note Toggle + Erase split row
-          const totalW = bw * 3 + bgap * 2;
-          const halfW = Math.floor((totalW - 8) / 2);
-          const noteBtn = { id: 'sud_note', x: rx, y: 314, w: halfW, h: 40, action: () => { sudNoteMode = !sudNoteMode; lcdDirty = true; sfx('click'); } };
-          const clrBtn  = { id: 'sud_clr',  x: rx + halfW + 8, y: 314, w: totalW - halfW - 8, h: 40, action: () => setSudokuCell(0) };
-          touchHotspots.push(noteBtn, clrBtn);
+          // Row 4: Full-Width Primary Blue "Ván mới" Button
+          const newBtn = { id: 'sud_new', x: rx, y: 372, w: panelW, h: 43, action: () => { sudSetupMode = true; saveCurrentGameState('sudoku'); lcdDirty = true; sfx('click'); } };
+          touchHotspots.push(newBtn);
+          rRect(newBtn.x, newBtn.y, newBtn.w, newBtn.h, 8, hoveredHotspotId === newBtn.id ? '#3b5fb8' : '#5575c4');
+          ctx.fillStyle = '#ffffff'; ctx.font = `700 15px ${SANS}`;
+          const nbLabel = 'Ván mới / Đổi độ khó';
+          ctx.fillText(nbLabel, newBtn.x + (newBtn.w - ctx.measureText(nbLabel).width) / 2, newBtn.y + 27);
 
-          const nhov = hoveredHotspotId === noteBtn.id;
-          px(noteBtn.x, noteBtn.y, noteBtn.w, noteBtn.h, sudNoteMode ? '#f59e0b' : (nhov ? '#cbd5e1' : '#e2e8f0'));
-          ctx.strokeStyle = sudNoteMode ? '#b45309' : '#94a3b8'; ctx.lineWidth = 2;
-          ctx.strokeRect(noteBtn.x + 1, noteBtn.y + 1, noteBtn.w - 2, noteBtn.h - 2);
-          ctx.fillStyle = sudNoteMode ? '#ffffff' : '#334155'; ctx.font = `900 15px ${SANS}`;
-          ctx.fillText(sudNoteMode ? '✎ NHÁP: BẬT' : '✎ NHÁP: TẮT', noteBtn.x + 14, noteBtn.y + 25);
-
-          const chov = hoveredHotspotId === clrBtn.id;
-          px(clrBtn.x, clrBtn.y, clrBtn.w, clrBtn.h, chov ? '#dc2626' : '#e2e8f0');
-          ctx.strokeStyle = chov ? '#991b1b' : '#94a3b8'; ctx.lineWidth = 2;
-          ctx.strokeRect(clrBtn.x + 1, clrBtn.y + 1, clrBtn.w - 2, clrBtn.h - 2);
-          ctx.fillStyle = chov ? '#ffffff' : '#334155'; ctx.font = `900 15px ${SANS}`;
-          ctx.fillText('⌫ XÓA Ô', clrBtn.x + 28, clrBtn.y + 25);
-
+          // Win / Game Over Modal Overlay (centered over board)
           if (sudWon || sudOver) {
-            px(ox + 18, oy + 96, bSize - 36, 98, 'rgba(15, 23, 42, 0.94)');
-            ctx.strokeStyle = sudWon ? '#4ade80' : '#f87171'; ctx.lineWidth = 3;
-            ctx.strokeRect(ox + 19.5, oy + 97.5, bSize - 39, 95);
-            ctx.fillStyle = sudWon ? '#86efac' : '#fca5a5'; ctx.font = `900 20px ${SANS}`;
-            ctx.fillText(sudWon ? 'XUẤT SẮC! +40 XU' : 'SAI 3 LẦN RỒI!', ox + (sudWon ? 54 : 74), oy + 132);
-            const ag = { id: 'sud_again', x: ox + 70, y: oy + 148, w: 148, h: 34, action: () => { initSudoku(); sfx('click'); } };
+            px(ox + 1, oy + 1, bSize - 2, bSize - 2, 'rgba(15, 23, 42, 0.74)');
+            rRect(ox + 20, oy + 78, bSize - 40, 174, 14, '#ffffff');
+            ctx.fillStyle = sudWon ? '#16a34a' : '#dc2626'; ctx.font = `900 19px ${SANS}`;
+            const title = sudWon ? `HOÀN THÀNH! +${sudLastReward} XU` : 'ĐÃ SAI 3 LẦN!';
+            ctx.fillText(title, ox + (bSize - ctx.measureText(title).width) / 2, oy + 114);
+            ctx.fillStyle = '#334155'; ctx.font = `700 13px ${SANS}`;
+            const sub = `Điểm: ${sudScore}  •  Thời gian: ${timeStr}`;
+            ctx.fillText(sub, ox + (bSize - ctx.measureText(sub).width) / 2, oy + 140);
+            ctx.fillStyle = (sudWon && sudNewRecord) ? '#d97706' : '#64748b';
+            ctx.font = (sudWon && sudNewRecord) ? `800 13px ${SANS}` : `600 12px ${SANS}`;
+            const sub2 = (sudWon && sudNewRecord)
+              ? `🏆 KỈ LỤC MỚI! (${curDiff.label})`
+              : `Độ khó: ${curDiff.label}  •  Kỉ lục: ${S.pet.best_sudoku || 0}`;
+            ctx.fillText(sub2, ox + (bSize - ctx.measureText(sub2).width) / 2, oy + 163);
+
+            const ag = { id: 'sud_again', x: ox + 36, y: oy + 186, w: 124, h: 40, action: () => { initSudoku(sudDiff); clearSavedGame('sudoku'); sfx('click'); } };
             touchHotspots.push(ag);
-            px(ag.x, ag.y, ag.w, ag.h, hoveredHotspotId === ag.id ? '#6366f1' : '#4338ca');
-            ctx.fillStyle = '#ffffff'; ctx.font = `900 16px ${SANS}`;
-            ctx.fillText('VÁN MỚI', ag.x + 38, ag.y + 23);
+            rRect(ag.x, ag.y, ag.w, ag.h, 8, hoveredHotspotId === ag.id ? '#1d4ed8' : '#2563eb');
+            ctx.fillStyle = '#ffffff'; ctx.font = `700 13px ${SANS}`;
+            const agLbl = 'Chơi lại';
+            ctx.fillText(agLbl, ag.x + (ag.w - ctx.measureText(agLbl).width) / 2, ag.y + 25);
+
+            const chg = { id: 'sud_chg_diff', x: ox + 172, y: oy + 186, w: 124, h: 40, action: () => { sudSetupMode = true; lcdDirty = true; sfx('click'); } };
+            touchHotspots.push(chg);
+            rRect(chg.x, chg.y, chg.w, chg.h, 8, hoveredHotspotId === chg.id ? '#e2e8f0' : '#f1f5f9', '#cbd5e1', 1);
+            ctx.fillStyle = '#334155'; ctx.font = `700 13px ${SANS}`;
+            const chgLbl = 'Đổi độ khó';
+            ctx.fillText(chgLbl, chg.x + (chg.w - ctx.measureText(chgLbl).width) / 2, chg.y + 25);
           }
           return;
         }
@@ -11147,8 +11384,28 @@
         lcdDirty = true;
       }
 
-      function initSudoku() {
-        // Ultra-fast (<0.1ms) valid 9x9 Sudoku generator via canonical permutation
+      function getSudDiffPreset(diffKey = null) {
+        const k = diffKey || sudDiff;
+        return SUD_DIFF_PRESETS.find(d => d.id === k) || SUD_DIFF_PRESETS[1];
+      }
+
+      function isSudokuDigitDone(n) {
+        if (n < 1 || n > 9 || !sudGrid.length || !sudSol.length) return false;
+        let cnt = 0;
+        for (let i = 0; i < 81; i++) {
+          if (sudGrid[i] === n && sudSol[i] === n) cnt++;
+        }
+        return cnt >= 9;
+      }
+
+      function calcSudokuCoins(score) {
+        return score > 0 ? Math.min(150, Math.max(15, Math.floor((score + 50) / 100))) : 0;
+      }
+
+      function initSudoku(diffKey = null) {
+        if (diffKey) sudDiff = diffKey;
+        const preset = getSudDiffPreset(sudDiff);
+        const clues = preset.clues;
         const shuf = (a) => {
           const b = a.slice();
           for (let i = b.length - 1; i > 0; i--) {
@@ -11169,44 +11426,52 @@
             sudSol[r * 9 + c] = nums[(rr * 3 + Math.floor(rr / 3) + cc) % 9];
           }
         }
-        // Reveal 40 balanced clues (relaxed & fun desktop difficulty)
         const idxs = shuf(Array.from({ length: 81 }, (_, i) => i));
         sudGrid = new Array(81).fill(0);
         sudFixed = new Array(81).fill(false);
-        for (let i = 0; i < 40; i++) {
+        for (let i = 0; i < clues; i++) {
           const k = idxs[i];
           sudGrid[k] = sudSol[k];
           sudFixed[k] = true;
         }
         sudNotes = new Array(81).fill(0);
         sudNoteMode = false;
-        // Pick first empty cell as initial cursor
         const firstEmpty = sudGrid.findIndex(v => v === 0);
         sudSel = { r: Math.floor(Math.max(0, firstEmpty) / 9), c: Math.max(0, firstEmpty) % 9 };
         sudMistakes = 0; sudWon = false; sudOver = false;
+        sudScore = 0; sudElapsedSec = 0; sudLastTickAt = performance.now();
+        sudPaused = false; sudSetupMode = false; sudLastReward = 0; sudNewRecord = false;
         lcdDirty = true;
       }
 
       function setSudokuCell(n) {
-        if (sudWon || sudOver) return;
+        if (sudSetupMode || sudWon || sudOver || sudPaused) return;
         const idx = sudSel.r * 9 + sudSel.c;
         if (sudFixed[idx]) return;
         if (n === 0) {
+          if (sudGrid[idx] === 0 && sudNotes[idx] === 0) return;
           sudGrid[idx] = 0; sudNotes[idx] = 0;
           sfx('click'); lcdDirty = true; return;
         }
+        if (n >= 1 && n <= 9 && isSudokuDigitDone(n)) return;
         if (sudNoteMode) {
           if (sudGrid[idx] > 0) sudGrid[idx] = 0;
           sudNotes[idx] ^= (1 << n);
           sfx('click'); lcdDirty = true; return;
         }
+        if (sudGrid[idx] === n) return;
         sudGrid[idx] = n;
         if (n !== sudSol[idx]) {
           sudMistakes += 1; sfx('fail');
-          if (sudMistakes >= 3) sudOver = true;
+          if (sudMistakes >= 3) {
+            sudOver = true;
+            clearSavedGame('sudoku');
+          }
         } else {
           sudNotes[idx] = 0;
-          // Pro QoL: auto-clear placed number from pencil notes in same row, col, and 3x3 box
+          const preset = getSudDiffPreset(sudDiff);
+          sudScore += Math.round(50 * preset.mult);
+          // Auto-clear placed number from pencil notes in same row, col, and 3x3 box
           const br = Math.floor(sudSel.r / 3) * 3, bc = Math.floor(sudSel.c / 3) * 3;
           const mask = ~(1 << n);
           for (let i = 0; i < 9; i++) {
@@ -11217,8 +11482,17 @@
           sfx('win');
           if (sudGrid.every((v, i) => v === sudSol[i])) {
             sudWon = true;
-            S.pet.best_sudoku = (S.pet.best_sudoku || 0) + 1;
-            runBackend('play sudoku 1');
+            const timeRatio = Math.max(0, 1 - (sudElapsedSec || 0) / preset.targetSec);
+            const timeBonus = Math.round(timeRatio * 1500 * preset.mult);
+            const clearBonus = Math.round(600 * preset.mult);
+            const mistakeFactor = sudMistakes === 0 ? 1.0 : (sudMistakes === 1 ? 0.9 : 0.8);
+            sudScore = Math.max(100, Math.round((sudScore + clearBonus + timeBonus) * mistakeFactor));
+            sudLastReward = calcSudokuCoins(sudScore);
+            const prevBest = S.pet.best_sudoku || 0;
+            sudNewRecord = sudScore > prevBest;
+            if (sudNewRecord) S.pet.best_sudoku = sudScore;
+            clearSavedGame('sudoku');
+            runBackend(`play sudoku ${sudScore}`);
           }
         }
         lcdDirty = true;
@@ -11584,7 +11858,7 @@
         if (id === 'g2048' && !g2048Over && g2048Grid.length) {
           data = { g2048Grid, g2048Score, g2048Over, g2048Won };
         } else if (id === 'sudoku' && !sudOver && !sudWon && sudGrid.length) {
-          data = { sudGrid, sudSol, sudFixed, sudNotes, sudNoteMode, sudSel, sudMistakes, sudWon, sudOver };
+          data = { sudGrid, sudSol, sudFixed, sudNotes, sudNoteMode, sudSel, sudMistakes, sudWon, sudOver, sudDiff, sudScore, sudElapsedSec };
         } else if (id === 'tetris' && !tetOver && tetBoard.length) {
           data = { tetBoard, tetCur, tetNext, tetScore, tetLines, tetOver, tetAcc };
         } else if (id === 'mines' && !minOver && !minWon && minInit) {
@@ -11611,6 +11885,9 @@
           sudGrid = d.sudGrid; sudSol = d.sudSol; sudFixed = d.sudFixed;
           sudNotes = d.sudNotes || []; sudNoteMode = Boolean(d.sudNoteMode);
           sudSel = d.sudSel || { r: 0, c: 0 }; sudMistakes = d.sudMistakes || 0; sudWon = false; sudOver = false;
+          sudDiff = d.sudDiff || 'medium'; sudScore = d.sudScore || 0;
+          sudElapsedSec = d.sudElapsedSec || 0; sudLastTickAt = performance.now();
+          sudPaused = false; sudSetupMode = false; sudLastReward = 0; sudNewRecord = false;
           return true;
         }
         if (id === 'tetris' && Array.isArray(d.tetBoard)) {
@@ -12034,7 +12311,7 @@
           screen = 'g2048'; if (!restoreSavedGameState('g2048')) init2048();
         }
         else if (id === 'sudoku') {
-          screen = 'sudoku'; if (!restoreSavedGameState('sudoku')) initSudoku();
+          screen = 'sudoku'; sudSetupMode = true; lcdDirty = true;
         }
         else if (id === 'tetris') {
           screen = 'tetris'; if (!restoreSavedGameState('tetris')) initTetris();
@@ -17375,14 +17652,19 @@
           else if (k === 'escape') { goHome(); }
         }
         else if (screen === 'sudoku') {
-          if (k === 'arrowup' || k === 'w') { e.preventDefault(); sudSel.r = (sudSel.r + 8) % 9; lcdDirty = true; }
-          else if (k === 'arrowdown' || k === 's') { e.preventDefault(); sudSel.r = (sudSel.r + 1) % 9; lcdDirty = true; }
-          else if (k === 'arrowleft' || k === 'a') { e.preventDefault(); sudSel.c = (sudSel.c + 8) % 9; lcdDirty = true; }
-          else if (k === 'arrowright' || k === 'd') { e.preventDefault(); sudSel.c = (sudSel.c + 1) % 9; lcdDirty = true; }
-          else if (k === 'n' || k === ' ') { e.preventDefault(); sudNoteMode = !sudNoteMode; lcdDirty = true; sfx('click'); }
-          else if (k >= '1' && k <= '9') { e.preventDefault(); setSudokuCell(parseInt(k, 10)); }
-          else if (k === 'backspace' || k === 'delete' || k === '0') { e.preventDefault(); setSudokuCell(0); }
-          else if (k === 'escape') { goHome(); }
+          if (sudSetupMode) {
+            if (k === 'escape') { goHome(); }
+          } else {
+            if (k === 'arrowup' || k === 'w') { e.preventDefault(); sudSel.r = (sudSel.r + 8) % 9; lcdDirty = true; }
+            else if (k === 'arrowdown' || k === 's') { e.preventDefault(); sudSel.r = (sudSel.r + 1) % 9; lcdDirty = true; }
+            else if (k === 'arrowleft' || k === 'a') { e.preventDefault(); sudSel.c = (sudSel.c + 8) % 9; lcdDirty = true; }
+            else if (k === 'arrowright' || k === 'd') { e.preventDefault(); sudSel.c = (sudSel.c + 1) % 9; lcdDirty = true; }
+            else if (k === 'n' || k === ' ') { e.preventDefault(); sudNoteMode = !sudNoteMode; lcdDirty = true; sfx('click'); }
+            else if (k >= '1' && k <= '9') { e.preventDefault(); setSudokuCell(parseInt(k, 10)); }
+            else if (k === 'backspace' || k === 'delete' || k === '0') { e.preventDefault(); setSudokuCell(0); }
+            else if (k === 'p') { e.preventDefault(); if (!sudWon && !sudOver) { sudPaused = !sudPaused; sudLastTickAt = performance.now(); lcdDirty = true; sfx('click'); } }
+            else if (k === 'escape') { goHome(); }
+          }
         }
         else if (screen === 'tetris') {
           if (k === 'arrowleft' || k === 'a') { e.preventDefault(); tetMove(-1, 0); }
@@ -17567,6 +17849,15 @@
         }
 
         // Ultra-lightweight LCD redraw: 1Hz for Focus clock, event-driven for puzzles/setup, ~30fps cap for action games
+        if (screen === 'sudoku' && !sudSetupMode && !sudPaused && !sudWon && !sudOver && sudGrid.length) {
+          if (!sudLastTickAt) sudLastTickAt = now;
+          if (now - sudLastTickAt >= 1000) {
+            const secAdd = Math.floor((now - sudLastTickAt) / 1000);
+            sudElapsedSec += secAdd;
+            sudLastTickAt += secAdd * 1000;
+            lcdDirty = true;
+          }
+        }
         const isPuzzleScreen = (screen === 'g2048' || screen === 'sudoku' || screen === 'mines' || screen === 'tetris' || screen === 'task' || screen === 'nudge_log');
         const shouldDrawLcd = (screen === 'mini_tv')
           ? (lcdDirty || (miniTv.playing && now - lastLcdDraw >= 50) || (isTvSpinningNow() && now - lastLcdDraw >= 80) || now - lastLcdDraw >= 400)
