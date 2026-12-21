@@ -685,21 +685,29 @@ def evaluate_evolution(pet, sys_info):
 
 def apply_time_decay(pet):
     now = time.time()
-    elapsed_hrs = max(0.0, (now - float(pet.get("last_ts", now))) / 3600.0)
+    last_ts = float(pet.get("last_ts", now))
+    elapsed_sec = max(0.0, now - last_ts)
+    if elapsed_sec < 1.0:
+        return pet
+    elapsed_hrs = elapsed_sec / 3600.0
     if elapsed_hrs >= 48.0 and not pet.get("sleeping") and not pet.get("traveling"):
         pet["traveling"] = True
         pet["travel_dest"] = random.choice(TRAVEL_DESTS)
         pet["neglect_hits"] = int(pet.get("neglect_hits", 0)) + 1
-    elif elapsed_hrs > 0.02 and not pet.get("traveling"):
-        pet["hunger"] = clamp(pet["hunger"] - elapsed_hrs * 4.0)
+        pet["last_neglect_ts"] = now
+    elif not pet.get("traveling"):
+        pet["hunger"] = clamp(float(pet.get("hunger", 80.0)) - elapsed_hrs * 6.0)
         if pet.get("sleeping"):
-            pet["energy"] = clamp(pet["energy"] + elapsed_hrs * 18.0)
+            pet["energy"] = clamp(float(pet.get("energy", 80.0)) + elapsed_hrs * 20.0)
         else:
-            pet["energy"] = clamp(pet["energy"] - elapsed_hrs * 3.0)
-            drop = elapsed_hrs * (5.5 if pet["hunger"] < 30 else 2.0)
-            pet["mood"] = clamp(pet["mood"] - drop)
+            pet["energy"] = clamp(float(pet.get("energy", 80.0)) - elapsed_hrs * 4.5)
+            drop = elapsed_hrs * (7.5 if pet["hunger"] < 30 else 3.5)
+            pet["mood"] = clamp(float(pet.get("mood", 80.0)) - drop)
             if pet["hunger"] < 20:
-                pet["neglect_hits"] = int(pet.get("neglect_hits", 0)) + 1
+                last_neg = float(pet.get("last_neglect_ts", 0.0))
+                if now - last_neg >= 3600.0:
+                    pet["neglect_hits"] = int(pet.get("neglect_hits", 0)) + 1
+                    pet["last_neglect_ts"] = now
     pet["last_ts"] = now
     return pet
 
@@ -892,8 +900,8 @@ def ensure_shared_core_schema(conn):
             duration_tier TEXT NOT NULL DEFAULT 'fast_track',
             entry_mode TEXT NOT NULL DEFAULT 'live',
             stage INTEGER NOT NULL DEFAULT 1,
-            est_hours REAL DEFAULT 0.0,
-            act_hours REAL DEFAULT 0.0,
+            est_hours REAL DEFAULT NULL,
+            act_hours REAL DEFAULT NULL,
             stage_entered_at TEXT,
             started_at TEXT,
             released_at TEXT,
@@ -1088,8 +1096,8 @@ def load_core_db():
                     "stage_name": CORE_STAGE_NAMES.get(st, "in_progress"),
                     "stage_label": stage_labels.get(tid) if st == 2 else None,
                     "duration_tier": r["duration_tier"] or "fast_track",
-                    "est_hours": float(r["est_hours"]) if r["est_hours"] is not None else 0.0,
-                    "act_hours": float(r["act_hours"]) if r["act_hours"] is not None else 0.0,
+                    "est_hours": float(r["est_hours"]) if r["est_hours"] is not None else None,
+                    "act_hours": float(r["act_hours"]) if r["act_hours"] is not None else None,
                     "kpi_code": r["kpi_code"] or "DGN-RF",
                     "nc_cost": float(r["nc_cost"]) if r["nc_cost"] is not None else 0.0,
                     "start_date": r["start_date"] or "",
@@ -1139,15 +1147,25 @@ def _core_upsert_project_and_task(parsed, db):
     match_pid = proj_obj.get("match_id") or parsed.get("project_match_id") or parsed.get("match_id")
     proj_type = proj_obj.get("project_type") or parsed.get("project_type") or "finite"
 
+    def _opt_hours(val):
+        if val is None:
+            return None
+        if isinstance(val, str) and not val.strip():
+            return None
+        try:
+            return float(val)
+        except Exception:
+            return None
+
     raw_stage = _pick("stage")
     raw_act = _pick("act_hours")
     raw_est = _pick("est_hours")
-    stage = int(raw_stage) if raw_stage is not None else (3 if raw_act is not None else 1)
+    est_h = _opt_hours(raw_est)
+    act_h = _opt_hours(raw_act)
+    stage = int(raw_stage) if raw_stage is not None else (3 if (act_h is not None and act_h > 0) else 1)
     stage_label = str(_pick("stage_label") or "").strip() or None
     entry_mode = _pick("entry_mode") or ("retroactive" if stage >= 3 else "live")
-    est_h = float(raw_est) if raw_est is not None else 0.0
-    act_h = float(raw_act) if raw_act is not None else 0.0
-    dur_tier = _pick("duration_tier") or ("fast_track" if (0 < est_h <= 21) else "standard")
+    dur_tier = _pick("duration_tier") or ("fast_track" if (est_h is not None and 0 < est_h <= 21) else "standard")
     missed = [str(x).strip() for x in (_pick("missed_req_notes") or []) if str(x).strip()]
     outcome = ("has_missed_reqs" if missed else (_pick("release_outcome") or "clean")) if stage >= 3 else None
 
@@ -1210,8 +1228,10 @@ def _core_upsert_project_and_task(parsed, db):
                 ).fetchone()
         if existing:
             old_stage = int(existing["stage"] if existing["stage"] is not None else 1)
-            new_est = est_h if raw_est is not None else float(existing["est_hours"] or 0.0)
-            new_act = act_h if raw_act is not None else float(existing["act_hours"] or 0.0)
+            existing_est = _opt_hours(existing["est_hours"])
+            existing_act = _opt_hours(existing["act_hours"])
+            new_est = est_h if est_h is not None else (existing_est if (existing_est is not None and existing_est > 0) else None)
+            new_act = act_h if act_h is not None else (existing_act if (existing_act is not None and existing_act > 0) else None)
             new_kpi = kpi_code if _pick("kpi_code", "code") is not None else (existing["kpi_code"] or "DGN-RF")
             new_nc = nc_cost if raw_nc is not None else float(existing["nc_cost"] or 0.0)
             new_start = "" if stage == -1 else (raw_start if len(raw_start) == 10 else (existing["start_date"] or start_date))
@@ -1654,6 +1674,11 @@ def main():
         return
 
     if cmd == "music":
+        if (arg or "").strip().lower() == "fast":
+            print(json.dumps({
+                "music": read_music_status(),
+            }, ensure_ascii=False))
+            return
         print(json.dumps({
             "music": read_music_status(),
             "active_app": read_active_app(),
@@ -1662,11 +1687,29 @@ def main():
         return
 
     if cmd == "music_ctrl":
-        ok = control_music_playback(arg or "play-pause")
-        time.sleep(0.14)
+        parts = (arg or "play-pause").strip().split(None, 1)
+        m_act = parts[0] if parts else "play-pause"
+        m_target = parts[1].strip() if len(parts) > 1 else ""
+        before = read_music_status()
+        ok = control_music_playback(m_act, m_target)
+        after = before
+        act_low = m_act.lower()
+        if ok:
+            # Wait briefly in short ticks so Spotify/YouTube Music/Chrome can settle MPRIS state
+            for _ in range(4):
+                time.sleep(0.10)
+                after = read_music_status()
+                if act_low in ("next", "previous", "prev"):
+                    if after.get("title") != before.get("title") or after.get("position", 0) < before.get("position", 0):
+                        break
+                else:
+                    if after.get("playing") != before.get("playing"):
+                        break
+        else:
+            after = read_music_status()
         print(json.dumps({
             "ok": ok,
-            "music": read_music_status(),
+            "music": after,
         }, ensure_ascii=False))
         return
 

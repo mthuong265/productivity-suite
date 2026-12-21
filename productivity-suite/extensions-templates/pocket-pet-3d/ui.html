@@ -1040,7 +1040,17 @@
       let chatMaxScroll = 0;
       let chatReplyUntil = 0;
       let isImeComposing = false;
-      let telexEnabled = true;
+      const LS_VN_IME_MODE = 'pocket_pet_vn_ime_mode';
+      let vnImeMode = 'telex'; // 'telex' | 'vni' | 'off'
+      try {
+        const savedIme = localStorage.getItem(LS_VN_IME_MODE);
+        if (savedIme === 'telex' || savedIme === 'vni' || savedIme === 'off') vnImeMode = savedIme;
+      } catch (_) {}
+      function cycleVnImeMode() {
+        vnImeMode = vnImeMode === 'telex' ? 'vni' : (vnImeMode === 'vni' ? 'off' : 'telex');
+        try { localStorage.setItem(LS_VN_IME_MODE, vnImeMode); } catch (_) {}
+        lastLcdDraw = 0;
+      }
       let imeCompText = '';
       const DEMO_PLAYLIST = [
         { title: 'Lạ Lùng (Lo-Fi Ver.)', artist: 'Vũ.', genre: 'lo-fi chill', bpm: 82, dance_style: 'chill', energy: 0.44, length: 224 },
@@ -1049,10 +1059,13 @@
         { title: 'Waiting For You (Remix)', artist: 'MONO', genre: 'vinahouse edm', bpm: 138, dance_style: 'rave', energy: 0.94, length: 215 },
       ];
       let demoTrackIdx = 1;
-      let musicState = { playing: false, paused: false, player: '', title: '', artist: '', genre: '', position: 0, length: 0, bpm: 108, dance_style: 'bounce', energy: 0.7 };
+      let musicState = { playing: false, paused: false, player: '', mpris_id: '', title: '', artist: '', genre: '', position: 0, length: 0, bpm: 108, dance_style: 'bounce', energy: 0.7 };
       let musicSyncAt = performance.now();
       let manualMusicChill = false;
       let musicPollBusy = false;
+      let musicCtrlSeq = 0;
+      let lastMusicCtrlAt = 0;
+      let musicFollowupTimer = null;
       let musicStyleOverride = 'auto'; // 'auto' | 'chill' | 'bounce' | 'headbang' | 'rave'
       let tapTempoTimes = [];
       let tapBpm = 0;
@@ -1394,9 +1407,28 @@
         sfx('click');
         S.pet.sleeping = false;
         musicMinimized = false;
+        musicCtrlSeq += 1;
+        const mySeq = musicCtrlSeq;
+        lastMusicCtrlAt = performance.now();
+        if (musicFollowupTimer) { clearTimeout(musicFollowupTimer); musicFollowupTimer = null; }
+
         if (window.ps && typeof window.ps.run === 'function' && !manualMusicChill) {
+          const hadDesktopTrack = Boolean(musicState && (musicState.playing || musicState.paused || musicState.title || musicState.mpris_id));
+          const targetId = (musicState && musicState.mpris_id) ? String(musicState.mpris_id).trim() : '';
+          // Optimistic instant UI feedback for play-pause so button never feels sluggish
+          if (hadDesktopTrack && (action === 'play-pause' || action === 'toggle')) {
+            const willPlay = !musicState.playing;
+            musicState.playing = willPlay;
+            musicState.paused = !willPlay;
+            musicSyncAt = performance.now();
+            if (willPlay) beatOriginAt = performance.now();
+            syncMusicShellUI();
+            lastLcdDraw = 0;
+          }
           try {
-            const res = await window.ps.run(`music_ctrl ${action}`);
+            const cmdStr = targetId ? `music_ctrl ${action} ${targetId}` : `music_ctrl ${action}`;
+            const res = await window.ps.run(cmdStr);
+            if (mySeq !== musicCtrlSeq) return;
             if (res && res.json && res.json.music && (res.json.music.playing || res.json.music.paused || res.json.music.title)) {
               musicState = res.json.music;
               syncAlbumArt(musicState.art_url || "");
@@ -1404,6 +1436,19 @@
               tapBpm = 0;
               syncMusicShellUI();
               lastLcdDraw = 0;
+              if (action === 'next' || action === 'previous') {
+                musicFollowupTimer = setTimeout(() => {
+                  musicFollowupTimer = null;
+                  if (mySeq === musicCtrlSeq) pollSystemMusic(true);
+                }, 480);
+              }
+              return;
+            }
+            if (res && res.json && res.json.ok) {
+              musicFollowupTimer = setTimeout(() => {
+                musicFollowupTimer = null;
+                if (mySeq === musicCtrlSeq) pollSystemMusic(true);
+              }, 360);
               return;
             }
           } catch (e) {}
@@ -1777,6 +1822,7 @@
       let nudgeLogPage = 0;
       let quickReplyContextNudge = null;
       let activeChatTask = null;
+      let lastDiscussedTask = null;
 
       const NUDGE_RULE_META = {
         fast_track_cap:         { tag: '≤ 21H',      bg: '#dc2626', fg: '#ffffff' },
@@ -2258,22 +2304,58 @@
         return { label: 'Đã xong', bg: '#dcfce7', fg: '#15803d', bar: '#16a34a' };
       }
 
+      function isTaskQueryQuestion(text) {
+        const low = String(text || '').toLowerCase().trim();
+        // If user explicitly specifies hours/action verbs to edit or create, it's NOT a read-only question
+        const hasWriteIntent = /(thêm task|tạo task|thêm việc|tạo việc|sửa|chỉnh|đổi|cập nhật|update|\blog\b|\best\b|ước tính|thực tế|\d+(?:[.,]\d+)?\s*(?:h|giờ|tiếng)|xong rồi|hoàn thành|chuyển|đưa vào|cho về|bỏ vào)/.test(low);
+        if (hasWriteIntent) return false;
+        return (
+          /(có|còn|xem|liệt kê|list|show|check|kiểm tra|đang làm|hôm nay làm|bao nhiêu|mấy|nào).*(task|việc|dự án|project|backlog)/.test(low) ||
+          /(task|việc|dự án|project).*(gì|nào|hông|không|chưa|đâu|hết chưa)\s*[?？!.]*$/.test(low) ||
+          /^(giờ|hôm nay|nay|bây giờ).*(làm gì|có gì làm)/.test(low)
+        );
+      }
+
+      function buildOfflineTaskListReply() {
+        const open = (MOCHI_CORE_STATE.open_tasks || []).filter(t => Number(t.stage ?? 1) >= 0 && Number(t.stage ?? 1) < 3);
+        const bl = (MOCHI_CORE_STATE.backlog_tasks || []);
+        if (open.length > 0) {
+          lastDiscussedTask = open[0];
+          const top = open.slice(0, 3).map(t => {
+            const st = getVietnameseStageMeta(t.stage, t.stage_label).label;
+            const est = t.est_hours != null ? ` · est ${t.est_hours}h` : '';
+            return `"${t.title}" [${st}${est}]`;
+          }).join('; ');
+          const more = open.length > 3 ? ` và ${open.length - 3} việc khác` : '';
+          return `Hiện cậu đang có ${open.length} task mở: ${top}${more}. Cần mình log giờ hay cập nhật task nào không?`;
+        }
+        if (bl.length > 0) {
+          lastDiscussedTask = bl[0];
+          return `Đang trống task đang làm, nhưng cậu còn ${bl.length} việc trong Backlog (gần nhất: "${bl[0].title}"). Lôi ra làm luôn hông?`;
+        }
+        return 'Hiện chưa có task nào mở trên bảng cả, cậu muốn thêm việc mới hay nghỉ xả hơi chút đây?';
+      }
+
       function detectWorkChatHeuristic(text) {
         const low = text.toLowerCase();
         if (extractStage2Phrase(text)) return true;
-        return /(task|dự án|project|sprint|release|hotfix|banner|ước tính|thực tế|missed req|sót req|chuyển bước|chờ làm|backlog|làm\s+\d+\s*(h|tiếng|giờ)|mất\s+\d+\s*(h|tiếng|giờ)|xong\s+(ui|task|banner|feature))/.test(low);
+        return /(task|dự án|project|sprint|release|hotfix|banner|ước tính|\best\b|thực tế|missed req|sót req|chuyển bước|chờ làm|backlog|(?:sửa|chỉnh|đổi|cập nhật|update).*(?:giờ|thời gian|est|task|\d+(?:[.,]\d+)?\s*(?:h|giờ|tiếng))|\blog\b.*(?:task|est|giờ|\d+(?:[.,]\d+)?\s*h\b)|làm\s+\d+(?:[.,]\d+)?\s*(?:h|tiếng|giờ)|mất\s+\d+(?:[.,]\d+)?\s*(?:h|tiếng|giờ)|cỡ\s+\d+(?:[.,]\d+)?\s*(?:h|tiếng|giờ)|tầm\s+\d+(?:[.,]\d+)?\s*(?:h|tiếng|giờ)|xong\s+(?:ui|task|banner|feature))/.test(low);
       }
 
       function offlineParseWorkChat(text) {
         const low = text.toLowerCase();
-        const actM = low.match(/(?:thực tế|mất|hết|làm mất)\s*(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
-        const estM = low.match(/(?:ước tính|est|nhắm|dự kiến)\s*(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
-        const anyH = low.match(/(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
+        if (isTaskQueryQuestion(text)) {
+          return { intent: 'chitchat', reply: buildOfflineTaskListReply() };
+        }
+        const actM = low.match(/(?:thực tế|act|mất|hết|làm mất|tốn)\s*(?:cỡ|tầm|khoảng|chừng|khoản|là|thành|lên|xuống|~|:|=)?\s*(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
+        const estM = low.match(/(?:ước tính|est|nhắm|dự kiến)\s*(?:cỡ|tầm|khoảng|chừng|khoản|là|thành|lên|xuống|~|:|=)?\s*(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
+        const anyH = low.match(/(?:cỡ|tầm|khoảng|chừng|thành|lên|xuống)?\s*(\d+(?:[.,]\d+)?)\s*(?:h|giờ|tiếng)/);
         const actH = actM ? parseFloat(actM[1].replace(',', '.')) : null;
         const estH = estM ? parseFloat(estM[1].replace(',', '.')) : (actH == null && anyH ? parseFloat(anyH[1].replace(',', '.')) : null);
-        const isDone = /(xong rồi|đã xong|đã làm|hoàn thành|release|thực tế)/.test(low) || actH !== null;
+        const isDone = /(xong rồi|đã xong|hoàn thành|release|thực tế)/.test(low) || actH !== null;
         const st2Phrase = extractStage2Phrase(text);
         const isBacklog = /(chờ làm|backlog|chưa làm|cất tạm|để đó|lên kế hoạch|sắp tới|để sau)/.test(low);
+        const hasExplicitStage = isDone || isBacklog || Boolean(st2Phrase);
         const stage = (isBacklog && actH === null) ? -1 : (isDone ? 3 : (st2Phrase ? 2 : 1));
         const entryMode = isDone ? 'retroactive' : 'live';
         const hasMissed = /(sót|thiếu|missed|chưa kịp|sprint sau|nợ req)/.test(low);
@@ -2283,10 +2365,12 @@
         const durTier = ((estH !== null && estH <= 21) || /(banner|hotfix|ui nhỏ)/i.test(text)) ? 'fast_track' : 'standard';
         const cleanTitle = text
           .replace(/^(nay|hôm nay|sáng nay|chiều nay|mình|tôi|em)\s+/i, '')
-          .replace(/^(thêm|lưu|tạo|add|bỏ|cho|đưa)\s+(?:task|việc|đầu việc)?\s*(?:mới)?\s*(?:vào|về)?\s*backlog\s*[:\-–]?\s*/i, '')
+          .replace(/^(?:log|ghi|nhập|thêm|lưu|tạo|add|bỏ|cho|đưa)\s+(?:task|việc|đầu việc)?\s*(?:mới)?\s*(?:hôm\s*nay|ngày\s*hôm\s*nay|tuần\s*này)?\s*(?:vào|về)?\s*(?:backlog)?\s*[:\-–]?\s*/i, '')
+          .replace(/\s*(?:ước tính|est|nhắm|dự kiến|thực tế|act|mất)\s*(?:cỡ|tầm|khoảng|chừng|~|:|=)?\s*\d+(?:[.,]\d+)?\s*(?:h|giờ|tiếng)\s*(?:nha|nhé|đi|luôn|ạ)?/gi, '')
           .slice(0, 80).trim();
         return {
           intent: 'work_log',
+          _has_explicit_stage: hasExplicitStage,
           project_match_id: null,
           project_name: projName,
           project_type: isOngoing ? 'ongoing' : 'finite',
@@ -2325,8 +2409,32 @@
         let best = null, bestLen = 0;
         for (const t of pool) {
           const nt = norm(t.title);
-          if (nt.length >= 5 && uNorm.includes(nt) && nt.length > bestLen) {
+          if (nt.length >= 4 && uNorm.includes(nt) && nt.length > bestLen) {
             best = t; bestLen = nt.length;
+          }
+        }
+        if (best) return best;
+        // 3. Strict token overlap scoring (requires high overlap ratio & protects completed tasks from accidental 2-syllable collisions!)
+        const stop = new Set(['task','viec','do','nay','cai','log','sua','chinh','doi','cap','nhat','update','est','co','tam','khoang','nha','nhe','di','cho','thoi','gian','gio','tieng','lam','xong','roi','them','tao','thanh','lai','moi','hom','trong','cua','va','uoc','tinh']);
+        const uToks = [...new Set(uNorm.split(' ').filter(w => w.length >= 2 && !stop.has(w) && !/^\d+h?$/.test(w)))];
+        if (uToks.length >= 1) {
+          let bestScore = 0;
+          for (const t of pool) {
+            const nt = norm(t.title);
+            const tToks = new Set(nt.split(' ').filter(w => w.length >= 2 && !stop.has(w)));
+            if (!tToks.size) continue;
+            let hits = 0;
+            for (const w of uToks) { if (tToks.has(w)) hits++; }
+            const minLen = Math.min(uToks.length, tToks.size);
+            const ratio = hits / Math.max(1, minLen);
+            const isDone = Number(t.stage ?? 1) >= 3;
+            const minRatio = isDone ? 0.65 : 0.50;
+            const minHits  = (uToks.length === 1) ? 1 : (isDone ? 3 : 2);
+            const score = hits * 10 + ratio * 10 + (isDone ? 0 : 2);
+            if (hits >= minHits && ratio >= minRatio && score > bestScore) {
+              bestScore = score;
+              best = t;
+            }
           }
         }
         return best;
@@ -2353,38 +2461,100 @@
       }
 
       async function tryParseAndIngestWorkChat(userMsg, petContext) {
-        if (!detectWorkChatHeuristic(userMsg) && !quickReplyContextNudge && !activeChatTask) return null;
-        let parsed = null;
         const lowMsg = userMsg.toLowerCase();
+        const isPronounRef = /(task đó|task này|việc đó|việc này|cái đó|cái này|task vừa|việc vừa|\bnó\b)/.test(lowMsg);
+        const isExplicitEdit = /(sửa|chỉnh|đổi|cập nhật|update|\bset\b|gán|chuyển|đưa|move|quay lại|về lại|cho về|bỏ về|xong|hoàn thành|release|đổi tên|sửa tên|rename)/.test(lowMsg);
+        // Bare hours-only log like "log est 6h", "log 4h", "log thêm 2h" without a task title -> edit existing task
+        const _strippedForHoursOnly = lowMsg
+          .replace(/^(?:hôm\s*nay|nay|mình|tôi|em)?\s*(?:log|ghi|nhập)\s*(?:giờ|thêm|lại|cho)?\s*/i, '')
+          .replace(/(?:\btask\b|\bviệc\b|\bđó\b|\bnày\b|\bvừa\b|\bnó\b)/gi, ' ')
+          .replace(/(?:est|estimate|ước\s*tính|dự\s*kiến|act|actual|thực\s*tế|làm\s*hết|mất|cỡ|tầm|khoảng|chừng|thành|lên|xuống|là|~|:|=|\bnha\b|\bnhé\b|\bđi\b|\bluôn\b|\bạ\b)/gi, '')
+          .replace(/\d+(?:[.,]\d+)?\s*(?:h|giờ|tiếng|g)?/gi, '')
+          .replace(/[\s,.;:!?\-–]+/g, '')
+          .trim();
+        const isHoursOnlyLog = /^(?:hôm\s*nay|nay|mình|tôi|em)?\s*(?:log|ghi|nhập)\b/i.test(lowMsg) && _strippedForHoursOnly.length < 2;
+        const isEditOrLog = isExplicitEdit || isPronounRef || isHoursOnlyLog;
+        // Natural Vietnamese: "log task <tên việc>" / "thêm task <tên>" / "tạo task <tên>" creates a NEW task by default (no need to say "mới"!),
+        // unless the user explicitly references an existing task (pronoun), uses an edit verb ("sửa/chỉnh/cập nhật/xong"), or only logs hours.
+        const isLogTaskWithTitle = /(?:^|\s)(?:log|ghi|nhập|thêm|tạo|add)\s+(?:1\s+|một\s+|thêm\s+)?(?:task|việc|đầu\s*việc)(?:\s+mới)?\b/i.test(lowMsg) && !isPronounRef && !isExplicitEdit && !isHoursOnlyLog;
+        const isExplicitCreateNew = isLogTaskWithTitle || /(log\s*mới|thêm\s*mới|tạo\s*mới|add\s*new\s*task|new\s*task|có\s*task\s*mới)/.test(lowMsg);
+        const isQueryQ = isTaskQueryQuestion(userMsg);
+        const contextTask = activeChatTask || lastDiscussedTask || null;
+
+        if (!detectWorkChatHeuristic(userMsg) && !quickReplyContextNudge && !activeChatTask && !((isPronounRef || isEditOrLog) && contextTask)) return null;
+
+        // Read-only task questions MUST NEVER create a new task!
+        if (isQueryQ) {
+          if (window.ps && typeof window.ps.askAi === 'function') {
+            const rawTasks = (MOCHI_CORE_STATE.all_tasks && MOCHI_CORE_STATE.all_tasks.length)
+              ? MOCHI_CORE_STATE.all_tasks
+              : (MOCHI_CORE_STATE.open_tasks || []);
+            const openCompact = rawTasks.filter(t => Number(t.stage ?? 1) < 3).slice(0, 12).map(t => ({
+              id: t.id, title: t.title, project: t.project_name || 'Chung',
+              stage: getVietnameseStageMeta(t.stage, t.stage_label).label,
+              est_hours: t.est_hours ?? null,
+            }));
+            if (openCompact.length > 0) {
+              const foundTop = rawTasks.find(t => t.id === openCompact[0].id);
+              if (foundTop) lastDiscussedTask = foundTop;
+            }
+            const qPrompt = [
+              `Bạn là ${S.pet.name} (thú ảo 3D GenZ thân thiết). User đang HỎI về danh sách task (KHÔNG tạo task mới).`,
+              `OpenTasks: ${JSON.stringify(openCompact)}`,
+              `User: "${userMsg}"`,
+              `Trả lời ngắn gọn 1–2 câu tự nhiên, nêu rõ tên các task đang mở (nếu có) để user biết cần làm gì.`
+            ].join('\n');
+            try {
+              const res = await window.ps.askAi(qPrompt, petContext || '');
+              const ans = String((res && (res.answer || res.text)) || '').trim();
+              if (ans) {
+                const mentioned = rawTasks.find(t => t.title && ans.toLowerCase().includes(t.title.toLowerCase()));
+                if (mentioned) lastDiscussedTask = mentioned;
+                return { kind: 'chitchat', text: ans };
+              }
+            } catch (_) {}
+          }
+          return { kind: 'chitchat', text: buildOfflineTaskListReply() };
+        }
+
+        let parsed = null;
         const explicitBacklog = /(backlog|chờ làm|chưa làm|để sau|cất tạm|để đó|lên kế hoạch)/.test(lowMsg);
+        const allTasksPool = (MOCHI_CORE_STATE.all_tasks && MOCHI_CORE_STATE.all_tasks.length)
+          ? MOCHI_CORE_STATE.all_tasks
+          : (MOCHI_CORE_STATE.open_tasks || []);
+
         if (window.ps && typeof window.ps.askAi === 'function') {
           const allProjects = MOCHI_CORE_STATE.existing_projects || [];
-          const rawTasks = (MOCHI_CORE_STATE.all_tasks && MOCHI_CORE_STATE.all_tasks.length)
-            ? MOCHI_CORE_STATE.all_tasks
-            : (MOCHI_CORE_STATE.open_tasks || []);
           const compactProjects = pickRelevantItems(
             allProjects,
             userMsg,
             p => p.name,
-            activeChatTask ? activeChatTask.project_id : null,
+            contextTask ? contextTask.project_id : null,
             18
           ).map(p => ({ id: p.id, name: p.name }));
           const allTasksCompact = pickRelevantItems(
-            rawTasks,
+            allTasksPool,
             userMsg,
             t => t.title,
-            activeChatTask ? activeChatTask.id : null,
+            contextTask ? contextTask.id : null,
             24
-          ).map(t => ({ id: t.id, title: t.title, stage: t.stage, project_id: t.project_id }));
+          ).map(t => ({ id: t.id, title: t.title, stage: t.stage, project_id: t.project_id, est_hours: t.est_hours ?? null, act_hours: t.act_hours ?? null }));
+          const recentChatCtx = chatHistory.slice(-6, -1).map(m => `${m.role === 'user' ? 'User' : 'Mochi'}: ${m.text}`).join(' | ');
           const parserPrompt = [
             `Bạn là ${S.pet.name} (thú ảo 3D GenZ) kiêm Task Parser. CHỈ trả JSON thuần, không giải thích.`,
             `Projects: ${JSON.stringify(compactProjects)}`,
             `Tasks: ${JSON.stringify(allTasksCompact)}`,
-            activeChatTask ? `ActiveTask (ưu tiên cập nhật task_id này nếu user không yêu cầu tạo task mới): ${JSON.stringify({ id: activeChatTask.id, title: activeChatTask.title, stage: activeChatTask.stage, project_id: activeChatTask.project_id, project_name: activeChatTask.project_name })}` : '',
+            contextTask ? `ContextTask (task đang bàn gần nhất — BẮT BUỘC giữ task_id và title của task này nếu user nói "task đó/nó/sửa/chỉnh/log est" mà không tạo task mới): ${JSON.stringify({ id: contextTask.id, title: contextTask.title, stage: contextTask.stage, project_id: contextTask.project_id, project_name: contextTask.project_name, est_hours: contextTask.est_hours ?? null, act_hours: contextTask.act_hours ?? null })}` : '',
+            recentChatCtx ? `RecentChat: ${recentChatCtx}` : '',
             `Msg: "${userMsg}"`,
-            'Nếu chỉ tán gẫu (không thêm/sửa/di chuyển task): trả {"intent":"chitchat","reply":"1-2 câu ngắn thân thiết GenZ đáp thẳng ý user"}.',
-            'Ngược lại "intent":"work_log".',
-            'Stage: -1=Backlog(chưa làm/để sau), 0=Nghiên cứu, 1=Đang làm, 2=Chờ duyệt(lưu cụm từ gốc vào stage_label), 3=Đã xong(hoặc có act_hours).',
+            'QUY TẮC QUAN TRỌNG:',
+            '1) Nếu user chỉ tán gẫu HOẶC đang HỎI xem có task gì làm ("có task gì", "còn việc nào"): trả {"intent":"chitchat","reply":"1-2 câu ngắn thân thiết đáp thẳng ý user dựa trên Tasks"}. TUYỆT ĐỐI KHÔNG tạo task mới từ câu hỏi.',
+            '2) MẶC ĐỊNH TẠO TASK MỚI: Khi user nói tự nhiên kiểu "log task <tên>", "ghi task <tên>", "thêm task <tên>", "tạo task <tên>", "làm <tên việc>..." (kể cả KHÔNG có chữ "mới"): BẮT BUỘC đặt "task_id": null để TẠO TASK MỚI và rút gọn "title" sạch (bỏ chữ "log task/thêm task/tạo task" ở đầu). TUYỆT ĐỐI KHÔNG tự ghép vào task cũ chỉ vì trùng vài từ khóa!',
+            '3) CHỈ SỬA/CẬP NHẬT TASK CŨ khi user rõ ràng dùng từ sửa/chỉnh/cập nhật/đổi/xong/chuyển ("sửa task ...", "chỉnh est thành 4h", "task đó xong rồi"), HOẶC nhắc đại từ ("task đó/này/nó"), HOẶC chỉ log giờ trần không có tên việc ("log est 6h", "log 3h"). Khi sửa: điền đúng "task_id" và GIỮ NGUYÊN "title" gốc (trừ khi user yêu cầu đổi tên).',
+            '4) Nếu user muốn sửa ("sửa / chỉnh / task đó / log est 4h") nhưng không xác định được task nào trong Tasks hay ContextTask: trả {"intent":"chitchat","reply":"hỏi lại ngắn gọn user muốn chỉnh cho task nào"}.',
+            '5) QUY TẮC GIỜ EST/ACT: Nếu user CHỈ log est_hours mà KHÔNG nêu act_hours (giờ thực tế), BẮT BUỘC để "act_hours": null (TUYỆT ĐỐI KHÔNG tự điền 0). Tương tự, nếu user không nêu est_hours thì để "est_hours": null.',
+            'Ngược lại dùng "intent":"work_log".',
+            'Stage: MẶC ĐỊNH 1=Đang làm (kể cả khi user nói "thêm task hôm nay", "tạo task", "log task est 6h"). CHỈ dùng -1=Backlog khi user nói rõ "backlog/để sau/chưa làm/cất tạm/chờ làm". 0=Nghiên cứu, 2=Chờ duyệt(lưu cụm từ gốc vào stage_label), 3=Đã xong(hoặc có act_hours).',
             'duration_tier: "fast_track" nếu est<=21 hoặc banner/hotfix/UI nhỏ, else "standard".',
             'project_type: "ongoing"(SME/Core/vận hành) hoặc "finite".',
             'entry_mode: CHỈ "live" hoặc "retroactive" (backlog dùng "live").',
@@ -2404,6 +2574,8 @@
             parsed = offline;
           } else if (parsed && parsed.intent === 'chitchat') {
             return { kind: 'chitchat', text: String(parsed.reply || '').trim() };
+          } else if (offline && offline.intent === 'chitchat') {
+            return { kind: 'chitchat', text: String(offline.reply || '').trim() };
           } else {
             return null;
           }
@@ -2412,8 +2584,87 @@
           return { kind: 'chitchat', text: String(parsed.reply || '').trim() };
         }
 
-        // Guarantee explicit backlog intent is never misclassified as "Đang làm" (stage 1)
+        // Resolve target existing task BEFORE creating a new one (prevents cloning or creating garbage command-titled tasks!)
+        if (isExplicitCreateNew) {
+          parsed.task_id = null;
+          if (parsed.title) {
+            parsed.title = String(parsed.title)
+              .replace(/^(?:hôm\s*nay|nay|mình|tôi|em)?\s*(?:log|ghi|nhập|thêm|tạo|add)\s*(?:1\s+|một\s+|thêm\s+)?(?:task|việc|đầu\s*việc)?\s*(?:mới)?\s*(?:hôm\s*nay|ngày\s*hôm\s*nay|tuần\s*này)?\s*[:\-–]?\s*/i, '')
+              .trim();
+          }
+        }
+        let matchedExisting = (!isExplicitCreateNew && parsed.task_id) ? allTasksPool.find(t => t.id === parsed.task_id) : null;
+        if (!matchedExisting && !isExplicitCreateNew) {
+          if (activeChatTask && activeChatTask.id) {
+            matchedExisting = activeChatTask;
+          } else if (isPronounRef && lastDiscussedTask && lastDiscussedTask.id) {
+            matchedExisting = lastDiscussedTask;
+          } else {
+            const byName = findMatchingTaskIdForMove(userMsg, parsed.title);
+            if (byName && byName.id) {
+              matchedExisting = byName;
+            } else if ((isPronounRef || isEditOrLog || explicitBacklog) && lastDiscussedTask && lastDiscussedTask.id) {
+              matchedExisting = lastDiscussedTask;
+            } else if (isPronounRef) {
+              const openOnly = allTasksPool.filter(t => Number(t.stage ?? 1) >= 0 && Number(t.stage ?? 1) < 3);
+              if (openOnly.length === 1) matchedExisting = openOnly[0];
+            }
+          }
+        }
+
+        // HARD SAFETY GUARD: Never create a brand-new task whose title is an edit/pronoun/hours-only command like "Sửa est 6h" or "Log task đó 4h"!
+        const looksLikeCommandSentence = isPronounRef || isHoursOnlyLog || /^(sửa|chỉnh|đổi|cập nhật|update|set|gán)\s+/i.test(lowMsg);
+        if (!matchedExisting && !isExplicitCreateNew && looksLikeCommandSentence) {
+          const openHints = allTasksPool
+            .filter(t => Number(t.stage ?? 1) < 3)
+            .slice(0, 3)
+            .map(t => `"${t.title}"`);
+          const hintStr = openHints.length
+            ? ` Mình thấy đang có: ${openHints.join(', ')}. Cậu nhắc tên task muốn sửa giúp mình nha!`
+            : ' Hiện chưa có task nào mở để sửa — cậu nói rõ tên task mới giúp mình nha!';
+          return { kind: 'chitchat', text: `Mình chưa rõ cậu muốn cập nhật cho task nào.${hintStr}` };
+        }
+
+        // Normalize est_hours / act_hours: never let omitted fields turn into 0h
+        const _normHours = (val, explicitZeroRe) => {
+          if (val === null || val === undefined || val === '') return null;
+          const n = Number(val);
+          if (!Number.isFinite(n) || n < 0) return null;
+          if (n === 0 && !explicitZeroRe.test(lowMsg)) return null;
+          return n;
+        };
+        parsed.est_hours = _normHours(parsed.est_hours, /(?:est|estimate|ước\s*tính|dự\s*kiến)\s*(?:time|giờ|h)?\s*[:=]?\s*0(?:\.0+)?(?:\s*(?:h|giờ|g)\b|\b)/i);
+        parsed.act_hours = _normHours(parsed.act_hours, /(?:act|actual|thực\s*tế|làm\s*hết|mất)\s*(?:time|giờ|h)?\s*[:=]?\s*0(?:\.0+)?(?:\s*(?:h|giờ|g)\b|\b)/i);
+
+        const isRenameReq = /(đổi tên|sửa tên|rename)/.test(lowMsg);
+        if (matchedExisting && matchedExisting.id) {
+          parsed.task_id = matchedExisting.id;
+          parsed.project_match_id = matchedExisting.project_id || parsed.project_match_id || null;
+          parsed.project_name = matchedExisting.project_name || parsed.project_name || 'Chung';
+          if (!isRenameReq) {
+            parsed.title = matchedExisting.title;
+          }
+          // Preserve existing est_hours / act_hours if the user only edited one of them (never copy legacy 0h)
+          if (parsed.est_hours == null && matchedExisting.est_hours != null && Number(matchedExisting.est_hours) > 0) {
+            parsed.est_hours = Number(matchedExisting.est_hours);
+          }
+          if (parsed.act_hours == null && matchedExisting.act_hours != null && Number(matchedExisting.act_hours) > 0) {
+            parsed.act_hours = Number(matchedExisting.act_hours);
+          }
+          // Preserve existing stage if the user only edited hours (didn't ask to move stage or complete)
+          const existingHadAct = matchedExisting.act_hours != null && Number(matchedExisting.act_hours) > 0;
+          const explicitStageChange = explicitBacklog || /(xong rồi|đã xong|hoàn thành|release|chuyển|đưa|move|quay lại|về lại|cho về|bỏ về)/.test(lowMsg) || Boolean(extractStage2Phrase(userMsg)) || (parsed.act_hours != null && Number(parsed.act_hours) > 0 && !existingHadAct);
+          if (!explicitStageChange && matchedExisting.stage !== undefined && matchedExisting.stage !== null) {
+            parsed.stage = Number(matchedExisting.stage);
+            parsed.stage_label = matchedExisting.stage_label || parsed.stage_label || null;
+          }
+        }
+
+        // Guarantee bidirectional backlog accuracy:
+        // 1) Explicit backlog keywords -> force stage = -1 (unless act_hours was logged)
+        // 2) No explicit backlog keywords (e.g. "Thêm task hôm nay...") -> NEVER let LLM hallucinate stage = -1!
         const hasActHours = parsed.act_hours !== null && parsed.act_hours !== undefined && Number(parsed.act_hours) > 0;
+        const wasAlreadyBacklog = Boolean(matchedExisting && Number(matchedExisting.stage) === -1);
         if (explicitBacklog && !hasActHours && Number(parsed.stage) !== -1) {
           parsed.stage = -1;
           parsed.entry_mode = 'live';
@@ -2423,28 +2674,11 @@
         } else {
           parsed.stage = Number(parsed.stage);
         }
+        if (parsed.stage === -1 && !explicitBacklog && !wasAlreadyBacklog) {
+          parsed.stage = hasActHours ? 3 : 1;
+        }
         if (parsed.stage === 2 && !parsed.stage_label) {
           parsed.stage_label = extractStage2Phrase(userMsg);
-        }
-
-        // Prevent cloning when moving/updating an existing task (especially back to Backlog)
-        const isExplicitCreateNew = /(thêm task mới|tạo task mới|thêm mới|tạo mới|add task mới)/.test(lowMsg);
-        const isMoveOrUpdate = /(chuyển|đưa|đổi|move|quay lại|về lại|cho về|bỏ về|cập nhật|update|xong|hoàn thành)/.test(lowMsg);
-        if (!parsed.task_id && !isExplicitCreateNew) {
-          if (activeChatTask && activeChatTask.id) {
-            parsed.task_id = activeChatTask.id;
-            parsed.project_match_id = parsed.project_match_id || activeChatTask.project_id || null;
-            parsed.project_name = activeChatTask.project_name || parsed.project_name || 'Chung';
-            parsed.title = activeChatTask.title || parsed.title;
-          } else if (isMoveOrUpdate || explicitBacklog) {
-            const matched = findMatchingTaskIdForMove(userMsg, parsed.title);
-            if (matched && matched.id) {
-              parsed.task_id = matched.id;
-              parsed.project_match_id = matched.project_id || parsed.project_match_id || null;
-              parsed.project_name = matched.project_name || parsed.project_name || 'Chung';
-              parsed.title = matched.title || parsed.title;
-            }
-          }
         }
 
         // Strictly sanitize enum fields against Core App SQLite CHECK constraints
@@ -2497,6 +2731,20 @@
         const saved = await MochiCoreBridge.ingestParsedChat(ingestPayload);
         if (saved && saved.ok === false) {
           return { kind: 'work_log', text: `Mình chưa lưu được "${parsed.title}" vào hệ thống do lỗi kết nối Core App (${saved.error || 'không rõ nguyên nhân'}). Cậu thử mở lại Theo dõi hoặc báo lỗi này giúp mình nhé!` };
+        }
+        // Remember the saved/updated task as lastDiscussedTask so immediate follow-up edits ("task đó est 6h") hit the exact same task!
+        const savedTaskObj = (saved && saved.task) ? saved.task : {
+          id: (saved && saved.task_id) || parsed.task_id || null,
+          project_id: (saved && saved.project && saved.project.id) || parsed.project_match_id || null,
+          project_name: (saved && saved.project && saved.project.name) || parsed.project_name || 'Chung',
+          title: parsed.title,
+          stage: parsed.stage,
+          stage_label: parsed.stage_label || null,
+          est_hours: parsed.est_hours ?? null,
+          act_hours: parsed.act_hours ?? null,
+        };
+        if (savedTaskObj && savedTaskObj.id) {
+          lastDiscussedTask = savedTaskObj;
         }
         // Refresh full context in background without blocking the chat reply bubble.
         if (parsed.task_id || parsed.stage === -1) {
@@ -4941,8 +5189,9 @@
             const res = await window.ps.run(query);
             if (res && res.json && res.json.pet) {
               S = res.json;
-              if (res.json.music && typeof res.json.music.playing === 'boolean') {
+              if (res.json.music && typeof res.json.music.playing === 'boolean' && (performance.now() - lastMusicCtrlAt > 1500)) {
                 musicState = res.json.music;
+                musicSyncAt = performance.now();
               }
               if (S.pet && typeof applyShellAppearance === 'function') {
                 applyShellAppearance(S.pet.equipped_model || 'classic', S.pet.equipped_color || 'mint', S.pet.equipped_sticker || 'none');
@@ -6906,11 +7155,11 @@
         ctx.lineWidth = 2;
         ctx.strokeRect(rx + 2, ry + 2, rw - 4, fh - 4);
 
-        // Minimal top controls ([VN]/[EN] Telex + scroll ▲/▼ + close ✕)
+        // Minimal top controls ([TLX]/[VNI]/[EN] Vietnamese IME + scroll ▲/▼ + close ✕)
         const closeB = { id: 'chat_close', x: rx + rw - 36,  y: ry + 8, w: 28, h: 26, action: () => { sfx('click'); setChatOpen(false); } };
         const downB  = { id: 'chat_down',  x: rx + rw - 68,  y: ry + 8, w: 26, h: 26, action: () => { sfx('click'); chatScroll = Math.max(0, chatScroll - 80); lastLcdDraw = 0; chatInput.focus({ preventScroll: true }); } };
         const upB    = { id: 'chat_up',    x: rx + rw - 98,  y: ry + 8, w: 26, h: 26, action: () => { sfx('click'); chatScroll = Math.min(chatMaxScroll, chatScroll + 80); lastLcdDraw = 0; chatInput.focus({ preventScroll: true }); } };
-        const telexB = { id: 'chat_telex', x: rx + rw - 134, y: ry + 8, w: 32, h: 26, action: () => { sfx('click'); telexEnabled = !telexEnabled; lastLcdDraw = 0; chatInput.focus({ preventScroll: true }); } };
+        const telexB = { id: 'chat_telex', x: rx + rw - 140, y: ry + 8, w: 38, h: 26, action: () => { sfx('click'); cycleVnImeMode(); chatInput.focus({ preventScroll: true }); } };
         const nlogB  = { id: 'chat_nlog',  x: rx + 10,       y: ry + 8, w: 86, h: 26, action: () => openNudgeLog() };
         touchHotspots.push(nlogB);
         touchHotspots.push(telexB, closeB);
@@ -6918,13 +7167,21 @@
 
         const drawHdrBtn = (b, label, active, accent) => {
           const hov = hoveredHotspotId === b.id;
-          px(b.x, b.y, b.w, b.h, hov ? '#ffffff' : (accent ? 'rgba(20, 184, 156, 0.34)' : (active ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.06)')));
-          ctx.fillStyle = hov ? '#0f172a' : (accent ? '#5eead4' : (active ? '#ffffff' : '#64748b'));
+          const bgCol = accent === 'vni'
+            ? 'rgba(245, 158, 11, 0.34)'
+            : (accent ? 'rgba(20, 184, 156, 0.34)' : (active ? 'rgba(255,255,255,0.16)' : 'rgba(255,255,255,0.06)'));
+          const fgCol = accent === 'vni'
+            ? '#fde68a'
+            : (accent ? '#5eead4' : (active ? '#ffffff' : '#64748b'));
+          px(b.x, b.y, b.w, b.h, hov ? '#ffffff' : bgCol);
+          ctx.fillStyle = hov ? '#0f172a' : fgCol;
           ctx.font = `800 13px ${SANS}`;
           ctx.fillText(label, b.x + Math.round((b.w - ctx.measureText(label).width) / 2), b.y + 18);
         };
         drawHdrBtn(nlogB, MOCHI_CORE_STATE.pending_count > 0 ? `🔔 (${MOCHI_CORE_STATE.pending_count})` : '🔔 Nhật ký', true, MOCHI_CORE_STATE.unread_count > 0);
-        drawHdrBtn(telexB, telexEnabled ? 'VN' : 'EN', telexEnabled, telexEnabled);
+        const imeLabel = vnImeMode === 'telex' ? 'TLX' : (vnImeMode === 'vni' ? 'VNI' : 'EN');
+        const imeAccent = vnImeMode === 'vni' ? 'vni' : (vnImeMode === 'telex');
+        drawHdrBtn(telexB, imeLabel, vnImeMode !== 'off', imeAccent);
         if (chatMaxScroll > 0) {
           drawHdrBtn(upB, '▲', chatScroll < chatMaxScroll);
           drawHdrBtn(downB, '▼', chatScroll > 0);
@@ -12146,6 +12403,138 @@
         return prefix + ch;
       }
 
+      // Built-in Vietnamese VNI engine (1=sắc, 2=huyền, 3=hỏi, 4=ngã, 5=nặng, 0=xóa dấu, 6=^, 7=ơ/ư/ươ, 8=ă, 9=đ)
+      const VNI_TONE_KEY = { '1': 1, '2': 2, '3': 3, '4': 4, '5': 5 };
+      function processVniChar(prefix, ch) {
+        if (!ch || ch.length !== 1) return prefix + ch;
+        const m = prefix.match(TELEX_WORD_RE);
+        const word = m ? m[0] : '';
+        if (!word) return prefix + ch;
+        const head = prefix.slice(0, prefix.length - word.length);
+        const chars = Array.from(word);
+        const low = ch.toLowerCase();
+        const isUpperCh = (ch !== low && ch === ch.toUpperCase());
+
+        // 1. VNI '9': d/D -> đ/Đ (free-order leading d, plus double-key undo đ + 9 -> d9)
+        if (ch === '9') {
+          const c0 = chars[0];
+          if (c0 === 'd' || c0 === 'D') {
+            chars[0] = (c0 === 'D') ? 'Đ' : 'đ';
+            return head + chars.join('');
+          }
+          if (c0 === 'đ' || c0 === 'Đ') {
+            chars[0] = (c0 === 'Đ') ? 'D' : 'd';
+            return head + chars.join('') + ch;
+          }
+          return prefix + ch;
+        }
+
+        // 3. VNI '6': circumflex a->â, e->ê, o->ô (with undo)
+        if (ch === '6') {
+          for (let i = chars.length - 1; i >= 0; i--) {
+            const info = TELEX_CHAR_MAP[chars[i]];
+            if (!info) continue;
+            if (info.row === 0) { chars[i] = telexCharFrom(2, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 2) { chars[i] = telexCharFrom(0, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+            if (info.row === 3) { chars[i] = telexCharFrom(4, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 4) { chars[i] = telexCharFrom(3, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+            if (info.row === 6) { chars[i] = telexCharFrom(7, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 7) { chars[i] = telexCharFrom(6, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+          }
+          return prefix + ch;
+        }
+
+        // 4. VNI '7': horn uo/ưo/uơ -> ươ, o->ơ, u->ư (with undo)
+        if (ch === '7') {
+          for (let i = chars.length - 2; i >= 0; i--) {
+            const c1 = TELEX_CHAR_MAP[chars[i]];
+            const c2 = TELEX_CHAR_MAP[chars[i + 1]];
+            if (!c1 || !c2) continue;
+            if ((c1.row === 9 || c1.row === 10) && (c2.row === 6 || c2.row === 8)) {
+              if (c1.row === 10 && c2.row === 8) {
+                chars[i] = telexCharFrom(9, c1.tone, c1.upper);
+                chars[i + 1] = telexCharFrom(6, c2.tone, c2.upper);
+                telexRebalanceTone(chars);
+                return head + chars.join('') + ch;
+              }
+              chars[i] = telexCharFrom(10, c1.tone, c1.upper);
+              chars[i + 1] = telexCharFrom(8, c2.tone, c2.upper);
+              telexRebalanceTone(chars);
+              return head + chars.join('');
+            }
+          }
+          for (let i = chars.length - 1; i >= 0; i--) {
+            const info = TELEX_CHAR_MAP[chars[i]];
+            if (!info) continue;
+            if (info.row === 6) { chars[i] = telexCharFrom(8, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 8) { chars[i] = telexCharFrom(6, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+            if (info.row === 9) { chars[i] = telexCharFrom(10, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 10) { chars[i] = telexCharFrom(9, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+          }
+          return prefix + ch;
+        }
+
+        // 5. VNI '8': breve a->ă (with undo)
+        if (ch === '8') {
+          for (let i = chars.length - 1; i >= 0; i--) {
+            const info = TELEX_CHAR_MAP[chars[i]];
+            if (!info) continue;
+            if (info.row === 0) { chars[i] = telexCharFrom(1, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join(''); }
+            if (info.row === 1) { chars[i] = telexCharFrom(0, info.tone, info.upper); telexRebalanceTone(chars); return head + chars.join('') + ch; }
+          }
+          return prefix + ch;
+        }
+
+        // 6. VNI tone marks: 1..5 and 0 (remove tone) — with single-key undo
+        if (ch === '0' || VNI_TONE_KEY[ch]) {
+          const vIdx = [];
+          for (let i = 0; i < chars.length; i++) {
+            if (TELEX_CHAR_MAP[chars[i]]) vIdx.push(i);
+          }
+          if (vIdx.length === 0) return prefix + ch;
+
+          if (ch === '0') {
+            let changed = false;
+            for (const idx of vIdx) {
+              const info = TELEX_CHAR_MAP[chars[idx]];
+              if (info.tone !== 0) {
+                chars[idx] = telexCharFrom(info.row, 0, info.upper);
+                changed = true;
+              }
+            }
+            return changed ? head + chars.join('') : prefix + ch;
+          }
+
+          const target = telexFindToneTarget(chars);
+          if (target < 0) return prefix + ch;
+          const toneNum = VNI_TONE_KEY[ch];
+          const tInfo = TELEX_CHAR_MAP[chars[target]];
+          if (tInfo.tone === toneNum) {
+            chars[target] = telexCharFrom(tInfo.row, 0, tInfo.upper);
+            return head + chars.join('') + ch;
+          }
+          for (const idx of vIdx) {
+            const inf = TELEX_CHAR_MAP[chars[idx]];
+            if (inf.tone !== 0) chars[idx] = telexCharFrom(inf.row, 0, inf.upper);
+          }
+          const refreshed = TELEX_CHAR_MAP[chars[target]];
+          chars[target] = telexCharFrom(refreshed.row, toneNum, refreshed.upper);
+          return head + chars.join('');
+        }
+
+        // 7. Regular letter appended to a word with an existing tone: rebalance tone
+        if (/[a-zA-Z]/.test(ch)) {
+          const hasTone = chars.some(c => TELEX_CHAR_MAP[c] && TELEX_CHAR_MAP[c].tone !== 0);
+          if (hasTone) {
+            chars.push(ch);
+            telexRebalanceTone(chars);
+            return head + chars.join('');
+          }
+        }
+
+        return prefix + ch;
+      }
+
       function updateSoundBtnUI() {
         if (!soundToggleBtn) return;
         soundToggleBtn.textContent = soundOn ? '🔊' : '🔇';
@@ -12325,12 +12714,12 @@
         if (!isImeComposing) {
           imeCompText = '';
           const typed = e && typeof e.data === 'string' ? e.data : '';
-          if (telexEnabled && e && e.inputType === 'insertText' && typed.length === 1) {
+          if (vnImeMode !== 'off' && e && e.inputType === 'insertText' && typed.length === 1) {
             const pos = chatInput.selectionStart != null ? chatInput.selectionStart : chatInput.value.length;
             if (pos > 0 && chatInput.value[pos - 1] === typed) {
               const prefix = chatInput.value.slice(0, pos - 1);
               const suffix = chatInput.value.slice(pos);
-              const out = processTelexChar(prefix, typed);
+              const out = vnImeMode === 'vni' ? processVniChar(prefix, typed) : processTelexChar(prefix, typed);
               if (out !== prefix + typed) {
                 chatInput.value = out + suffix;
                 try { chatInput.setSelectionRange(out.length, out.length); } catch (_) {}
@@ -17370,22 +17759,32 @@
         }
       }
 
-      async function pollSystemMusic() {
+      async function pollSystemMusic(fastOnly = false) {
         if (musicPollBusy || !(window.ps && typeof window.ps.run === 'function')) return;
         musicPollBusy = true;
+        const seqAtStart = musicCtrlSeq;
         try {
-          const res = await window.ps.run('music');
-          if (res && res.json && res.json.music && typeof res.json.music.playing === 'boolean') {
-            const wasPlaying = Boolean(musicState && musicState.playing);
-            if (!manualMusicChill || res.json.music.playing) {
-              musicState = res.json.music;
+          const res = await window.ps.run(fastOnly ? 'music fast' : 'music');
+          if (seqAtStart === musicCtrlSeq && res && res.json && res.json.music && typeof res.json.music.playing === 'boolean') {
+            const prev = musicState || {};
+            const next = res.json.music;
+            const changed = (
+              prev.playing !== next.playing ||
+              prev.paused !== next.paused ||
+              prev.title !== next.title ||
+              prev.artist !== next.artist ||
+              prev.mpris_id !== next.mpris_id
+            );
+            const wasPlaying = Boolean(prev.playing);
+            if (!manualMusicChill || next.playing) {
+              musicState = next;
               syncAlbumArt(musicState.art_url || "");
               musicSyncAt = performance.now();
               if (musicState.playing && !wasPlaying) {
                 manualMusicChill = false;
                 beatOriginAt = performance.now();
-                lastLcdDraw = 0;
               }
+              if (changed) lastLcdDraw = 0;
               syncMusicShellUI();
             }
           }
@@ -17572,10 +17971,24 @@
         else if (appName === 'browser') showSpeech('Mở chục tab Chrome rồi hả, coi chừng RAM nổ banh máy! 🌐', 4800);
       }
 
-      setInterval(() => {
-        if (screen !== 'mini_tv') pollSystemMusic();
-        updateMiniPill();
-      }, 5000);
+      let _musicPollTick = 0;
+      function scheduleMusicPoll() {
+        const activeMusic = Boolean((musicState && (musicState.playing || musicState.paused)) || (typeof showMusicDeck === 'function' && showMusicDeck()));
+        const delayMs = activeMusic ? 1400 : 2500;
+        setTimeout(async () => {
+          if (screen !== 'mini_tv') {
+            _musicPollTick += 1;
+            const wantFull = activeMusic ? (_musicPollTick % 4 === 0) : (_musicPollTick % 2 === 0);
+            await pollSystemMusic(!wantFull);
+          }
+          updateMiniPill();
+          scheduleMusicPoll();
+        }, delayMs);
+      }
+      scheduleMusicPoll();
+      window.addEventListener('focus', () => {
+        if (screen !== 'mini_tv') pollSystemMusic(true);
+      });
       let lastMorningPollKey = '';
       let lastEveningPollKey = '';
       function checkDailyCheckinClock() {

@@ -1,15 +1,16 @@
 {
   "title": "Pocket Pet 3D — Mochi",
-  "version": "2.36.10",
+  "version": "2.31.10",
   "keyword": "pet3d",
   "mode": "webview",
   "icon": "icon.svg",
   "description": "Three.js 3D glossy virtual pet handheld with dangling charms, pixel-art LCD, GenZ Pixel AI Chat, 8-form Customizer, LV 50+ Xianxia Cultivation System (18 Realms x 10 Layers + Tribulation Lightning), Ubuntu music-chill, Task Board sync & Mochi Booth 3D Photobooth (WebSocket phone camera, film color grading, instant phone print transfer)",
   "whats_new": [
+    "Khi log est time mà không kèm act time, mặc định giữ trống act time (NULL) thay vì tự điền 0h",
+    "Thêm kiểu gõ tiếng Việt VNI khi chat với Mochi (chuyển nhanh TLX / VNI / EN ngay trên thanh tiêu đề) & sửa triệt để lỗi đồng bộ nhạc chậm, điều khiển Play/Pause/Next/Prev chập chờn",
     "Giao diện Du Lịch Postcard mới: cảnh quan pixel-art động theo địa danh (Phú Quốc, Đà Lạt, Sapa, Tokyo, Đà Nẵng), nút Check-in chụp ảnh, Thả tim & quà đặc sản",
     "Tăng tốc log/sửa/di chuyển task khi chat với Mochi qua Rust Core (không clone, không spawn Python) & gộp phản hồi AI 1 lượt",
-    "Sửa triệt để lỗi cộng/trừ Xu, khóa file pet.lock đồng bộ chỉ số & nạp sẵn Three.js offline chống lỗi khởi tạo 3D",
-    "Mochi Booth 3D Photobooth: WebSocket 2 chiều, màu phim analog + grain, zoom 400%, gửi ảnh in về điện thoại"
+    "Sửa triệt để lỗi cộng/trừ Xu, khóa file pet.lock đồng bộ chỉ số & nạp sẵn Three.js offline chống lỗi khởi tạo 3D"
   ],
   "entry": "ui.html",
   "backend": "backend.py",
