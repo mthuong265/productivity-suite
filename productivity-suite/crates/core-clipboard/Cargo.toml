@@ -7,3 +7,6 @@ description = "Shared cross-platform Rich Text (text/html + text/plain) clipboar
 [dependencies]
 arboard = { version = "3.4", features = ["wayland-data-control"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"

@@ -75,6 +75,12 @@ exec /usr/bin/productivity-suite --ask-selection
 EOF
 chmod 0755 "$BUILD_DIR/usr/bin/productivity-suite-ask"
 
+cat << 'EOF' > "$BUILD_DIR/usr/bin/productivity-suite-shelf"
+#!/usr/bin/env bash
+exec /usr/bin/productivity-suite --shelf
+EOF
+chmod 0755 "$BUILD_DIR/usr/bin/productivity-suite-shelf"
+
 # Install rounded transparent app icons
 install -m 0644 "$ICONS_DIR/icon.png" "$BUILD_DIR/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png"
 install -m 0644 "$ICONS_DIR/128x128.png" "$BUILD_DIR/usr/share/icons/hicolor/128x128/apps/${APP_NAME}.png"

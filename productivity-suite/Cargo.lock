@@ -645,6 +645,7 @@ version = "0.1.0"
 dependencies = [
  "arboard",
  "image",
+ "x11rb",
 ]
 
 [[package]]
@@ -3080,7 +3081,7 @@ dependencies = [
 
 [[package]]
 name = "productivity-suite-app"
-version = "2.17.3"
+version = "2.18.3"
 dependencies = [
  "chrono",
  "core-clipboard",

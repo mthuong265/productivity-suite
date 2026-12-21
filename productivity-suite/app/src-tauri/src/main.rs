@@ -16,6 +16,8 @@ fn main() {
             "scratchpad"
         } else if args.iter().any(|a| a == "--translate" || a == "translate") {
             "translate"
+        } else if args.iter().any(|a| a == "--shelf" || a == "shelf") {
+            "shelf"
         } else if args.iter().any(|a| a == "--toggle" || a == "toggle") {
             "toggle"
         } else {

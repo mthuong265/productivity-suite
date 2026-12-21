@@ -18,7 +18,7 @@ NEW_VER="$(dpkg-deb -f "$DEB_FILE" Version 2>/dev/null || echo "latest")"
 
 if [[ -n "$OLD_VER" ]]; then
   echo "==> Phát hiện bản cũ v${OLD_VER} -> Đang nâng cấp lên v${NEW_VER}..."
-  pkill -f "/usr/bin/productivity-suite" 2>/dev/null || true
+  pkill -x productivity-suite 2>/dev/null || true
   sleep 0.3
 else
   echo "==> Cài đặt mới Productivity Suite v${NEW_VER}..."
@@ -26,7 +26,7 @@ fi
 
 echo "==> [1/5] Cài đặt gói .deb và các thư viện cần thiết (bao gồm wmctrl)..."
 sudo apt update
-sudo apt install -y "$DEB_FILE"
+sudo apt install -y --reinstall "$DEB_FILE"
 
 echo "==> [2/5] Cài thêm công cụ tùy chọn (video thumbnail)..."
 sudo apt install -y ffmpegthumbnailer || true
@@ -92,7 +92,7 @@ if [[ "$BMS_OPAQUE" == "true" ]]; then
 fi
 
 echo "==> [5/5] Khởi chạy lại Productivity Suite v${NEW_VER}..."
-pkill -f "/usr/bin/productivity-suite" 2>/dev/null || true
+pkill -x productivity-suite 2>/dev/null || true
 sleep 0.2
 if [[ -n "${DISPLAY:-}" || -n "${WAYLAND_DISPLAY:-}" ]]; then
   nohup /usr/bin/productivity-suite >/dev/null 2>&1 &

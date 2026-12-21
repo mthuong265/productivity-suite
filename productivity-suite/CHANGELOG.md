@@ -1,5 +1,27 @@
 # Productivity Suite Changelog
 
+## v2.18.3
+- **Drop Shelf (Khay thả nổi kiểu Dropover):** Khi đang kéo file, ảnh, đường link hoặc đoạn chữ, chỉ cần **lắc nhẹ con trỏ chuột** là khay nổi sẽ hiện ra ngay bên cạnh để bạn gom tạm nhiều thứ cùng lúc mà không bị gián đoạn công việc. Bấm nút `⌄` để xem danh sách, nén/chuyển đổi nhanh ảnh·PDF·Word, hoặc kéo thả ngược ra bất kỳ ứng dụng nào. Có thể bật/tắt tính năng này trong **Settings → General → Drop Shelf**.
+- **Mochi Booth 3D Photobooth & Du Lịch Postcard (Pocket Pet 3D — Mochi):** Gõ `pet3d` để mở Mochi. Vào mục **Booth** để quét mã QR bằng điện thoại, chụp ảnh với bộ lọc màu phim analog, zoom 400% và gửi ảnh in thẳng về máy; hoặc cho Mochi đi **Du Lịch** ngắm bưu thiếp pixel-art động (Phú Quốc, Đà Lạt, Sapa, Tokyo, Đà Nẵng), check-in thả tim và mang quà đặc sản về nhà.
+- **Quản lý công việc & Backlog thông minh (Core v3 + KPI Task Board):** Lưu các việc chưa làm vào **Backlog** để không ảnh hưởng KPI hiện tại kèm nhắc nhở theo nhịp trí nhớ, đồng bộ Google Sheets 2 chiều và chat trực tiếp với Mochi để ghi nhận/cập nhật task tức thì.
+- **Hệ thống "Có gì mới" (What's New):** Xem nhanh các tính năng mới của App & Extension trước khi nâng cấp ngay trong **Settings → Updates**.
+- **Tinh chỉnh & tối ưu nhẹ nhàng:** Cập nhật biểu tượng bánh răng mới cho **Preferences & Settings**; tối ưu trải nghiệm mở cửa sổ mượt mà hơn và sửa một số lỗi nhỏ để app chạy êm ái, để Mochi có chỗ ngủ thật ngon mỗi khi bạn nghỉ tay.
+
+## v2.18.2
+- **Sửa lỗi crash GNOME Shell khi khóa màn hình (`BadWindow` / "Oh no! Something has gone wrong."):**
+  - Bỏ tạo sẵn cửa sổ `shelf` ẩn (`prewarm_shelf_window`) và bỏ `gtk_win.realize()` khi cửa sổ chưa map (chỉ khởi tạo Drop Shelf khi thực sự cần dùng).
+  - Bổ sung `hide_shelf_window_safe` để đóng popup menu GTK3 và tắt `always_on_top` / `visible_on_all_workspaces` trước khi ẩn cửa sổ `shelf`.
+  - Theo dõi tín hiệu khóa màn hình `org.gnome.ScreenSaver.ActiveChanged` trên DBus để tạm dừng quét X11 wiggle và tự động ẩn Drop Shelf an toàn khi khóa máy.
+  - Dùng `pkill -x productivity-suite` trong `install.sh` để dọn sạch process cũ khi nâng cấp.
+
+## v2.18.1
+- **Sửa lỗi mở file từ Spotlight File Search:** Cho phép `open_clipboard_url` mở đường dẫn file/thư mục cục bộ hợp lệ đang tồn tại trên máy thay vì báo `Blocked unsupported URL scheme.`.
+
+## v2.18.0
+- **Drop Shelf (kiểu Dropover):** Lắc nhẹ con trỏ khi đang kéo file, ảnh, link hoặc văn bản để bật khay nổi lưu tạm không cướp focus, ăn theo nền kính mờ Blur My Shell và hỗ trợ kéo thả ngược ra các app Linux qua Native GTK3 Drag-Out.
+- **Tích hợp Asset Studio & Clipboard:** Hỗ trợ kéo ảnh từ Clipboard History / web / PWA (hoặc dán nhanh `Ctrl+V`), nén/convert ảnh, PDF, Word trực tiếp từ menu `⌄` (lưu ngay cạnh file gốc hoặc `~/Downloads` kèm nút mở thư mục chứa file).
+- **Cài đặt Wiggle trong Settings:** Thêm nút bật/tắt `Drop Shelf (Lắc chuột khi kéo)` trong **Settings → General**, đồng bộ 2 chiều với menu trên Drop Shelf.
+
 ## v2.17.3
 - **Mở cửa sổ siêu mượt trên mọi máy Linux:** Chặn timeout 80ms khi đọc HTML/Primary selection từ các app Qt/Electron như Telegram Desktop, cache clipboard vào RAM giúp `get_context_suggestions` phản hồi 0ms, bỏ nén lại PNG trùng lặp và loại bỏ double-refresh khi mở Command Palette.
 - **Mochi (`v2.36.10`) — Giao diện Du Lịch Postcard mới:** Bưu thiếp pixel-art sinh động theo từng địa danh (Phú Quốc, Đà Nẵng, Đà Lạt, Sapa, Tokyo) với cảnh quan chuyển động, Mochi đeo kính râm check-in chụp ảnh, thả tim và mang quà đặc sản về nhà.

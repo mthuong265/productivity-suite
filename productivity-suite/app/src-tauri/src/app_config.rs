@@ -9,6 +9,8 @@ use std::path::PathBuf;
 pub struct AppConfig {
     #[serde(default = "default_true")]
     pub pixel_wave_enabled: bool,
+    #[serde(default = "default_true")]
+    pub wiggle_shelf_enabled: bool,
     #[serde(default = "default_ime")]
     pub default_ime: String, // "en" | "telex" | "vni"
     #[serde(default = "default_ai_provider")]
@@ -51,6 +53,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             pixel_wave_enabled: true,
+            wiggle_shelf_enabled: true,
             default_ime: default_ime(),
             ai_provider: default_ai_provider(),
             ai_base_url: default_ai_base_url(),
@@ -65,6 +68,7 @@ impl Default for AppConfig {
 #[derive(Debug, Clone, Serialize)]
 pub struct AppConfigPublic {
     pub pixel_wave_enabled: bool,
+    pub wiggle_shelf_enabled: bool,
     pub default_ime: String,
     pub ai_provider: String,
     pub ai_base_url: String,
@@ -115,6 +119,7 @@ impl ConfigStore {
         let c = &self.config;
         AppConfigPublic {
             pixel_wave_enabled: c.pixel_wave_enabled,
+            wiggle_shelf_enabled: c.wiggle_shelf_enabled,
             default_ime: c.default_ime.clone(),
             ai_provider: c.ai_provider.clone(),
             ai_base_url: c.ai_base_url.clone(),

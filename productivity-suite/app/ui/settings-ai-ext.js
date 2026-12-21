@@ -226,6 +226,7 @@ export function createSettingsAiExt({
 }) {
   // Settings DOM
   const waveToggle = document.getElementById("cfg-wave-toggle");
+  const wiggleToggle = document.getElementById("cfg-wiggle-toggle");
   const imeSelect = document.getElementById("cfg-ime-select");
   const providerSelect = document.getElementById("cfg-ai-provider");
   const baseUrlInput = document.getElementById("cfg-ai-baseurl");
@@ -661,6 +662,7 @@ export function createSettingsAiExt({
       const cfg = await invoke("get_app_config");
       currentConfig = cfg;
       waveToggle.checked = Boolean(cfg.pixel_wave_enabled);
+      if (wiggleToggle) wiggleToggle.checked = cfg.wiggle_shelf_enabled !== false;
       imeSelect.value = cfg.default_ime || "en";
       providerSelect.value = cfg.ai_provider || "gemini";
       baseUrlInput.value = cfg.ai_base_url || "";
@@ -737,6 +739,7 @@ export function createSettingsAiExt({
     try {
       const saved = await invoke("save_app_config", {
         pixelWaveEnabled: waveToggle.checked,
+        wiggleShelfEnabled: wiggleToggle ? wiggleToggle.checked : true,
         defaultIme: imeSelect.value,
         aiProvider: providerSelect.value,
         aiBaseUrl: baseUrlInput.value.trim(),
@@ -771,6 +774,7 @@ export function createSettingsAiExt({
       // Save unsaved form fields first so Test uses what user just typed
       await invoke("save_app_config", {
         pixelWaveEnabled: waveToggle.checked,
+        wiggleShelfEnabled: wiggleToggle ? wiggleToggle.checked : true,
         defaultIme: imeSelect.value,
         aiProvider: providerSelect.value,
         aiBaseUrl: baseUrlInput.value.trim(),

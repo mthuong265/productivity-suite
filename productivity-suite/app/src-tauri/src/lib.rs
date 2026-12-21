@@ -2,9 +2,11 @@ mod ai_byok;
 mod app_config;
 mod extensions;
 mod notion_sync;
+mod shelf;
 mod sticky_notes;
 mod tab_bridge;
 mod updater;
+mod wiggle_detector;
 
 use ai_byok::AiResponse;
 use app_config::{AppConfig, AppConfigPublic, ConfigStore};
@@ -706,33 +708,9 @@ fn save_reminder_config(
 }
 
 /// Read currently highlighted text from Linux PRIMARY selection (without touching Ctrl+C Clipboard).
-/// Hard-capped at 80ms via `timeout` so an unresponsive X11 app can NEVER delay window open.
 #[cfg(target_os = "linux")]
 fn read_primary_selection_fast() -> Option<String> {
-    let is_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let out = if is_wayland {
-        Command::new("timeout")
-            .args(["-k", "0.05", "0.08", "wl-paste", "--primary", "--no-newline"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-    } else {
-        Command::new("timeout")
-            .args(["-k", "0.05", "0.08", "xclip", "-o", "-selection", "primary"])
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-    }?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if text.len() < 2 {
-        return None;
-    }
-    Some(text.chars().take(8000).collect())
+    core_clipboard::read_primary_selection_fast()
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -758,9 +736,22 @@ fn get_app_config(state: State<'_, AppState>) -> AppConfigPublic {
         .unwrap_or_else(|_| ConfigStore::load_or_new(app_config::default_config_path()).get_public())
 }
 
+pub(crate) fn set_wiggle_setting_persisted(app: &AppHandle, enabled: bool) {
+    app.state::<shelf::ShelfState>()
+        .wiggle_enabled
+        .store(enabled, Ordering::Relaxed);
+    if let Ok(mut store) = app.state::<AppState>().config.lock() {
+        let mut next = store.get();
+        next.wiggle_shelf_enabled = enabled;
+        let _ = store.update(next);
+    }
+}
+
 #[tauri::command]
 fn save_app_config(
+    app: AppHandle,
     pixel_wave_enabled: bool,
+    wiggle_shelf_enabled: Option<bool>,
     default_ime: String,
     ai_provider: String,
     ai_base_url: String,
@@ -775,6 +766,7 @@ fn save_app_config(
         .lock()
         .map_err(|_| "Config store lock failed.".to_string())?;
     let existing = store.get();
+    let resolved_wiggle = wiggle_shelf_enabled.unwrap_or(existing.wiggle_shelf_enabled);
     let resolved_key = ai_api_key
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
@@ -789,6 +781,7 @@ fn save_app_config(
     };
     let next = AppConfig {
         pixel_wave_enabled,
+        wiggle_shelf_enabled: resolved_wiggle,
         default_ime: ime,
         ai_provider: ai_provider.trim().to_string(),
         ai_base_url: ai_base_url.trim().to_string(),
@@ -797,6 +790,9 @@ fn save_app_config(
         ai_system_prompt: ai_system_prompt.trim().to_string(),
         update_repo: resolved_repo,
     };
+    app.state::<shelf::ShelfState>()
+        .wiggle_enabled
+        .store(resolved_wiggle, Ordering::Relaxed);
     Ok(store.update(next))
 }
 
@@ -1809,10 +1805,11 @@ fn minify_clipboard_json(text: Option<String>) -> Result<String, String> {
 fn open_clipboard_url(url: String, app: AppHandle) -> Result<String, String> {
     let trimmed = url.trim();
     let lower = trimmed.to_ascii_lowercase();
-    if !(lower.starts_with("https://")
+    let is_web_or_mail = lower.starts_with("https://")
         || lower.starts_with("http://")
-        || lower.starts_with("mailto:"))
-    {
+        || lower.starts_with("mailto:");
+    let is_local_path = trimmed.starts_with('/') && std::path::Path::new(trimmed).exists();
+    if !is_web_or_mail && !is_local_path {
         return Err("Blocked unsupported URL scheme.".to_string());
     }
     Command::new("xdg-open")
@@ -1992,7 +1989,7 @@ fn copy_history_item(
     Ok("Copied to clipboard.".to_string())
 }
 
-fn base64_encode_bytes(input: &[u8]) -> String {
+pub(crate) fn base64_encode_bytes(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -2008,7 +2005,7 @@ fn base64_encode_bytes(input: &[u8]) -> String {
     out
 }
 
-fn generate_file_thumbnail_data_url(path_str: &str) -> Option<String> {
+pub(crate) fn generate_file_thumbnail_data_url(path_str: &str) -> Option<String> {
     let path = PathBuf::from(path_str);
     if !path.is_file() {
         return None;
@@ -2141,7 +2138,7 @@ fn get_history_image_data_url(id: u64, state: State<'_, AppState>) -> Option<Str
     Some(format!("data:image/png;base64,{}", base64_encode_bytes(&bytes)))
 }
 
-fn base64_decode_bytes(input: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn base64_decode_bytes(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
     let mut buf: u32 = 0;
     let mut bits: u32 = 0;
@@ -2927,7 +2924,7 @@ fn position_on_cursor_monitor(win: &tauri::WebviewWindow) {
 
 /// Extract the X11 window ID from a Tauri WebviewWindow on Linux.
 #[cfg(target_os = "linux")]
-fn get_x11_window_id(win: &tauri::WebviewWindow) -> Option<u32> {
+pub(crate) fn get_x11_window_id(win: &tauri::WebviewWindow) -> Option<u32> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     let handle = win.window_handle().ok()?;
     match handle.as_raw() {
@@ -3283,7 +3280,7 @@ fn schedule_linux_focus_grab(app: &AppHandle, win: &tauri::WebviewWindow, _event
                 activate_x11_window_by_id(xid);
                 if idx >= 1 && !is_x11_window_focused(xid) {
                     let _ = Command::new("timeout")
-                        .args(["-k", "0.05", "0.15", "xdotool", "windowactivate", &xid.to_string()])
+                        .args(["-k", "0.05", "0.5", "xdotool", "windowactivate", &xid.to_string()])
                         .stdin(Stdio::null())
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -3700,16 +3697,27 @@ fn start_clipboard_watcher(
     app_handle: AppHandle,
     history: Arc<Mutex<HistoryStore>>,
     latest_clipboard: Arc<Mutex<Option<core_clipboard::ClipboardSnapshot>>>,
+    screen_locked: Arc<AtomicBool>,
+    unlock_grace_until_ms: Arc<AtomicU64>,
 ) {
     std::thread::spawn(move || {
         let mut ignored_sensitive_text: Option<String> = None;
         let mut ignored_sensitive_img: Option<(usize, usize, usize)> = None;
         let mut last_raw_img_sig: Option<(usize, usize, u64)> = None;
+        let mut last_plain: Option<String> = None;
+        let mut last_html: Option<String> = None;
         loop {
             std::thread::sleep(Duration::from_millis(800));
+            if screen_locked.load(Ordering::Relaxed)
+                || now_millis() < unlock_grace_until_ms.load(Ordering::Relaxed)
+            {
+                continue;
+            }
             let mut changed = false;
 
             if let Ok(Some(img)) = core_clipboard::read_clipboard_image_if_new(&mut last_raw_img_sig) {
+                last_plain = None;
+                last_html = None;
                 let sig = (img.png_bytes.len(), img.width, img.height);
                 let source = get_active_window_app_name();
                 if is_sensitive_source_app(source.as_deref()) {
@@ -3730,8 +3738,17 @@ fn start_clipboard_watcher(
                     }
                 }
             } else if last_raw_img_sig.is_none() {
-                if let Ok(snap) = core_clipboard::read_clipboard() {
-                    if !snap.plain.trim().is_empty() {
+                if let Ok(plain) = core_clipboard::read_clipboard_plain_only() {
+                    if !plain.trim().is_empty() {
+                        let html = if last_plain.as_deref() == Some(plain.as_str()) {
+                            last_html.clone()
+                        } else {
+                            let h = core_clipboard::read_clipboard_html_only();
+                            last_plain = Some(plain.clone());
+                            last_html = h.clone();
+                            h
+                        };
+                        let snap = core_clipboard::ClipboardSnapshot { html, plain };
                         let source = get_active_window_app_name();
                         if is_sensitive_source_app(source.as_deref()) {
                             ignored_sensitive_text = Some(snap.plain);
@@ -3750,8 +3767,12 @@ fn start_clipboard_watcher(
                                 changed = store.record_with_source(snap.plain, snap.html, source);
                             }
                         }
-                    } else if let Ok(mut lc) = latest_clipboard.lock() {
-                        *lc = None;
+                    } else {
+                        last_plain = None;
+                        last_html = None;
+                        if let Ok(mut lc) = latest_clipboard.lock() {
+                            *lc = None;
+                        }
                     }
                 }
             }
@@ -3880,6 +3901,7 @@ fn start_toggle_socket_listener(app_handle: AppHandle) {
                     }
                     "scratchpad" => toggle_window_on_view(&handle, "scratchpad"),
                     "translate" => toggle_window_on_view(&handle, "translate"),
+                    "shelf" => shelf::open_shelf_center(&handle),
                     _ => toggle_main_window(&handle),
                 }
             });
@@ -3933,6 +3955,8 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
         MenuItem::with_id(app, "history", "Clipboard History", true, None::<&str>)?;
     let dropzone_item =
         MenuItem::with_id(app, "dropzone", "Markdown Dropzone", true, None::<&str>)?;
+    let shelf_item =
+        MenuItem::with_id(app, "shelf", "Drop Shelf", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
@@ -3942,6 +3966,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             &sticky_item,
             &history_item,
             &dropzone_item,
+            &shelf_item,
             &sep,
             &quit_item,
         ],
@@ -3962,6 +3987,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             "sticky" => show_window_on_view(app, "sticky"),
             "history" => show_window_on_view(app, "history"),
             "dropzone" => show_window_on_view(app, "drop"),
+            "shelf" => shelf::open_shelf_center(app),
             "quit" => app.exit(0),
             _ => {}
         })
@@ -4506,13 +4532,22 @@ pub fn run() {
             dict_cache: Arc::new(Mutex::new(HashMap::new())),
             history: history_store,
             sticky: sticky_store,
-            config: config_store,
+            config: Arc::clone(&config_store),
             usage: Arc::new(Mutex::new(UsageStore::load_or_new(core_context::default_usage_path()))),
             tab_bridge,
             core_engine: core_engine_store,
             latest_clipboard: latest_clipboard_store,
         })
         .manage(PickingGuard(AtomicBool::new(false)))
+        .manage({
+            let st = shelf::ShelfState::new();
+            let initial_wiggle = config_store
+                .lock()
+                .map(|c| c.get().wiggle_shelf_enabled)
+                .unwrap_or(true);
+            st.wiggle_enabled.store(initial_wiggle, Ordering::Relaxed);
+            st
+        })
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
@@ -4532,14 +4567,50 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             start_toggle_socket_listener(app.handle().clone());
             bridge_for_server.start_server();
-            start_clipboard_watcher(app.handle().clone(), watcher_history, watcher_latest_clipboard);
+            let shelf_state = app.state::<shelf::ShelfState>();
+            let screen_locked = shelf_state.screen_locked.clone();
+            let unlock_grace_until_ms = shelf_state.unlock_grace_until_ms.clone();
+            start_clipboard_watcher(
+                app.handle().clone(),
+                watcher_history,
+                watcher_latest_clipboard,
+                screen_locked.clone(),
+                unlock_grace_until_ms.clone(),
+            );
             start_reminder_scheduler(app.handle().clone(), reminder_sticky);
             start_notion_auto_sync(app.handle().clone(), notion_sticky);
             start_core_heartbeat(app.handle().clone(), heartbeat_engine);
+            shelf::cleanup_old_temp_files();
+            #[cfg(target_os = "linux")]
+            {
+                let wiggle_flag = shelf_state.wiggle_enabled.clone();
+                wiggle_detector::start_screen_lock_monitor(
+                    app.handle().clone(),
+                    screen_locked.clone(),
+                    unlock_grace_until_ms.clone(),
+                );
+                wiggle_detector::start_wiggle_detector(
+                    app.handle().clone(),
+                    wiggle_flag,
+                    screen_locked,
+                    unlock_grace_until_ms,
+                );
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
             let label = window.label().to_string();
+            if label == "shelf" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    if let Some(wv) = window.app_handle().get_webview_window("shelf") {
+                        shelf::hide_shelf_window_safe(&wv);
+                    } else {
+                        let _ = window.hide();
+                    }
+                }
+                return;
+            }
             if label != "main" {
                 if let WindowEvent::CloseRequested { .. } = event {
                     if label.starts_with("ext-float-") {
@@ -4703,6 +4774,22 @@ pub fn run() {
             core_list_missed_reqs,
             core_get_kpi_summary,
             core_get_db_path,
+            shelf::shelf_open,
+            shelf::shelf_hide,
+            shelf::shelf_list_items,
+            shelf::shelf_add_paths,
+            shelf::shelf_add_text_or_url,
+            shelf::shelf_add_image_data_url,
+            shelf::shelf_add_from_clipboard,
+            shelf::shelf_remove_item,
+            shelf::shelf_clear,
+            shelf::shelf_get_item_preview_data_url,
+            shelf::shelf_copy_item,
+            shelf::shelf_open_item,
+            shelf::shelf_get_wiggle_enabled,
+            shelf::shelf_set_wiggle_enabled,
+            shelf::shelf_start_drag_out,
+            shelf::shelf_popup_menu,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Productivity Suite");
