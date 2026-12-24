@@ -2888,8 +2888,48 @@ fn active_cursor_monitor(win: &tauri::WebviewWindow) -> Option<tauri::Monitor> {
         .or_else(|| win.primary_monitor().ok().flatten())
 }
 
+#[cfg(target_os = "linux")]
+fn get_gnome_wayland_cursor_position() -> Option<(f64, f64)> {
+    let is_wayland_gnome = std::env::var("XDG_SESSION_TYPE")
+        .map(|v| v.eq_ignore_ascii_case("wayland"))
+        .unwrap_or(false)
+        && std::env::var("XDG_CURRENT_DESKTOP")
+            .map(|v| v.to_lowercase().contains("gnome"))
+            .unwrap_or(false);
+    if !is_wayland_gnome {
+        return None;
+    }
+    let conn = gtk::gio::bus_get_sync(
+        gtk::gio::BusType::Session,
+        gtk::gio::Cancellable::NONE,
+    )
+    .ok()?;
+    let reply = conn
+        .call_sync(
+            Some("org.gnome.Shell"),
+            "/com/thuongbm/ProductivitySuite/Wiggle",
+            "com.thuongbm.ProductivitySuite.Wiggle",
+            "GetCursorPosition",
+            None,
+            Some(gtk::glib::VariantTy::new("(ii)").ok()?),
+            gtk::gio::DBusCallFlags::NONE,
+            120,
+            gtk::gio::Cancellable::NONE,
+        )
+        .ok()?;
+    let x = reply.child_value(0).get::<i32>()? as f64;
+    let y = reply.child_value(1).get::<i32>()? as f64;
+    Some((x, y))
+}
+
 fn position_on_cursor_monitor(win: &tauri::WebviewWindow) {
-    let Ok(cursor) = win.cursor_position() else {
+    #[cfg(target_os = "linux")]
+    let cursor = get_gnome_wayland_cursor_position()
+        .or_else(|| win.cursor_position().ok().map(|p| (p.x, p.y)));
+    #[cfg(not(target_os = "linux"))]
+    let cursor = win.cursor_position().ok().map(|p| (p.x, p.y));
+
+    let Some((cursor_x, cursor_y)) = cursor else {
         let _ = win.center();
         return;
     };
@@ -2908,7 +2948,7 @@ fn position_on_cursor_monitor(win: &tauri::WebviewWindow) {
         let y0 = pos.y as f64;
         let x1 = x0 + size.width as f64;
         let y1 = y0 + size.height as f64;
-        cursor.x >= x0 && cursor.x < x1 && cursor.y >= y0 && cursor.y < y1
+        cursor_x >= x0 && cursor_x < x1 && cursor_y >= y0 && cursor_y < y1
     });
 
     if let Some(mon) = target {
@@ -2995,7 +3035,7 @@ fn configure_pip_linux_window(win: &tauri::WebviewWindow) {
                     let _ = conn.delete_property(xid, r.atom);
                 }
             }
-            let _ = conn.flush();
+            let _ = conn.sync();
         }
     }
 }
@@ -4113,33 +4153,13 @@ fn sanitize_window_label(raw: &str) -> String {
     }
 }
 
-#[tauri::command]
-async fn open_floating_extension(ext_id: String, app: AppHandle) -> Result<String, String> {
-    let list = tauri::async_runtime::spawn_blocking(extensions::list_extensions)
-        .await
-        .map_err(|e| format!("Failed to list extensions: {e}"))?;
-
-    let ext = list
-        .into_iter()
-        .find(|e| e.id == ext_id || e.manifest_id == ext_id)
-        .ok_or_else(|| format!("Extension '{ext_id}' not found."))?;
-
-    if ext.mode != "webview" {
-        return Err("Only Level 2 Webview extensions support floating PiP mode.".to_string());
-    }
-    if !ext.floating.enabled {
-        return Err("Floating mode is disabled by this extension's manifest.".to_string());
-    }
-
+fn build_floating_extension_window(app: &AppHandle, ext: &extensions::UserExtension) -> Result<String, String> {
     let label = format!("ext-float-{}", sanitize_window_label(&ext.id));
 
     if let Some(existing) = app.get_webview_window(&label) {
         let _ = existing.unminimize();
         let _ = existing.show();
         let _ = existing.set_focus();
-        if let Some(main_win) = app.get_webview_window("main") {
-            hide_main_window_clean(&app, &main_win);
-        }
         return Ok("Focused floating window".to_string());
     }
 
@@ -4181,7 +4201,7 @@ async fn open_floating_extension(ext_id: String, app: AppHandle) -> Result<Strin
     }
     let url = tauri::WebviewUrl::App(query_str.into());
 
-    let mut builder = tauri::WebviewWindowBuilder::new(&app, &label, url)
+    let mut builder = tauri::WebviewWindowBuilder::new(app, &label, url)
         .title(&ext.title)
         .visible(false)
         .decorations(false)
@@ -4208,11 +4228,62 @@ async fn open_floating_extension(ext_id: String, app: AppHandle) -> Result<Strin
 
     let _ = pip_win.show();
 
-    if let Some(main_win) = app.get_webview_window("main") {
-        hide_main_window_clean(&app, &main_win);
+    Ok(format!("Opened floating PiP for {}", ext.title))
+}
+
+#[tauri::command]
+async fn open_floating_extension(ext_id: String, app: AppHandle) -> Result<String, String> {
+    let list = tauri::async_runtime::spawn_blocking(extensions::list_extensions)
+        .await
+        .map_err(|e| format!("Failed to list extensions: {e}"))?;
+
+    let ext = list
+        .into_iter()
+        .find(|e| e.id == ext_id || e.manifest_id == ext_id)
+        .ok_or_else(|| format!("Extension '{ext_id}' not found."))?;
+
+    if ext.mode != "webview" {
+        return Err("Only Level 2 Webview extensions support floating PiP mode.".to_string());
+    }
+    if !ext.floating.enabled {
+        return Err("Floating mode is disabled by this extension's manifest.".to_string());
     }
 
-    Ok(format!("Opened floating PiP for {}", ext.title))
+    // On Linux, spawn each floating extension in an isolated child process with its own
+    // prgname/WM_CLASS ("productivity-suite-pip") so compositor effects like Blur my Shell
+    // never bleed onto floating widgets. Reap child on a background thread to avoid zombies.
+    #[cfg(target_os = "linux")]
+    {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Failed to locate executable: {e}"))?;
+        let mut child = std::process::Command::new(exe)
+            .args(["--float-window", &ext.id])
+            .env("RESOURCE_NAME", "productivity-suite-pip")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to spawn floating window process: {e}"))?;
+
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+
+        if let Some(main_win) = app.get_webview_window("main") {
+            hide_main_window_clean(&app, &main_win);
+        }
+
+        return Ok(format!("Opened floating PiP for {}", ext.title));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let res = build_floating_extension_window(&app, &ext)?;
+        if let Some(main_win) = app.get_webview_window("main") {
+            hide_main_window_clean(&app, &main_win);
+        }
+        Ok(res)
+    }
 }
 
 #[tauri::command]
@@ -4494,8 +4565,20 @@ fn start_core_heartbeat(app_handle: AppHandle, engine: Arc<Mutex<core_engine::Co
     });
 }
 
+#[cfg(target_os = "linux")]
+pub fn run_floating_window(ext_id: String) {
+    gtk::glib::set_prgname(Some("productivity-suite-pip"));
+    gtk::glib::set_application_name("Productivity Suite PiP");
+    run_with_mode(Some(ext_id));
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    run_with_mode(None);
+}
+
+fn run_with_mode(floating_ext_id: Option<String>) {
+    let is_floating = floating_ext_id.is_some();
     let history_store = Arc::new(Mutex::new(HistoryStore::load_or_new(
         core_history::default_store_path(),
     )));
@@ -4518,7 +4601,7 @@ pub fn run() {
     let latest_clipboard_store = Arc::new(Mutex::new(None));
     let watcher_latest_clipboard = Arc::clone(&latest_clipboard_store);
 
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default()
         .manage(AppState {
             last_file: Mutex::new(None),
             pending_selection: Mutex::new(None),
@@ -4526,7 +4609,11 @@ pub fn run() {
             keep_open: AtomicBool::new(false),
             last_shown_ms: AtomicU64::new(0),
             show_epoch: AtomicU64::new(0),
-            apps: Arc::new(Mutex::new(mod_launcher::scan_applications())),
+            apps: Arc::new(Mutex::new(if is_floating {
+                Vec::new()
+            } else {
+                mod_launcher::scan_applications()
+            })),
             icon_cache: Arc::new(Mutex::new(HashMap::new())),
             thumb_cache: Arc::new(Mutex::new(HashMap::new())),
             dict_cache: Arc::new(Mutex::new(HashMap::new())),
@@ -4547,8 +4634,10 @@ pub fn run() {
                 .unwrap_or(true);
             st.wiggle_enabled.store(initial_wiggle, Ordering::Relaxed);
             st
-        })
-        .plugin(
+        });
+
+    if !is_floating {
+        builder = builder.plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _shortcut, event| {
                     if event.state() == ShortcutState::Pressed {
@@ -4556,8 +4645,32 @@ pub fn run() {
                     }
                 })
                 .build(),
-        )
+        );
+    }
+
+    let floating_for_setup = floating_ext_id.clone();
+    let mut context = tauri::generate_context!();
+    if is_floating {
+        context.config_mut().app.windows.clear();
+        context.config_mut().identifier = "com.thuongbm.productivity.pip".to_string();
+    }
+
+    builder
         .setup(move |app| {
+            if let Some(ext_id) = floating_for_setup.clone() {
+                let list = extensions::list_extensions();
+                let ext = list
+                    .into_iter()
+                    .find(|e| e.id == ext_id || e.manifest_id == ext_id)
+                    .ok_or_else(|| format!("Extension '{ext_id}' not found."))?;
+                if ext.mode != "webview" || !ext.floating.enabled {
+                    return Err(format!("Extension '{ext_id}' does not support floating PiP mode.").into());
+                }
+                build_floating_extension_window(app.handle(), &ext)
+                    .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+                return Ok(());
+            }
+
             setup_tray(app)?;
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.set_skip_taskbar(true);
@@ -4589,12 +4702,27 @@ pub fn run() {
                     screen_locked.clone(),
                     unlock_grace_until_ms.clone(),
                 );
-                wiggle_detector::start_wiggle_detector(
-                    app.handle().clone(),
-                    wiggle_flag,
-                    screen_locked,
-                    unlock_grace_until_ms,
-                );
+                let is_wayland_gnome = std::env::var("XDG_SESSION_TYPE")
+                    .map(|v| v.eq_ignore_ascii_case("wayland"))
+                    .unwrap_or(false)
+                    && std::env::var("XDG_CURRENT_DESKTOP")
+                        .map(|v| v.to_lowercase().contains("gnome"))
+                        .unwrap_or(false);
+                if is_wayland_gnome {
+                    wiggle_detector::start_wayland_gnome_wiggle_listener(
+                        app.handle().clone(),
+                        wiggle_flag,
+                        screen_locked,
+                        unlock_grace_until_ms,
+                    );
+                } else {
+                    wiggle_detector::start_wiggle_detector(
+                        app.handle().clone(),
+                        wiggle_flag,
+                        screen_locked,
+                        unlock_grace_until_ms,
+                    );
+                }
             }
             Ok(())
         })
@@ -4791,6 +4919,6 @@ pub fn run() {
             shelf::shelf_start_drag_out,
             shelf::shelf_popup_menu,
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running Productivity Suite");
 }

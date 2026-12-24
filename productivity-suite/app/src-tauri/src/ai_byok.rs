@@ -45,9 +45,61 @@ fn chat_completions_url(base_url: &str) -> String {
     }
 }
 
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if s.chars().count() <= max_chars {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max_chars).collect();
+    out.push_str("\n...[truncated]");
+    out
+}
+
+fn extension_matches_prompt(e: &extensions::UserExtension, prompt_lower: &str) -> bool {
+    if prompt_lower.is_empty() {
+        return false;
+    }
+    let id_l = e.id.to_lowercase();
+    let title_l = e.title.to_lowercase();
+    let kw_l = e.keyword.to_lowercase();
+    if prompt_lower.contains(&id_l)
+        || (!kw_l.is_empty() && prompt_lower.contains(&kw_l))
+        || title_l
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w.len() >= 3 && prompt_lower.contains(w))
+    {
+        return true;
+    }
+    if id_l.contains("kpi") || id_l.contains("task") {
+        return ["task", "kpi", "log", "họp", "hop", "est", "act", "project", "dự án", "du an", "sprint", "backlog", "code", "ipms", "sheet"]
+            .iter()
+            .any(|k| prompt_lower.contains(k));
+    }
+    if id_l.contains("pet") || title_l.contains("mochi") {
+        return ["mochi", "pet", "nuôi", "nuoi", "cho ăn", "gacha", "tu tiên", "travel", "du lịch", "focus"]
+            .iter()
+            .any(|k| prompt_lower.contains(k));
+    }
+    if id_l.contains("kanban") {
+        return ["kanban", "todo", "doing", "done", "board"]
+            .iter()
+            .any(|k| prompt_lower.contains(k));
+    }
+    if id_l.contains("converter") {
+        return ["convert", "compress", "nén", "nen", "pdf", "docx", "png", "webp", "svg"]
+            .iter()
+            .any(|k| prompt_lower.contains(k));
+    }
+    false
+}
+
 /// Extensible Tool Registry: built-in Productivity Suite capabilities + dynamically discovered User Extensions.
 fn build_tool_definitions() -> Value {
+    build_tool_definitions_for_prompt("")
+}
+
+fn build_tool_definitions_for_prompt(prompt_hint: &str) -> Value {
     let ext_list = extensions::list_extensions();
+    let prompt_lower = prompt_hint.to_lowercase();
     let ext_desc = if ext_list.is_empty() {
         "Run a user extension script by id.".to_string()
     } else {
@@ -57,9 +109,10 @@ fn build_tool_definitions() -> Value {
             .map(|e| {
                 let mut s = format!("{} ({})", e.id, e.title);
                 if !e.description.is_empty() {
-                    s.push_str(&format!(": {}", e.description));
+                    let short_desc = truncate_chars(&e.description, 160);
+                    s.push_str(&format!(": {short_desc}"));
                 }
-                if !e.ai_hint.is_empty() {
+                if !e.ai_hint.is_empty() && extension_matches_prompt(e, &prompt_lower) {
                     s.push_str(&format!(" | Usage: {}", e.ai_hint));
                 }
                 s
@@ -697,18 +750,28 @@ fn execute_tool_call(
                 Ok(res) => {
                     actions_log.push(format!("Ran extension: {}", res.title));
                     if let Some(tbl) = res.table {
+                        let total_rows = tbl.rows.len();
+                        let rows_capped: Vec<_> = tbl.rows.into_iter().take(30).collect();
                         json!({
                             "ok": true,
                             "kind": "table",
                             "title": res.title,
                             "summary": tbl.summary,
                             "columns": tbl.columns,
-                            "rows": tbl.rows,
-                            "text": res.text
+                            "total_rows": total_rows,
+                            "rows": rows_capped,
+                            "text": truncate_chars(&res.text, 4000)
                         })
                         .to_string()
                     } else {
-                        json!({ "ok": true, "kind": res.kind, "text": res.text, "items": res.items }).to_string()
+                        let items_capped: Vec<_> = res.items.into_iter().take(25).collect();
+                        json!({
+                            "ok": true,
+                            "kind": res.kind,
+                            "text": truncate_chars(&res.text, 4000),
+                            "items": items_capped
+                        })
+                        .to_string()
                     }
                 }
                 Err(e) => json!({ "ok": false, "error": e }).to_string(),
@@ -720,11 +783,23 @@ fn execute_tool_call(
 
 fn call_llm(cfg: &AppConfig, payload: &Value) -> Result<Value, String> {
     let url = chat_completions_url(&cfg.ai_base_url);
+    let mut owned_payload: Option<Value> = None;
+    let is_nvidia_nemotron = cfg.ai_base_url.to_lowercase().contains("integrate.api.nvidia.com")
+        && cfg.ai_model.to_lowercase().contains("nemotron");
+    if is_nvidia_nemotron && payload.get("chat_template_kwargs").is_none() {
+        let mut p = payload.clone();
+        p["chat_template_kwargs"] = json!({ "enable_thinking": false });
+        owned_payload = Some(p);
+    }
+    let body_payload = owned_payload.as_ref().unwrap_or(payload);
+
     let mut cmd = Command::new("curl");
     cmd.args([
         "-sS",
+        "--connect-timeout",
+        "10",
         "--max-time",
-        "45",
+        "90",
         "-X",
         "POST",
         "-H",
@@ -747,7 +822,7 @@ fn call_llm(cfg: &AppConfig, payload: &Value) -> Result<Value, String> {
         .map_err(|e| format!("Failed to invoke curl for AI request: {e}"))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        let bytes = serde_json::to_vec(payload).map_err(|e| format!("JSON encode error: {e}"))?;
+        let bytes = serde_json::to_vec(body_payload).map_err(|e| format!("JSON encode error: {e}"))?;
         let _ = stdin.write_all(&bytes);
     }
 
@@ -907,7 +982,7 @@ pub fn ask_ai(
     };
     let system_prompt = if tool_ctx.is_some() {
         format!(
-            "{base_sys}{date_ctx} You can directly operate Productivity Suite using the provided tools (web_search via DuckDuckGo for live web info, create/list sticky notes with reminders, set daily reminder, sync Notion, search clipboard, copy text, open views, run user extensions). Use web_search whenever the user asks for recent news, prices, weather, versions, or facts needing live web lookup. Always answer in clear, natural conversational language matching the user's language (never dump raw JSON, raw search snippets, or long raw URLs). When asked to perform an app action or log tasks to a user extension, call the tool(s) immediately."
+            "{base_sys} You can directly operate Productivity Suite using the provided tools (web_search via DuckDuckGo for live web info, create/list sticky notes with reminders, set daily reminder, sync Notion, search clipboard, copy text, open views, run user extensions). Use web_search whenever the user asks for recent news, prices, weather, versions, or facts needing live web lookup. Always answer in clear, natural conversational language matching the user's language (never dump raw JSON, raw search snippets, or long raw URLs). When asked to perform an app action or log tasks to a user extension, call the tool(s) immediately.{date_ctx}"
         )
     } else {
         format!("{base_sys}{date_ctx}")
@@ -916,7 +991,7 @@ pub fn ask_ai(
     let started = Instant::now();
     let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
     if let Some(prev) = history {
-        let start_idx = prev.len().saturating_sub(16);
+        let start_idx = prev.len().saturating_sub(8);
         for m in &prev[start_idx..] {
             let r = if m.role == "assistant" { "assistant" } else { "user" };
             let c = m.content.trim();
@@ -927,7 +1002,14 @@ pub fn ask_ai(
     }
     messages.push(json!({ "role": "user", "content": user_content }));
 
-    let tools = tool_ctx.map(|_| build_tool_definitions());
+    let mut prompt_for_hints = user_content.clone();
+    if let Some(prev) = history {
+        if let Some(last_user) = prev.iter().rev().find(|m| m.role == "user") {
+            prompt_for_hints.push(' ');
+            prompt_for_hints.push_str(&last_user.content);
+        }
+    }
+    let tools = tool_ctx.map(|_| build_tool_definitions_for_prompt(&prompt_for_hints));
     let mut actions_log: Vec<String> = Vec::new();
     let mut tool_outputs: Vec<String> = Vec::new();
     let mut navigate_to: Option<String> = None;
@@ -1084,6 +1166,15 @@ mod tests {
         assert_eq!(arr[0]["function"]["name"], "create_sticky_note");
         assert!(arr.iter().any(|t| t["function"]["name"] == "web_search"));
         assert!(arr.iter().any(|t| t["function"]["name"] == "run_user_extension"));
+    }
+
+    #[test]
+    fn truncates_text_utf8_safely() {
+        let s = "Xin chào thế giới tiếng Việt";
+        let out = truncate_chars(s, 8);
+        assert!(out.starts_with("Xin chào"));
+        assert!(out.ends_with("[truncated]"));
+        assert_eq!(truncate_chars("short", 10), "short");
     }
 
     #[test]

@@ -194,12 +194,15 @@ fn configure_shelf_linux_window(win: &tauri::WebviewWindow, app: &AppHandle) {
             gtk::TargetEntry::new("image/jpeg", gtk::TargetFlags::empty(), 2),
             gtk::TargetEntry::new("image/webp", gtk::TargetFlags::empty(), 5),
             gtk::TargetEntry::new("text/uri-list", gtk::TargetFlags::empty(), 0),
+            gtk::TargetEntry::new("application/x-moz-file-promise-url", gtk::TargetFlags::empty(), 7),
+            gtk::TargetEntry::new("text/x-moz-url", gtk::TargetFlags::empty(), 6),
             gtk::TargetEntry::new("text/html", gtk::TargetFlags::empty(), 3),
+            gtk::TargetEntry::new("text/plain;charset=utf-8", gtk::TargetFlags::empty(), 4),
             gtk::TargetEntry::new("UTF8_STRING", gtk::TargetFlags::empty(), 4),
             gtk::TargetEntry::new("text/plain", gtk::TargetFlags::empty(), 4),
         ];
         widget.drag_dest_set(
-            gtk::DestDefaults::ALL,
+            gtk::DestDefaults::MOTION | gtk::DestDefaults::HIGHLIGHT,
             &targets,
             gtk::gdk::DragAction::COPY | gtk::gdk::DragAction::MOVE | gtk::gdk::DragAction::LINK,
         );
@@ -207,9 +210,15 @@ fn configure_shelf_linux_window(win: &tauri::WebviewWindow, app: &AppHandle) {
         let hovered_motion = Arc::new(AtomicBool::new(false));
         let hovered_leave = hovered_motion.clone();
         let hovered_drop = hovered_motion.clone();
+        let diag_tried: std::rc::Rc<std::cell::RefCell<std::collections::HashSet<String>>> =
+            std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashSet::new()));
+        let diag_reset_motion = diag_tried.clone();
+        let diag_reset_leave = diag_tried.clone();
+        let diag_drop = diag_tried.clone();
 
         widget.connect_drag_motion(move |_w, _ctx, _x, _y, _time| {
             if !hovered_motion.swap(true, Ordering::SeqCst) {
+                diag_reset_motion.borrow_mut().clear();
                 let _ = app_motion.emit("shelf-drag-hover", true);
             }
             true
@@ -217,30 +226,73 @@ fn configure_shelf_linux_window(win: &tauri::WebviewWindow, app: &AppHandle) {
 
         widget.connect_drag_leave(move |_w, _ctx, _time| {
             if hovered_leave.swap(false, Ordering::SeqCst) {
+                diag_reset_leave.borrow_mut().clear();
                 let _ = app_leave.emit("shelf-drag-hover", false);
             }
         });
 
-        widget.connect_drag_data_received(move |_w, ctx, _x, _y, sel, info, time| {
+        widget.connect_drag_drop(move |w, ctx, _x, _y, time| {
+            diag_drop.borrow_mut().clear();
+            let offered = ctx.list_targets();
+            let has_moz = offered.iter().any(|a| a.name().as_str() == "text/x-moz-url");
+            // Prefer raw image bytes for native/X11 apps (Telegram, Qt, etc.).
+            // For Firefox (offers text/x-moz-url), try text/x-moz-url first since
+            // Wayland->XWayland often returns 0 bytes for image/png and text/html.
+            let priority: &[&str] = if has_moz {
+                &[
+                    "application/x-moz-file-promise-url",
+                    "text/html",
+                    "text/x-moz-url",
+                    "text/uri-list",
+                    "UTF8_STRING",
+                    "text/plain",
+                    "image/png",
+                ]
+            } else {
+                &[
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                    "text/uri-list",
+                    "text/html",
+                    "UTF8_STRING",
+                    "text/plain",
+                ]
+            };
+            let picked = priority
+                .iter()
+                .find_map(|wanted| offered.iter().find(|a| a.name().as_str() == *wanted).cloned());
+            if let Some(atom) = picked {
+                diag_drop.borrow_mut().insert(atom.name().to_string());
+                w.drag_get_data(ctx, &atom, time);
+                return true;
+            }
+            false
+        });
+
+        widget.connect_drag_data_received(move |w, ctx, _x, _y, sel, _info, time| {
             if hovered_drop.swap(false, Ordering::SeqCst) {
                 let _ = app_drop.emit("shelf-drag-hover", false);
             }
 
-            let payload: Option<DroppedPayload> = match info {
-                1 | 2 | 5 => {
-                    let raw = sel.data();
+            let target_name = sel.target().name().to_string();
+            let raw = sel.data();
+            diag_tried.borrow_mut().insert(target_name.clone());
+
+            let payload: Option<DroppedPayload> = match target_name.as_str() {
+                "image/png" | "image/jpeg" | "image/webp" => {
                     if raw.is_empty() {
                         None
                     } else {
-                        let ext = match info {
-                            2 => "jpg",
-                            5 => "webp",
+                        let ext = match target_name.as_str() {
+                            "image/jpeg" => "jpg",
+                            "image/webp" => "webp",
                             _ => "png",
                         };
                         Some(DroppedPayload::RawImage(raw, ext))
                     }
                 }
-                0 => {
+                "text/uri-list" => {
                     let uris = sel.uris();
                     if !uris.is_empty() {
                         let joined = uris
@@ -253,19 +305,63 @@ fn configure_shelf_linux_window(win: &tauri::WebviewWindow, app: &AppHandle) {
                         sel.text().map(|t| DroppedPayload::TextOrUris(t.to_string()))
                     }
                 }
-                3 => {
+                "text/html" => {
                     let html = sel
                         .text()
                         .map(|s| s.to_string())
-                        .unwrap_or_else(|| String::from_utf8_lossy(&sel.data()).into_owned());
+                        .unwrap_or_else(|| String::from_utf8_lossy(&raw).into_owned());
                     if html.trim().is_empty() {
                         None
                     } else {
                         Some(DroppedPayload::Html(html))
                     }
                 }
+                "application/x-moz-file-promise-url" | "text/x-moz-url" => {
+                    let url_str = decode_moz_utf16_or_utf8(&raw)
+                        .or_else(|| sel.text().map(|t| t.to_string()));
+                    match url_str {
+                        Some(u) if !u.trim().is_empty() => {
+                            let first_line = u.lines().next().unwrap_or("").trim().trim_matches('\0');
+                            if first_line.is_empty() {
+                                None
+                            } else {
+                                Some(DroppedPayload::TextOrUris(first_line.to_string()))
+                            }
+                        }
+                        _ => None,
+                    }
+                }
                 _ => sel.text().map(|t| DroppedPayload::TextOrUris(t.to_string())),
             };
+
+            if payload.is_none() {
+                const FALLBACKS: &[&str] = &[
+                    "application/x-moz-file-promise-url",
+                    "text/html",
+                    "text/x-moz-url",
+                    "text/uri-list",
+                    "text/plain;charset=utf-8",
+                    "UTF8_STRING",
+                    "text/plain",
+                ];
+                let offered = ctx.list_targets();
+                let next_atom = FALLBACKS.iter().find_map(|wanted| {
+                    if diag_tried.borrow().contains(*wanted) {
+                        return None;
+                    }
+                    offered
+                        .iter()
+                        .find(|a| a.name().as_str() == *wanted)
+                        .cloned()
+                });
+                if let Some(atom) = next_atom {
+                    diag_tried.borrow_mut().insert(atom.name().to_string());
+                    w.drag_get_data(ctx, &atom, time);
+                    return;
+                }
+            }
+
+            diag_tried.borrow_mut().clear();
 
             // Release OS drag-drop immediately so the cursor never freezes or stutters.
             ctx.drag_finish(payload.is_some(), false, time);
@@ -510,6 +606,27 @@ pub fn shelf_add_paths(
         .lock()
         .map_err(|_| "Shelf state lock failed.".to_string())?;
     Ok(items.clone())
+}
+
+fn decode_moz_utf16_or_utf8(raw: &[u8]) -> Option<String> {
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+        let u16s: Vec<u16> = raw[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&u16s).trim_matches('\0').to_string());
+    }
+    if raw.len() >= 4 && raw.iter().skip(1).step_by(2).take(12).filter(|&&b| b == 0).count() >= 6 {
+        let u16s: Vec<u16> = raw
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return Some(String::from_utf16_lossy(&u16s).trim_matches('\0').to_string());
+    }
+    Some(String::from_utf8_lossy(raw).trim_matches('\0').to_string())
 }
 
 pub fn extract_img_src_from_html(html: &str) -> Option<String> {
@@ -1624,6 +1741,22 @@ mod tests {
         assert_eq!(
             urlencoding_decode_lossy("/home/user/My%20Docs/test%201.png"),
             "/home/user/My Docs/test 1.png"
+        );
+    }
+
+    #[test]
+    fn test_decode_moz_utf16_or_utf8() {
+        let utf16_bytes: Vec<u8> = "https://scontent.example/a.jpg\nTitle"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        assert_eq!(
+            decode_moz_utf16_or_utf8(&utf16_bytes).as_deref(),
+            Some("https://scontent.example/a.jpg\nTitle")
+        );
+        assert_eq!(
+            decode_moz_utf16_or_utf8(b"https://scontent.example/b.png").as_deref(),
+            Some("https://scontent.example/b.png")
         );
     }
 

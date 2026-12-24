@@ -1,0 +1,7 @@
+{
+  "uuid": "productivity-suite-wiggle@local",
+  "name": "Productivity Suite Wiggle Bridge",
+  "description": "Emits global pointer drag-wiggle DBus signals on GNOME Wayland so Productivity Suite Drop Shelf works natively without root/input group permissions.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "version": 1
+}

@@ -355,6 +355,74 @@ pub fn start_wiggle_detector(
         });
 }
 
+/// Listen for GNOME Wayland pointer-wiggle DBus signals emitted by the
+/// `productivity-suite-wiggle@local` Shell extension so Drop Shelf works natively
+/// on Wayland without root/`input` group permissions.
+#[cfg(target_os = "linux")]
+pub fn start_wayland_gnome_wiggle_listener(
+    app: AppHandle,
+    enabled: Arc<AtomicBool>,
+    screen_locked: Arc<AtomicBool>,
+    unlock_grace_until_ms: Arc<AtomicU64>,
+) {
+    let app_main = app.clone();
+    let _ = app_main.run_on_main_thread(move || {
+        let Ok(conn) = gtk::gio::bus_get_sync(
+            gtk::gio::BusType::Session,
+            gtk::gio::Cancellable::NONE,
+        ) else {
+            return;
+        };
+
+        let triggered_in_drag = Arc::new(AtomicBool::new(false));
+        let app_trig = app.clone();
+        let enabled_trig = enabled.clone();
+        let locked_trig = screen_locked.clone();
+        let grace_trig = unlock_grace_until_ms.clone();
+        let trig_flag = triggered_in_drag.clone();
+
+        let sub_trigger = conn.subscribe_to_signal(
+            None,
+            Some("com.thuongbm.ProductivitySuite.Wiggle"),
+            Some("WiggleTriggered"),
+            Some("/com/thuongbm/ProductivitySuite/Wiggle"),
+            None,
+            gtk::gio::DBusSignalFlags::NONE,
+            move |signal_ref| {
+                if !enabled_trig.load(Ordering::Relaxed)
+                    || locked_trig.load(Ordering::Relaxed)
+                    || now_millis() < grace_trig.load(Ordering::Relaxed)
+                {
+                    return;
+                }
+                let x = signal_ref.parameters.child_value(0).get::<i32>().unwrap_or(0);
+                let y = signal_ref.parameters.child_value(1).get::<i32>().unwrap_or(0);
+                trig_flag.store(true, Ordering::Relaxed);
+                crate::shelf::trigger_shelf_at_cursor(&app_trig, x, y);
+            },
+        );
+
+        let app_rel = app.clone();
+        let sub_release = conn.subscribe_to_signal(
+            None,
+            Some("com.thuongbm.ProductivitySuite.Wiggle"),
+            Some("DragReleased"),
+            Some("/com/thuongbm/ProductivitySuite/Wiggle"),
+            None,
+            gtk::gio::DBusSignalFlags::NONE,
+            move |_signal_ref| {
+                if triggered_in_drag.swap(false, Ordering::Relaxed) {
+                    crate::shelf::notify_wiggle_drag_released(&app_rel);
+                }
+            },
+        );
+
+        std::mem::forget(sub_trigger);
+        std::mem::forget(sub_release);
+        std::mem::forget(conn);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

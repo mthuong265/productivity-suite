@@ -585,6 +585,7 @@ export function createSettingsAiExt({
   let activeSessionId = null;
   let chatMessages = []; // [{ role: "user" | "assistant", content, actions?: string[] }]
   let aiBusy = false;
+  const pendingSessionIds = new Set();
 
   function loadSessionsFromStorage() {
     try {
@@ -1471,10 +1472,13 @@ export function createSettingsAiExt({
     chatMessages = Array.isArray(found.messages) ? found.messages.map((m) => ({ ...m })) : [];
     const lastAssist = [...chatMessages].reverse().find((m) => m.role === "assistant");
     lastAiAnswer = lastAssist?.content || "";
+    const isPending = pendingSessionIds.has(found.id);
+    aiBusy = isPending;
+    aiSendBtn.disabled = isPending;
     aiPromptEl.textContent = found.title || "AI Chat";
-    aiMetaEl.textContent = currentConfig?.ai_model || "Auto";
+    aiMetaEl.textContent = isPending ? "Thinking..." : currentConfig?.ai_model || "Auto";
     setAiSubMode("chat");
-    renderChatThread(false);
+    renderChatThread(isPending);
     setTimeout(() => aiChatInput.focus(), 30);
   }
 
@@ -1501,6 +1505,8 @@ export function createSettingsAiExt({
     activeSessionId = null;
     chatMessages = [];
     lastAiAnswer = "";
+    aiBusy = false;
+    aiSendBtn.disabled = false;
     setQuoteContext(null);
     aiPromptEl.textContent = "New AI Chat";
     aiMetaEl.textContent = currentConfig?.ai_model || "Auto";
@@ -1548,7 +1554,6 @@ export function createSettingsAiExt({
     }
     if (aiBusy) return;
 
-    const reqSessionId = activeSessionId;
     setAiSubMode("chat");
     aiBusy = true;
     aiSendBtn.disabled = true;
@@ -1576,6 +1581,11 @@ export function createSettingsAiExt({
       ...(ctxToSend ? { quote: ctxToSend } : {}),
     });
     saveCurrentSession(sessionTitle);
+    // Capture reqSessionId AFTER saveCurrentSession so brand-new chats have their real id!
+    const reqSessionId = activeSessionId;
+    if (reqSessionId) {
+      pendingSessionIds.add(reqSessionId);
+    }
     renderChatThread(true);
     aiMetaEl.textContent = "Thinking...";
     setStatus("loading", "Asking AI...");
@@ -1591,13 +1601,16 @@ export function createSettingsAiExt({
         content: res.answer,
         actions: res.actions || [],
       };
+      if (reqSessionId) {
+        pendingSessionIds.delete(reqSessionId);
+      }
       if (activeSessionId !== reqSessionId) {
-        const list = loadSavedSessions();
-        const target = list.find((s) => s.id === reqSessionId);
+        const target = sessions.find((s) => s.id === reqSessionId);
         if (target) {
-          target.messages = [...(target.messages || []), replyMsg];
-          target.updatedAt = Date.now();
-          persistSavedSessions(list);
+          target.messages = [...(target.messages || []), replyMsg].slice(-MAX_MSGS_PER_SESSION);
+          target.updatedAt = Math.floor(Date.now() / 1000);
+          persistSessions();
+          setStatus("done", `AI replied in: ${target.title || sessionTitle}`);
         }
         return;
       }
@@ -1616,20 +1629,34 @@ export function createSettingsAiExt({
         onNavigateView(res.navigate_to);
       }
     } catch (err) {
-      if (activeSessionId !== reqSessionId) {
-        return;
+      if (reqSessionId) {
+        pendingSessionIds.delete(reqSessionId);
       }
-      chatMessages.push({
+      const errMsg = {
         role: "assistant",
         content: `**Error:** ${String(err)}`,
-      });
+      };
+      if (activeSessionId !== reqSessionId) {
+        const target = sessions.find((s) => s.id === reqSessionId);
+        if (target) {
+          target.messages = [...(target.messages || []), errMsg].slice(-MAX_MSGS_PER_SESSION);
+          target.updatedAt = Math.floor(Date.now() / 1000);
+          persistSessions();
+        }
+        return;
+      }
+      chatMessages.push(errMsg);
+      saveCurrentSession(sessionTitle);
       renderChatThread(false, "error");
       aiMetaEl.textContent = "Error";
       setStatus("error", String(err));
     } finally {
-      aiBusy = false;
-      aiSendBtn.disabled = false;
-      setTimeout(() => aiChatInput.focus(), 20);
+      const stillBusy = activeSessionId ? pendingSessionIds.has(activeSessionId) : false;
+      aiBusy = stillBusy;
+      aiSendBtn.disabled = stillBusy;
+      if (!stillBusy && activeSessionId === reqSessionId) {
+        setTimeout(() => aiChatInput.focus(), 20);
+      }
     }
   }
 

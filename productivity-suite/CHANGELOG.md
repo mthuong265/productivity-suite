@@ -1,5 +1,20 @@
 # Productivity Suite Changelog
 
+## v2.18.28
+- **Tương thích & ổn định đa môi trường (X11 & GNOME Wayland):**
+  - Tự động đặt `GDK_BACKEND=x11` (khi chưa ghi đè và có `DISPLAY`) để hết vạch đen 1px trên cửa sổ không frame và giữ đầy đủ `skip_taskbar`, `always_on_top`, `visible_on_all_workspaces` mà không làm ảnh hưởng phiên X11 gốc.
+  - Bổ sung extension cầu nối GNOME Shell `productivity-suite-wiggle@local` + DBus listener `start_wayland_gnome_wiggle_listener` (giữ nguyên nhánh X11) để hỗ trợ Wiggle mở Drop Shelf trên Wayland.
+  - Bổ sung `get_gnome_wayland_cursor_position` (gọi `GetCursorPosition` qua DBus, fallback `win.cursor_position()`) để mở cửa sổ đúng màn hình có con trỏ chuột trên đa màn hình.
+- **Drop Shelf — nhận ảnh từ trình duyệt (Firefox / Chrome):**
+  - Ưu tiên `application/x-moz-file-promise-url` khi kéo ảnh từ Firefox để lấy đúng URL ảnh `<img>` thay vì link `<a>` bọc ngoài, kèm decode UTF-16LE/UTF-8 và chuỗi fallback MIME tự động; giữ nguyên luồng `image/png` cho Telegram/app X11.
+- **Cô lập cửa sổ Floating PiP:**
+  - Chạy extension floating trong process con độc lập (`--float-window <ext_id>`) với `prgname`/`WM_CLASS = productivity-suite-pip` và `conn.sync()` để không bị ăn hiệu ứng Blur my Shell của app mẹ, kèm thread `child.wait()` dọn sạch tiến trình con (tránh zombie).
+- **Tăng tốc & sửa lỗi mất phản hồi AI BYOK:**
+  - Lọc `ai_hint` của extension theo ngữ cảnh câu hỏi, giới hạn output tool (`table` ≤ 30 dòng, `items` ≤ 25, `text` ≤ 4,000 ký tự), rút history xuống 8 tin nhắn gần nhất và đẩy phần động (`date_ctx`) xuống cuối system prompt để tận dụng Prompt Caching.
+  - Tự gửi `chat_template_kwargs: {"enable_thinking": false}` cho endpoint `integrate.api.nvidia.com` + model `nemotron` (tắt `reasoning_tokens` ẩn, tăng tốc ~2.6×).
+  - Thêm `--connect-timeout 10` và nâng `--max-time` lên `90` giây.
+  - Sửa bug `reqSessionId` bị chụp là `null` trước khi lưu session mới và lỗi gọi sai tên hàm `loadSavedSessions`/`persistSavedSessions` khiến phản hồi AI biến mất khi đóng cửa sổ hoặc chuyển phiên; bổ sung `pendingSessionIds` để hiện lại trạng thái `Thinking...` khi mở lại cuộc chat đang chờ.
+
 ## v2.18.3
 - **Drop Shelf (Khay thả nổi kiểu Dropover):** Khi đang kéo file, ảnh, đường link hoặc đoạn chữ, chỉ cần **lắc nhẹ con trỏ chuột** là khay nổi sẽ hiện ra ngay bên cạnh để bạn gom tạm nhiều thứ cùng lúc mà không bị gián đoạn công việc. Bấm nút `⌄` để xem danh sách, nén/chuyển đổi nhanh ảnh·PDF·Word, hoặc kéo thả ngược ra bất kỳ ứng dụng nào. Có thể bật/tắt tính năng này trong **Settings → General → Drop Shelf**.
 - **Mochi Booth 3D Photobooth & Du Lịch Postcard (Pocket Pet 3D — Mochi):** Gõ `pet3d` để mở Mochi. Vào mục **Booth** để quét mã QR bằng điện thoại, chụp ảnh với bộ lọc màu phim analog, zoom 400% và gửi ảnh in thẳng về máy; hoặc cho Mochi đi **Du Lịch** ngắm bưu thiếp pixel-art động (Phú Quốc, Đà Lạt, Sapa, Tokyo, Đà Nẵng), check-in thả tim và mang quà đặc sản về nhà.
