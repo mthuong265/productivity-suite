@@ -122,7 +122,8 @@ fn is_image_extension(path: &Path) -> bool {
     };
     matches!(
         ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg"
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "avif" | "heic" | "heif"
+        | "tif" | "tiff" | "ico"
     )
 }
 
@@ -134,6 +135,7 @@ enum DroppedPayload {
     RawImage(Vec<u8>, &'static str),
     Html(String),
     TextOrUris(String),
+    ImageUrlCandidate(String),
 }
 
 fn process_dropped_payload(app: &AppHandle, payload: DroppedPayload) -> Result<(), String> {
@@ -166,6 +168,10 @@ fn process_dropped_payload(app: &AppHandle, payload: DroppedPayload) -> Result<(
         }
         DroppedPayload::TextOrUris(txt) => {
             add_text_or_url_inner(app, &txt, false)?;
+            Ok(())
+        }
+        DroppedPayload::ImageUrlCandidate(url) => {
+            add_text_or_url_inner(app, &url, true)?;
             Ok(())
         }
     }
@@ -317,13 +323,21 @@ fn configure_shelf_linux_window(win: &tauri::WebviewWindow, app: &AppHandle) {
                     }
                 }
                 "application/x-moz-file-promise-url" | "text/x-moz-url" => {
+                    let is_promise_url =
+                        target_name.as_str() == "application/x-moz-file-promise-url";
                     let url_str = decode_moz_utf16_or_utf8(&raw)
                         .or_else(|| sel.text().map(|t| t.to_string()));
                     match url_str {
                         Some(u) if !u.trim().is_empty() => {
-                            let first_line = u.lines().next().unwrap_or("").trim().trim_matches('\0');
+                            let first_line =
+                                u.lines().next().unwrap_or("").trim().trim_matches('\0');
                             if first_line.is_empty() {
                                 None
+                            } else if is_promise_url
+                                && (first_line.starts_with("http://")
+                                    || first_line.starts_with("https://"))
+                            {
+                                Some(DroppedPayload::ImageUrlCandidate(first_line.to_string()))
                             } else {
                                 Some(DroppedPayload::TextOrUris(first_line.to_string()))
                             }
@@ -629,20 +643,79 @@ fn decode_moz_utf16_or_utf8(raw: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(raw).trim_matches('\0').to_string())
 }
 
+fn normalize_extracted_url(raw: &str) -> Option<String> {
+    let unescaped = raw
+        .trim()
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#38;", "&");
+    if unescaped.is_empty() {
+        return None;
+    }
+    if unescaped.starts_with("//") {
+        return Some(format!("https:{unescaped}"));
+    }
+    Some(unescaped)
+}
+
+fn extract_attr_value(tag_slice: &str, tag_lower: &str, attr_name: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        let needle = format!("{attr_name}={quote}");
+        if let Some(pos) = tag_lower.find(&needle) {
+            let val_start = pos + needle.len();
+            if let Some(end) = tag_slice[val_start..].find(quote) {
+                let candidate = &tag_slice[val_start..val_start + end];
+                if let Some(clean) = normalize_extracted_url(candidate) {
+                    return Some(clean);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn first_url_from_srcset(srcset: &str) -> Option<String> {
+    // Pick the last/highest-resolution or first valid entry from srcset.
+    let mut best: Option<String> = None;
+    for part in srcset.split(',') {
+        let url_token = part.split_whitespace().next().unwrap_or("").trim();
+        if let Some(clean) = normalize_extracted_url(url_token) {
+            if clean.starts_with("http://")
+                || clean.starts_with("https://")
+                || clean.starts_with("data:image/")
+            {
+                best = Some(clean);
+            }
+        }
+    }
+    best
+}
+
 pub fn extract_img_src_from_html(html: &str) -> Option<String> {
     let lower = html.to_ascii_lowercase();
-    let img_idx = lower.find("<img")?;
-    let after_img = &html[img_idx..];
-    let after_img_lower = &lower[img_idx..];
-    for attr in ["src=\"", "src='"] {
-        if let Some(pos) = after_img_lower.find(attr) {
-            let quote = attr.as_bytes()[4] as char;
-            let val_start = pos + attr.len();
-            if let Some(end) = after_img[val_start..].find(quote) {
-                let val = after_img[val_start..val_start + end].trim();
-                if !val.is_empty() {
-                    return Some(val.to_string());
-                }
+    if let Some(img_idx) = lower.find("<img") {
+        let tag_end_rel = lower[img_idx..].find('>').unwrap_or(lower.len() - img_idx);
+        let tag_slice = &html[img_idx..img_idx + tag_end_rel];
+        let tag_lower = &lower[img_idx..img_idx + tag_end_rel];
+
+        for attr in ["src", "data-src", "data-original", "data-lazy-src"] {
+            if let Some(val) = extract_attr_value(tag_slice, tag_lower, attr) {
+                return Some(val);
+            }
+        }
+        if let Some(srcset) = extract_attr_value(tag_slice, tag_lower, "srcset") {
+            if let Some(val) = first_url_from_srcset(&srcset) {
+                return Some(val);
+            }
+        }
+    }
+    if let Some(src_idx) = lower.find("<source") {
+        let tag_end_rel = lower[src_idx..].find('>').unwrap_or(lower.len() - src_idx);
+        let tag_slice = &html[src_idx..src_idx + tag_end_rel];
+        let tag_lower = &lower[src_idx..src_idx + tag_end_rel];
+        if let Some(srcset) = extract_attr_value(tag_slice, tag_lower, "srcset") {
+            if let Some(val) = first_url_from_srcset(&srcset) {
+                return Some(val);
             }
         }
     }
@@ -662,24 +735,105 @@ pub fn detect_image_ext_from_bytes(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         return Some("webp");
     }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            return Some("avif");
+        }
+        if brand == b"heic" || brand == b"heix" || brand == b"hevc" || brand == b"hevx" || brand == b"mif1" {
+            return Some("heic");
+        }
+    }
+    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+        return Some("bmp");
+    }
+    if bytes.len() >= 4
+        && (&bytes[0..4] == b"II*\x00" || &bytes[0..4] == b"MM\x00*")
+    {
+        return Some("tiff");
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"\x00\x00\x01\x00" {
+        return Some("ico");
+    }
+    // Careful SVG detection: only match real SVG documents, never HTML/JSON.
+    let head_len = bytes.len().min(512);
+    if let Ok(head) = std::str::from_utf8(&bytes[..head_len]) {
+        let trimmed = head.trim_start_matches('\u{feff}').trim_start();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("<svg")
+            || (lower.starts_with("<?xml") && lower.contains("<svg"))
+        {
+            return Some("svg");
+        }
+    }
     None
 }
 
 fn looks_like_image_url(url: &str) -> bool {
     let lower = url.to_ascii_lowercase();
     let base = lower.split(&['?', '#'][..]).next().unwrap_or(&lower);
-    if [".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"]
-        .iter()
-        .any(|ext| base.ends_with(ext))
+    if [
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".heic", ".heif", ".tif",
+        ".tiff", ".ico", ".svg",
+    ]
+    .iter()
+    .any(|ext| base.ends_with(ext))
     {
         return true;
     }
-    lower.contains("format=png")
-        || lower.contains("format=jpg")
-        || lower.contains("format=webp")
-        || lower.contains("zdn.vn/")
-        || lower.contains("fbcdn.net/")
-        || lower.contains("googleusercontent.com/")
+    [
+        "format=png",
+        "format=jpg",
+        "format=jpeg",
+        "format=webp",
+        "format=avif",
+        "fm=jpg",
+        "fm=png",
+        "fm=webp",
+        "fm=avif",
+        "/_next/image",
+        "zdn.vn/",
+        "fbcdn.net/",
+        "googleusercontent.com/",
+        "twimg.com/",
+        "pinimg.com/",
+        "cdninstagram.com/",
+        "imgur.com/",
+        "redd.it/",
+        "unsplash.com/",
+        "pexels.com/",
+    ]
+    .iter()
+    .any(|pat| lower.contains(pat))
+}
+
+fn probe_url_is_image(url: &str) -> bool {
+    let out = Command::new("curl")
+        .args([
+            "-sSLI",
+            "--connect-timeout",
+            "2",
+            "--max-time",
+            "3",
+            "-A",
+            "Mozilla/5.0 (X11; Linux x86_64)",
+            url,
+        ])
+        .output();
+    let Ok(out) = out else {
+        return false;
+    };
+    if !out.status.success() {
+        return false;
+    }
+    let headers = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+    // Inspect the last Content-Type header (after any redirects).
+    headers
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("content-type:"))
+        .map(|line| line.contains("image/"))
+        .unwrap_or(false)
 }
 
 fn try_download_image_url(url: &str) -> Option<(Vec<u8>, &'static str, String)> {
@@ -695,6 +849,8 @@ fn try_download_image_url(url: &str) -> Option<(Vec<u8>, &'static str, String)> 
             "15728640",
             "-A",
             "Mozilla/5.0 (X11; Linux x86_64)",
+            "-H",
+            "Accept: image/avif,image/webp,image/png,image/jpeg,image/svg+xml,image/*,*/*;q=0.8",
             url,
         ])
         .output()
@@ -771,7 +927,7 @@ fn add_text_or_url_inner(
 
     let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
     let is_url = first_line.starts_with("http://") || first_line.starts_with("https://");
-    if is_url && (force_image_check || looks_like_image_url(first_line)) {
+    if is_url && (force_image_check || looks_like_image_url(first_line) || probe_url_is_image(first_line)) {
         if let Some((bytes, ext, name)) = try_download_image_url(first_line) {
             return add_raw_image_bytes_inner(app, &bytes, ext, Some(&name));
         }
@@ -1742,6 +1898,49 @@ mod tests {
             urlencoding_decode_lossy("/home/user/My%20Docs/test%201.png"),
             "/home/user/My Docs/test 1.png"
         );
+    }
+
+    #[test]
+    fn test_detect_extended_image_formats() {
+        assert_eq!(detect_image_ext_from_bytes(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"), Some("avif"));
+        assert_eq!(detect_image_ext_from_bytes(b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00"), Some("heic"));
+        assert_eq!(detect_image_ext_from_bytes(b"BM\x36\x00\x00\x00"), Some("bmp"));
+        assert_eq!(detect_image_ext_from_bytes(b"II*\x00\x08\x00\x00\x00"), Some("tiff"));
+        assert_eq!(detect_image_ext_from_bytes(b"MM\x00*\x00\x00\x00\x08"), Some("tiff"));
+        assert_eq!(detect_image_ext_from_bytes(b"\x00\x00\x01\x00\x01\x00"), Some("ico"));
+        assert_eq!(detect_image_ext_from_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>"), Some("svg"));
+        assert_eq!(detect_image_ext_from_bytes(b"<?xml version='1.0'?><svg></svg>"), Some("svg"));
+        // Must NOT false-positive on HTML/JSON
+        assert_eq!(detect_image_ext_from_bytes(b"<!DOCTYPE html><html><svg></svg></html>"), None);
+        assert_eq!(detect_image_ext_from_bytes(b"{\"ok\":true}"), None);
+    }
+
+    #[test]
+    fn test_extract_img_src_variants() {
+        assert_eq!(
+            extract_img_src_from_html(r#"<img src="https://cdn.example.com/a.jpg?x=1&amp;y=2">"#).as_deref(),
+            Some("https://cdn.example.com/a.jpg?x=1&y=2")
+        );
+        assert_eq!(
+            extract_img_src_from_html(r#"<img src="//cdn.example.com/b.webp">"#).as_deref(),
+            Some("https://cdn.example.com/b.webp")
+        );
+        assert_eq!(
+            extract_img_src_from_html(r#"<img data-src="https://cdn.example.com/lazy.png">"#).as_deref(),
+            Some("https://cdn.example.com/lazy.png")
+        );
+        assert_eq!(
+            extract_img_src_from_html(r#"<picture><source srcset="https://cdn.example.com/1x.avif 1x, https://cdn.example.com/2x.avif 2x"></picture>"#).as_deref(),
+            Some("https://cdn.example.com/2x.avif")
+        );
+    }
+
+    #[test]
+    fn test_looks_like_image_url_cdns() {
+        assert!(looks_like_image_url("https://pbs.twimg.com/media/Abc123?format=avif&name=large"));
+        assert!(looks_like_image_url("https://i.pinimg.com/originals/aa/bb/cc"));
+        assert!(looks_like_image_url("https://example.com/_next/image?url=%2Fhero.png&w=1080"));
+        assert!(!looks_like_image_url("https://github.com/openai/openai-cookbook"));
     }
 
     #[test]

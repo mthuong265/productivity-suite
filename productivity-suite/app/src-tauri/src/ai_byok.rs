@@ -70,7 +70,12 @@ fn extension_matches_prompt(e: &extensions::UserExtension, prompt_lower: &str) -
         return true;
     }
     if id_l.contains("kpi") || id_l.contains("task") {
-        return ["task", "kpi", "log", "họp", "hop", "est", "act", "project", "dự án", "du an", "sprint", "backlog", "code", "ipms", "sheet"]
+        return [
+            "task", "kpi", "log", "họp", "hop", "est", "act", "project",
+            "dự án", "du an", "sprint", "backlog", "code", "ipms", "sheet",
+            "cập nhật", "cap nhat", "ghi đi", "ghi task", "sửa task", "xóa task",
+            "bảng", "extension", "dgn-", "def-", "dsc-", "dpl-",
+        ]
             .iter()
             .any(|k| prompt_lower.contains(k));
     }
@@ -857,6 +862,49 @@ fn call_llm(cfg: &AppConfig, payload: &Value) -> Result<Value, String> {
     Ok(parsed)
 }
 
+fn looks_like_unexecuted_action(user_prompt: &str, assistant_reply: &str) -> bool {
+    let u = user_prompt.to_lowercase();
+    let a = assistant_reply.to_lowercase();
+    let user_requested_write = [
+        "log task",
+        "thêm task",
+        "them task",
+        "ghi task",
+        "sửa task",
+        "sua task",
+        "cập nhật task",
+        "cap nhat task",
+        "xóa task",
+        "xoa task",
+        "ghi đi",
+        "ghi di",
+        "cập nhật đi",
+        "log hộ",
+        "log ho",
+        "add task",
+        "update task",
+        "delete task",
+    ]
+    .iter()
+    .any(|k| u.contains(k));
+    let assistant_claimed_write = [
+        "đã log",
+        "đã thêm",
+        "đã cập nhật",
+        "đã ghi",
+        "đã sửa",
+        "đã xóa",
+        "task #",
+        "bảng kpi",
+        "added to",
+        "logged task",
+        "updated task",
+    ]
+    .iter()
+    .any(|k| a.contains(k));
+    user_requested_write || assistant_claimed_write
+}
+
 fn strip_think_blocks(s: &str) -> String {
     let mut out = s.to_string();
     while let Some(start) = out.find("<think>") {
@@ -982,7 +1030,7 @@ pub fn ask_ai(
     };
     let system_prompt = if tool_ctx.is_some() {
         format!(
-            "{base_sys} You can directly operate Productivity Suite using the provided tools (web_search via DuckDuckGo for live web info, create/list sticky notes with reminders, set daily reminder, sync Notion, search clipboard, copy text, open views, run user extensions). Use web_search whenever the user asks for recent news, prices, weather, versions, or facts needing live web lookup. Always answer in clear, natural conversational language matching the user's language (never dump raw JSON, raw search snippets, or long raw URLs). When asked to perform an app action or log tasks to a user extension, call the tool(s) immediately.{date_ctx}"
+            "{base_sys} You can directly operate Productivity Suite using the provided tools (web_search via DuckDuckGo for live web info, create/list sticky notes with reminders, set daily reminder, sync Notion, search clipboard, copy text, open views, run user extensions). Use web_search whenever the user asks for recent news, prices, weather, versions, or facts needing live web lookup. Always answer concisely in clear, natural language matching the user's language (never dump raw JSON, raw search snippets, long raw URLs, or walls of rules). CRITICAL RULES: (1) When asked to log, add, update, delete, or correct a task/note/action, call the tool IMMEDIATELY in this turn — do NOT ask for confirmation unless critical information is truly ambiguous. (2) NEVER claim you created, updated, or deleted anything unless you actually invoked the tool in THIS turn and got ok=true. (3) If the user corrects a previous task/entry (e.g. 'không phải X mà là Y'), immediately update the existing item via tool instead of replying with text only.{date_ctx}"
         )
     } else {
         format!("{base_sys}{date_ctx}")
@@ -990,6 +1038,7 @@ pub fn ask_ai(
 
     let started = Instant::now();
     let mut messages = vec![json!({ "role": "system", "content": system_prompt })];
+    let mut prompt_for_hints = user_content.clone();
     if let Some(prev) = history {
         let start_idx = prev.len().saturating_sub(8);
         for m in &prev[start_idx..] {
@@ -997,23 +1046,21 @@ pub fn ask_ai(
             let c = m.content.trim();
             if !c.is_empty() {
                 messages.push(json!({ "role": r, "content": c }));
+                // Include all turns in the active window so follow-ups like
+                // "cập nhật lại nhé" or "chưa thấy đổi" keep the active extension's ai_hint.
+                prompt_for_hints.push(' ');
+                prompt_for_hints.push_str(c);
             }
         }
     }
     messages.push(json!({ "role": "user", "content": user_content }));
 
-    let mut prompt_for_hints = user_content.clone();
-    if let Some(prev) = history {
-        if let Some(last_user) = prev.iter().rev().find(|m| m.role == "user") {
-            prompt_for_hints.push(' ');
-            prompt_for_hints.push_str(&last_user.content);
-        }
-    }
     let tools = tool_ctx.map(|_| build_tool_definitions_for_prompt(&prompt_for_hints));
     let mut actions_log: Vec<String> = Vec::new();
     let mut tool_outputs: Vec<String> = Vec::new();
     let mut navigate_to: Option<String> = None;
     let mut use_tools = tools.is_some();
+    let mut force_tool_once = false;
 
     for round in 0..3 {
         let mut payload = json!({
@@ -1025,7 +1072,12 @@ pub fn ask_ai(
         if use_tools && round < 2 {
             if let Some(t) = &tools {
                 payload["tools"] = t.clone();
-                payload["tool_choice"] = json!("auto");
+                payload["tool_choice"] = if force_tool_once {
+                    force_tool_once = false;
+                    json!("required")
+                } else {
+                    json!("auto")
+                };
             }
         }
 
@@ -1111,6 +1163,21 @@ pub fn ask_ai(
                 }
             });
 
+        if round == 0
+            && use_tools
+            && actions_log.is_empty()
+            && looks_like_unexecuted_action(&user_content, &answer)
+        {
+            // Model replied with text claiming/ignoring a write action without calling any tool.
+            // Force a real tool call on the next round instead of trusting a hallucinated reply.
+            messages.push(json!({
+                "role": "system",
+                "content": "VERIFICATION FAILED: You did NOT invoke any tool in this turn. Do NOT reply with text pretending a task was logged or updated. You MUST call the appropriate tool (e.g. run_user_extension) RIGHT NOW to execute the user's request."
+            }));
+            force_tool_once = true;
+            continue;
+        }
+
         return Ok(AiResponse {
             answer,
             model: used_model,
@@ -1166,6 +1233,22 @@ mod tests {
         assert_eq!(arr[0]["function"]["name"], "create_sticky_note");
         assert!(arr.iter().any(|t| t["function"]["name"] == "web_search"));
         assert!(arr.iter().any(|t| t["function"]["name"] == "run_user_extension"));
+    }
+
+    #[test]
+    fn detects_unexecuted_action_claim() {
+        assert!(looks_like_unexecuted_action(
+            "Ngày 23 log task: Hỗ trợ điều chỉnh Background",
+            "Đã log task ngày 23/12/2026 (task #12)."
+        ));
+        assert!(looks_like_unexecuted_action(
+            "Không phải bổ sung giao diện mà là tổ chức design library",
+            "Đã cập nhật task #12 thành công."
+        ));
+        assert!(!looks_like_unexecuted_action(
+            "Hôm nay thời tiết thế nào?",
+            "Trời hôm nay nắng nhẹ."
+        ));
     }
 
     #[test]

@@ -1,5 +1,16 @@
 # Productivity Suite Changelog
 
+## v2.18.31
+- **Drop Shelf bắt ảnh siêu nhạy như Dropover:** Kéo ảnh từ web (Facebook, X/Twitter, Pinterest, Instagram, Google Images, web dùng ảnh mới `AVIF`, `HEIC`, `SVG`, `WebP`...) hay từ Telegram/Zalo thả vào khay là nhận ngay, tự tải đúng ảnh gốc chứ không còn nhầm thành đường link khó chịu nữa.
+- **Trợ lý AI thông minh hơn, không còn "chém gió" nữa:** Kêu log hay sửa task là làm thật ngay lập tức (không hỏi lại dài dòng, không bịa "đã xong" khi chưa ghi!), nhớ mạch câu chuyện xuyên suốt và tắt bớt phần suy nghĩ thừa để phản hồi nhanh gấp ~2.6× trên model NVIDIA miễn phí.
+- **Mochi (`v2.39.11`) siêu vui nhộn & thuần Việt:**
+  - **Mini TV** xem YouTube mượt hơn, tua video dài tẹt ga không lo đứng hình.
+  - **Nút Home kiểu Nintendo Switch:** bấm 1 cái về Home, bấm thêm cái nữa quay lại đúng game, Mini TV hoặc đoạn chat đang dở.
+  - **Lịch Mochi Risograph Pixel-Art Việt hóa 100%:** 12 tranh theo mùa, có Lịch Tháng lẫn **Lịch Block cầm-kéo xé giấy thật tay** kèm tiếng rách giấy cực đã!
+  - **Tích hợp Âm lịch Việt Nam:** tự động nhắc nhẹ ngày Mùng 1 và Rằm vào đầu ngày.
+  - Dọn dẹp & vá nhẹ vài lỗi vặt để Mochi chạy êm hơn, đi ỉa dễ dàng hơn.
+- **Chạy êm ru trên cả Ubuntu Wayland lẫn X11:** Hết sạch vạch đen trên cửa sổ trong suốt, mở app đúng màn hình có con trỏ chuột, cửa sổ floating không bị ăn hiệu ứng mờ của app mẹ, và Wiggle lắc chuột từ app khác vẫn mượt mà.
+
 ## v2.18.28
 - **Tương thích & ổn định đa môi trường (X11 & GNOME Wayland):**
   - Tự động đặt `GDK_BACKEND=x11` (khi chưa ghi đè và có `DISPLAY`) để hết vạch đen 1px trên cửa sổ không frame và giữ đầy đủ `skip_taskbar`, `always_on_top`, `visible_on_all_workspaces` mà không làm ảnh hưởng phiên X11 gốc.
